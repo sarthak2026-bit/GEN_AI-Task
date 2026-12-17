@@ -16,6 +16,9 @@ groq>=0.11
 langchain-google-genai>=2.0.8
 
 # Embeddings + reranker (CPU friendly)
+# CPU-only PyTorch: skips ~2 GB of CUDA libraries on Linux hosts (Streamlit Cloud, Docker)
+--find-links https://download.pytorch.org/whl/cpu/torch/
+torch>=2.2
 sentence-transformers>=3.3.0
 
 # Retrieval

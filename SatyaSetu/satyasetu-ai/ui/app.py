@@ -21,7 +21,10 @@ for path in (str(ROOT), str(UI_DIR)):
 
 # Streamlit secrets -> environment, before src.config reads it.
 try:
-    for _key in ("GROQ_API_KEY", "GOOGLE_API_KEY", "LLM_PROVIDER", "GROQ_MODEL", "GEMINI_MODEL"):
+    for _key in (
+        "GROQ_API_KEY", "GOOGLE_API_KEY", "LLM_PROVIDER", "GROQ_MODEL", "GEMINI_MODEL",
+        "HF_TOKEN", "IMAGE_MODEL", "IMAGE_BACKUP", "POLLINATIONS_API_KEY",
+    ):
         if _key in st.secrets and not os.getenv(_key):
             os.environ[_key] = str(st.secrets[_key])
 except Exception:  # no secrets.toml locally - .env is used instead
