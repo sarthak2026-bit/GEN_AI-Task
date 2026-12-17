@@ -294,7 +294,9 @@ if rewrite and len(history) >= 2:
 def render_question(message: Dict[str, Any]) -> None:
     st.subheader(ui.escape_md(message["content"]), anchor=False)
     if message.get("files"):
-        st.caption(":material/attach_file: " + ", ".join(message["files"]))
+        st.caption(":material/attach_file: " + ", ".join(message["files"])
+                   + (" · read for this answer only, not added to the shared knowledge base"
+                      if message.get("session_only") else ""))
 
 
 def action_row(message: Dict[str, Any], question: str, latest: bool, message_kind: str) -> None:
@@ -428,8 +430,7 @@ def run_assistant(question: str, turns: List[Dict[str, str]], attachments: Dict[
         with st.status(f":shimmer[Searching {labels}]", type="compact") as searching:
             if plugins.get("knowledge"):
                 ui.warm_models()
-            query = chat_engine.search_query(turns, question)
-            docs = chat_engine.gather_sources(query, plugins, (project or {}).get("sources"))
+            docs = chat_engine.retrieve(turns, question, plugins, (project or {}).get("sources"))
             searching.update(label=f"Found {ui.plural(len(docs), 'source')}", state="complete")
     usage: Dict[str, int] = {}
     messages = chat_engine.build_messages(
@@ -451,6 +452,9 @@ if prompt:
     pdfs = [f for f in files if f.name.lower().endswith(".pdf")]
     attached: List[str] = []
     attachments: Dict[str, str] = {}
+    if kind == "search" and pdfs and ui.is_guest():
+        # Guests never write to the shared index: read the files for this answer only, with the Assistant.
+        kind = "assistant"
     if kind == "search":
         if len(pdfs) != len(files):
             st.warning("Search indexes PDF attachments only; other files were skipped. Use Assistant to chat "
@@ -467,6 +471,8 @@ if prompt:
     turns = ui.chat_history(history)
     user_message = {"id": ui.new_id(), "role": "user", "content": prompt, "kind": kind,
                     "files": attached or list(attachments)}
+    if ui.is_guest() and user_message["files"]:
+        user_message["session_only"] = True  # shown under the question: guest files never reach the shared index
     history.append(user_message)
     render_question(user_message)
     try:

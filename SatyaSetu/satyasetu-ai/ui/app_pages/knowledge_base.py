@@ -120,28 +120,35 @@ with docs_tab:
             )
 
     with ingest_col.container(border=True, height="stretch"):
-        st.markdown("**Add documents**")
-        st.caption("PDFs are parsed page by page, so every answer can cite an exact page.")
-        uploads = st.file_uploader("Upload PDF files", type=["pdf"], accept_multiple_files=True, label_visibility="collapsed")
-        if st.button("Index documents", type="primary", icon=":material/upload:", width="stretch", disabled=not uploads):
-            from src.ingestion.indexer import index_files
+        if ui.is_guest():  # the index is shared by every account: guests can search it, not change it
+            st.markdown("**Add documents**")
+            st.info("Guests can search the sample documents here and in Ask. To ask about your own PDF, attach it "
+                    "in the Ask box: it is read for that answer only and never added to the shared knowledge base.",
+                    icon=":material/timer:")
+            st.page_link("app_pages/assistant.py", label="Open Ask", icon=":material/attach_file:")
+        else:
+            st.markdown("**Add documents**")
+            st.caption("PDFs are parsed page by page, so every answer can cite an exact page.")
+            uploads = st.file_uploader("Upload PDF files", type=["pdf"], accept_multiple_files=True, label_visibility="collapsed")
+            if st.button("Index documents", type="primary", icon=":material/upload:", width="stretch", disabled=not uploads):
+                from src.ingestion.indexer import index_files
 
-            settings.raw_pdf_dir.mkdir(parents=True, exist_ok=True)
-            paths = []
-            for up in uploads or []:
-                target = settings.raw_pdf_dir / Path(up.name).name
-                target.write_bytes(up.getbuffer())
-                paths.append(target)
-            with st.spinner(f"Embedding and indexing {ui.plural(len(paths), 'file')}..."):
-                summary = run_index_job(index_files, paths)
-            st.cache_data.clear()
-            if summary is None:
-                st.rerun()
-            elif summary["chunks"]:
-                st.session_state.kb_notice = (f"Indexed {summary['chunks']} chunks from {ui.plural(len(summary['files']), 'file')}.", ":material/check_circle:")
-                st.rerun()
-            else:
-                st.error("No extractable text found. Scanned PDFs need OCR first.", icon=":material/error:")
+                settings.raw_pdf_dir.mkdir(parents=True, exist_ok=True)
+                paths = []
+                for up in uploads or []:
+                    target = settings.raw_pdf_dir / Path(up.name).name
+                    target.write_bytes(up.getbuffer())
+                    paths.append(target)
+                with st.spinner(f"Embedding and indexing {ui.plural(len(paths), 'file')}..."):
+                    summary = run_index_job(index_files, paths)
+                st.cache_data.clear()
+                if summary is None:
+                    st.rerun()
+                elif summary["chunks"]:
+                    st.session_state.kb_notice = (f"Indexed {summary['chunks']} chunks from {ui.plural(len(summary['files']), 'file')}.", ":material/check_circle:")
+                    st.rerun()
+                else:
+                    st.error("No extractable text found. Scanned PDFs need OCR first.", icon=":material/error:")
 
 # --- Retrieval playground -------------------------------------------------------
 with playground_tab:

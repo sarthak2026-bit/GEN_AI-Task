@@ -13,9 +13,32 @@ FAIL_DELAY_S = 0.8  # slows down scripted guessing from one browser session
 
 def _signed_in(user: dict) -> None:
     st.session_state.user = user
-    for key in ("threads", "thread_id", "active_space", "active_teammate", "query_log"):
+    for key in ("threads", "thread_id", "active_space", "active_teammate", "query_log", "auth_tab"):
         st.session_state.pop(key, None)
     st.rerun()
+
+
+def enter_guest() -> None:
+    """Start Guest Mode: a throwaway in-memory profile, no account and nothing written to disk."""
+    _signed_in(accounts.guest_user())
+
+
+def leave_guest(create_account: bool = False) -> None:
+    """End Guest Mode: drop everything the guest made, back to the sign-in screen (optionally on Create account)."""
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
+    if create_account:
+        st.session_state.auth_tab = "signup"
+    st.rerun()
+
+
+def _guest_entry() -> None:
+    with st.container(key="guest_entry", gap="xsmall"):
+        if st.button("Continue as Guest", icon=":material/rocket_launch:", type="secondary", width="stretch",
+                     key="guest_go", help="Opens the app without an account."):
+            enter_guest()
+        st.caption(":material/bolt: Try all features instantly — no sign-up required. "
+                   "Guest activity is temporary for this session.")
 
 
 def _show_recovery_code(user: dict, code: str, intro: str) -> None:
@@ -82,7 +105,8 @@ def render() -> None:
             if accounts.sso_configured():
                 if st.button("Continue with single sign-on", icon=":material/key:", type="primary", width="stretch"):
                     st.login()
-                st.caption("or use a SatyaSetu account")
+            _guest_entry()
+            st.caption("or use a SatyaSetu account")
 
             first_run = not accounts.has_users()
             if first_run:
@@ -90,7 +114,9 @@ def render() -> None:
                 tabs = st.tabs(["Create admin account"])
                 sign_up_tab, sign_in_tab = tabs[0], None
             else:
-                sign_in_tab, sign_up_tab = st.tabs([":material/login: Sign in", ":material/person_add: Create account"])
+                labels = [":material/login: Sign in", ":material/person_add: Create account"]
+                wants_signup = st.session_state.get("auth_tab") == "signup"  # from "Create free account"; kept stable
+                sign_in_tab, sign_up_tab = st.tabs(labels, default=labels[1] if wants_signup else labels[0])
 
             if sign_in_tab is not None:
                 with sign_in_tab, st.form("sign_in", border=False):

@@ -144,6 +144,15 @@ def gather_sources(query: str, plugins: Dict[str, bool], scope: Optional[List[st
     return docs
 
 
+def retrieve(history: List[Dict[str, str]], message: str, plugins: Dict[str, bool],
+             scope: Optional[List[str]] = None, query: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Grounding step shared by text chat and voice: rewrite a follow-up (unless `query` is given),
+    then run the enabled plugins."""
+    if not any(plugins.values()):
+        return []
+    return gather_sources(query or search_query(history, message), plugins, scope)
+
+
 def _sources_block(docs: List[Dict[str, Any]]) -> str:
     from src.agents.nodes import format_context
 

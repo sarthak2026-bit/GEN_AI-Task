@@ -5,10 +5,11 @@ and #5EEAD4 (aqua), text #FFFFFF with slate #94A3B8 for secondary text.
 
 Colours live in `.streamlit/config.toml`; this file adds only what config cannot do (glow, blur,
 iridescent edges, pill shapes). Rules are scoped to keyed containers (`.st-key-<key>`); the sidebar
-panel itself has no key, so its frosted edge targets Streamlit's `stSidebar` test id. The styles are
-injected only in dark mode, so the light theme keeps its plain look.
+panel and its resize handle have no key, so they target Streamlit's `stSidebar` and
+`stSidebarResizeHandle` test ids. The styles are injected only in dark mode, so the light theme keeps its
+plain look; both themes get the visible resize grip (`_resize_css`).
 
-Keys used: home_hero, top_bar, home_controls, ask_box, nav_new_chat_on, user_card.
+Keys used: home_hero, top_bar, home_controls, ask_box, nav_new_chat_on, user_card, guest_entry.
 """
 
 from __future__ import annotations
@@ -33,6 +34,9 @@ _BAR_EDGE = _EDGE.format(w="2px", grad=PRISM)
 CSS = f"""
 <style>
 /* --- Deep-space canvas: faint star dust and a soft prismatic aurora ------------------------ */
+/* The glow is wider than the page on laptops and with a wide sidebar: clip it at the edges of the main
+   area instead of showing a sideways scrollbar. */
+[data-testid="stMain"] {{ overflow-x: hidden; }}
 .st-key-home_hero {{ position: relative; isolation: isolate; gap: 1.1rem; }}
 .st-key-home_hero::before {{
   content: ""; position: absolute; z-index: -1; pointer-events: none;
@@ -154,6 +158,20 @@ CSS = f"""
   box-shadow: 0 0 10px rgba({LAVENDER}, .6), 0 0 18px rgba({SKY}, .35);
 }}
 
+/* Sign-in screen: "Continue as Guest" as a frosted pill with the prism edge */
+.st-key-guest_entry button {{
+  position: relative; min-height: 2.75rem; border-radius: 999px !important; font-weight: 650;
+  color: #FFFFFF !important; border: 1px solid transparent !important;
+  background: linear-gradient(135deg, rgba({LAVENDER}, 0.22), rgba({SKY}, 0.16) 55%, rgba({AQUA}, 0.16)) !important;
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 0 18px -4px rgba({LAVENDER}, 0.6), 0 0 22px -8px rgba({AQUA}, 0.6);
+  transition: box-shadow .18s ease;
+}}
+.st-key-guest_entry button::before {{ {_EDGE.format(w="1.5px", grad=PRISM)} }}
+.st-key-guest_entry button:hover {{ box-shadow: 0 0 24px -2px rgba({LAVENDER}, 0.75), 0 0 28px -6px rgba({SKY}, 0.7); }}
+.st-key-guest_entry button:focus-visible {{ outline: 2px solid #38BDF8; outline-offset: 2px; }}
+.st-key-guest_entry [data-testid="stIconMaterial"] {{ color: #5EEAD4 !important; }}
+
 /* Active "New chat": holographic lavender -> aqua pill with a soft glow and crisp white text */
 .st-key-nav_new_chat_on a {{
   border-radius: 10px;
@@ -270,6 +288,64 @@ CSS = f"""
 </style>
 """
 
+
+def _resize_css(*, pill: str, dots: str, glow: str, tip_bg: str, tip_fg: str, tip_border: str, edge_hover: str) -> str:
+    """Make Streamlit's sidebar resize handle visible: a grip on the sidebar edge and a hover hint.
+
+    The handle (`stSidebarResizeHandle`) is Streamlit's own: drag it to set the width (Streamlit keeps it in
+    the browser's localStorage), double-click it to reset. It has no key, so it is targeted by test id.
+    The hit area grows to the right only, so the sidebar's own scrollbar stays easy to grab.
+    """
+    return f"""
+<style>
+[data-testid="stSidebarResizeHandle"] {{ width: 12px; }}
+[data-testid="stSidebarResizeHandle"]::before {{
+  content: ""; position: absolute; top: 50%; left: -2px; width: 7px; height: 44px; transform: translateY(-50%);
+  border-radius: 999px; background: radial-gradient(circle, {dots} 0 1px, transparent 1.5px) center / 7px 7px repeat-y, {pill};
+  box-shadow: {glow}; opacity: .8; transition: opacity .15s ease, height .15s ease, box-shadow .15s ease;
+  pointer-events: none; /* drawing only: the pill pokes into the sidebar's scrollbar */
+}}
+[data-testid="stSidebarResizeHandle"]:hover::before {{ opacity: 1; height: 64px; box-shadow: {glow}, {glow}; }}
+[data-testid="stSidebar"]:has([data-testid="stSidebarResizeHandle"]:hover)::after {{ width: 2px; opacity: 1; }}
+[data-testid="stSidebar"]:has([data-testid="stSidebarResizeHandle"]:hover) {{ box-shadow: {edge_hover}; }}
+@media (hover: hover) {{
+  [data-testid="stSidebarResizeHandle"]::after {{
+    content: "Drag to resize · double-click to reset";
+    content: "Drag to resize · double-click to reset" / "";  /* decorative: screen readers skip it */
+    position: absolute; top: calc(50% + 42px); left: 10px;
+    padding: .25rem .55rem; border-radius: 6px; white-space: nowrap; pointer-events: none;
+    font-size: .75rem; line-height: 1.3; color: {tip_fg}; background: {tip_bg}; border: 1px solid {tip_border};
+    opacity: 0; transition: opacity .15s ease;
+  }}
+  [data-testid="stSidebarResizeHandle"]:hover::after {{ opacity: 1; transition-delay: .35s; }}
+  [data-testid="stSidebarResizeHandle"]:active::after {{ opacity: 0; transition: none; }}  /* hidden while dragging */
+}}
+/* Phones and narrow windows: the sidebar is an overlay there and Streamlit closes it on any press outside its
+   content, the handle included, then saves the 175px minimum. So no grip and no resize at that width. */
+@media (max-width: 767.98px) {{
+  [data-testid="stSidebar"] div:has(> [data-testid="stSidebarResizeHandle"]) {{ pointer-events: none; }}
+  [data-testid="stSidebarResizeHandle"]::before, [data-testid="stSidebarResizeHandle"]::after {{ display: none; }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  [data-testid="stSidebarResizeHandle"]::before, [data-testid="stSidebarResizeHandle"]::after {{ transition: none; }}
+}}
+</style>
+"""
+
+
+RESIZE_CSS = _resize_css(
+    pill=f"linear-gradient(180deg, rgba({LAVENDER}, .75), rgba({SKY}, .75) 55%, rgba({AQUA}, .75))",
+    dots="rgba(255, 255, 255, .9)", glow=f"0 0 10px rgba({LAVENDER}, .55)",
+    tip_bg="rgba(18, 21, 38, .96)", tip_fg="#E2E8F0", tip_border="rgba(255, 255, 255, .14)",
+    edge_hover=f"inset -1px 0 0 rgba(255, 255, 255, 0.06), 8px 0 48px -16px rgba({SKY}, 0.6)",
+)
+
+LIGHT_RESIZE_CSS = _resize_css(
+    pill="#CBD5E1", dots="#475569", glow="0 0 0 1px rgba(79, 70, 229, .18)",
+    tip_bg="#0F172A", tip_fg="#F8FAFC", tip_border="#0F172A",
+    edge_hover="inset -2px 0 0 #4F46E5",
+)
+
 LIGHT_CSS = """
 <style>
 .status-pill { display: inline-flex; align-items: center; gap: .55rem; padding: .38rem .9rem; font-size: .82rem;
@@ -283,8 +359,9 @@ LIGHT_CSS = """
 
 
 def inject() -> None:
-    """Add the prism styles in dark mode (light mode gets only the status pill shape)."""
-    st.html(CSS if st.context.theme.type == "dark" else LIGHT_CSS)
+    """Add the prism styles in dark mode (light mode gets only the status pill shape); both get the resize grip."""
+    dark = st.context.theme.type == "dark"
+    st.html((CSS + RESIZE_CSS) if dark else (LIGHT_CSS + LIGHT_RESIZE_CSS))
 
 
 def status_pill(online: bool, version: str, model: str, latency: str) -> None:

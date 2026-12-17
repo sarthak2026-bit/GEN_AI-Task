@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import zipfile
@@ -16,6 +17,7 @@ from src.config import MODEL_CATALOG
 
 user = ui.current_user()
 prof = ui.profile()
+guest = ui.is_guest()
 COLORS = ["blue", "green", "violet", "orange", "red", "gray"]
 LANGUAGES = ["English", "Hindi", "Hinglish", "Bengali", "Tamil", "Telugu", "Marathi", "Gujarati", "Auto"]
 STYLES = ["Concise", "Balanced", "Detailed"]
@@ -27,13 +29,29 @@ with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
         st.markdown(f"# :{prof.get('avatar_color', 'blue')}-badge[{accounts.initials(user)}]", width="content")
     with st.container(gap=None, width="content"):
         st.markdown(f"### {ui.escape_md(user.get('display_name', ''))}")
-        st.caption(f"@{user['username']} · {user['role'].title()} · "
-                   f"{'Single sign-on' if user.get('auth') == 'oidc' else 'SatyaSetu account'} · "
-                   f"member since {user.get('created', '')[:10]}")
+        if guest:
+            st.caption("Guest Mode · nothing is saved after you leave")
+        else:
+            st.caption(f"@{user['username']} · {user['role'].title()} · "
+                       f"{'Single sign-on' if user.get('auth') == 'oidc' else 'SatyaSetu account'} · "
+                       f"member since {user.get('created', '')[:10]}")
 
-account_tab, personal_tab, security_tab, data_tab = st.tabs(
-    [":material/badge: Account", ":material/tune: Personalization", ":material/lock: Security",
-     ":material/database: Your data"])
+if guest:
+    with st.container(border=True, key="guest_profile_note"):
+        st.markdown(":material/timer: **You are using SatyaSetu as a guest.** Changes here apply to this browser "
+                    "session only. Create a free account to keep your sessions, projects and settings.")
+        with st.container(horizontal=True, gap="small"):
+            if st.button("Create Free Account", icon=":material/person_add:", type="primary", key="profile_signup"):
+                auth_view.leave_guest(create_account=True)
+            if st.button("Exit Guest Mode", icon=":material/logout:", key="profile_guest_exit"):
+                auth_view.leave_guest()
+    account_tab, personal_tab, data_tab = st.tabs(
+        [":material/badge: Account", ":material/tune: Personalization", ":material/database: Your data"])
+    security_tab = None
+else:
+    account_tab, personal_tab, security_tab, data_tab = st.tabs(
+        [":material/badge: Account", ":material/tune: Personalization", ":material/lock: Security",
+         ":material/database: Your data"])
 
 def save_photo(data: bytes) -> None:
     try:
@@ -64,43 +82,44 @@ def remove_photo() -> None:
 
 
 with account_tab:
-    st.markdown("**:material/photo_camera: Profile photo**")
-    with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
-        has_photo = accounts.avatar_path(user["id"]) is not None
-        ui.user_avatar(user, width=72)
-        with st.container(gap="small"):
-            n = st.session_state.get("photo_n", 0)
-            st.file_uploader("Upload a photo", type=accounts.AVATAR_TYPES, key=f"photo_upload_{n}",
-                             on_change=on_photo_upload, label_visibility="collapsed",
-                             help=f"PNG, JPG or WebP, up to {accounts.AVATAR_MAX_BYTES // (1024 * 1024)} MB. "
-                                  "It is cropped to a circle and shown in the sidebar, members list and chats.")
-            with st.container(horizontal=True, gap="small"):
-                use_camera = st.toggle("Use camera", key="photo_camera", help="Take a photo with your webcam.")
-                if has_photo:
-                    st.button("Remove photo", icon=":material/delete:", type="tertiary", on_click=remove_photo)
-    if use_camera:
-        st.camera_input("Take a photo", key=f"photo_cam_{n}", on_change=on_photo_camera,
-                        label_visibility="collapsed")
-    if error := st.session_state.pop("photo_error", None):
-        st.error(error, icon=":material/error:")
-    st.caption(":material/lock: Location and other hidden data in the picture are removed when it is saved.")
-    st.divider()
+    if guest:
+        st.caption(":material/photo_camera: Profile photos need a free account.")
+    else:
+        st.markdown("**:material/photo_camera: Profile photo**")
+        with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+            has_photo = accounts.avatar_path(user["id"]) is not None
+            ui.user_avatar(user, width=72)
+            with st.container(gap="small"):
+                n = st.session_state.get("photo_n", 0)
+                st.file_uploader("Upload a photo", type=accounts.AVATAR_TYPES, key=f"photo_upload_{n}",
+                                 on_change=on_photo_upload, label_visibility="collapsed",
+                                 help=f"PNG, JPG or WebP, up to {accounts.AVATAR_MAX_BYTES // (1024 * 1024)} MB. "
+                                      "It is cropped to a circle and shown in the sidebar, members list and chats.")
+                with st.container(horizontal=True, gap="small"):
+                    use_camera = st.toggle("Use camera", key="photo_camera", help="Take a photo with your webcam.")
+                    if has_photo:
+                        st.button("Remove photo", icon=":material/delete:", type="tertiary", on_click=remove_photo)
+        if use_camera:
+            st.camera_input("Take a photo", key=f"photo_cam_{n}", on_change=on_photo_camera,
+                            label_visibility="collapsed")
+        if error := st.session_state.pop("photo_error", None):
+            st.error(error, icon=":material/error:")
+        st.caption(":material/lock: Location and other hidden data in the picture are removed when it is saved.")
+        st.divider()
 
 with account_tab, st.form("account", border=False):
     name = st.text_input("Full name", value=user.get("display_name", ""), max_chars=60)
-    email = st.text_input("Email", value=user.get("email", ""), max_chars=120, disabled=user.get("auth") == "oidc")
+    email = "" if guest else st.text_input("Email", value=user.get("email", ""), max_chars=120,
+                                           disabled=user.get("auth") == "oidc")
     department = st.text_input("Department / role", value=prof.get("department", ""), max_chars=80,
                                placeholder="e.g. Risk & Compliance, Engineering")
     color = st.segmented_control("Avatar color", COLORS, default=prof.get("avatar_color", "blue"), required=True,
                                  format_func=lambda c: f":{c}-badge[{accounts.initials(user)}]")
     if st.form_submit_button("Save account", type="primary", icon=":material/save:"):
-        fields = {"display_name": name or user["username"],
-                  "profile": {"department": department.strip()[:80], "avatar_color": color}}
-        if user.get("auth") != "oidc":
-            fields["email"] = email
-        accounts.update_user(user["id"], **fields)
-        ui.refresh_user()
-        st.toast("Account saved.", icon=":material/check:")
+        ui.update_profile(display_name=(name or "Guest") if guest else (name or user["username"]),
+                          email=None if guest or user.get("auth") == "oidc" else email,
+                          profile_fields={"department": department.strip()[:80], "avatar_color": color})
+        st.toast("Saved for this session." if guest else "Account saved.", icon=":material/check:")
         st.rerun()
 
 with personal_tab, st.form("personal", border=False):
@@ -125,56 +144,58 @@ with personal_tab, st.form("personal", border=False):
         index=model_ids.index(prof.get("default_model")) if prof.get("default_model") in model_ids else 0,
         format_func=lambda m: f"{models[m]['label']} · {models[m]['note']}")
     if st.form_submit_button("Save personalization", type="primary", icon=":material/save:"):
-        accounts.update_user(user["id"], profile={"about": about.strip(), "language": language, "style": style,
-                                                   "default_mode": default_mode, "default_model": default_model})
-        ui.refresh_user()
+        ui.update_profile(profile_fields={"about": about.strip(), "language": language, "style": style,
+                                          "default_mode": default_mode, "default_model": default_model})
         for key in ("search_mode", "model_pick"):
             st.session_state.pop(key, None)  # pick up the new defaults on the Ask page
-        st.toast("Personalization saved. New answers will follow it.", icon=":material/check:")
+        st.toast("Personalization saved for this session." if guest else
+                 "Personalization saved. New answers will follow it.", icon=":material/check:")
         st.rerun()
 
-with security_tab:
-    if user.get("auth") == "oidc":
-        st.info("You sign in with single sign-on. Your password and 2-step verification are managed by your "
-                "identity provider.", icon=":material/key:")
-    else:
-        with st.form("password", border=False, clear_on_submit=True):
-            current = st.text_input("Current password", type="password", autocomplete="current-password")
-            new = st.text_input("New password", type="password", autocomplete="new-password",
-                                help=f"At least {accounts.MIN_PASSWORD} characters with a letter and a number.")
-            confirm = st.text_input("Confirm new password", type="password", autocomplete="new-password")
-            if st.form_submit_button("Change password", icon=":material/lock_reset:"):
-                if new != confirm:
-                    st.error("The new passwords do not match.", icon=":material/error:")
-                else:
-                    try:
-                        accounts.change_password(user["id"], current, new)
-                        st.success("Password changed.", icon=":material/check:")
-                    except ValueError as exc:
-                        st.error(str(exc), icon=":material/error:")
+if not guest:  # guests have no password or recovery code
+    with security_tab:
+        if user.get("auth") == "oidc":
+            st.info("You sign in with single sign-on. Your password and 2-step verification are managed by your "
+                    "identity provider.", icon=":material/key:")
+        else:
+            with st.form("password", border=False, clear_on_submit=True):
+                current = st.text_input("Current password", type="password", autocomplete="current-password")
+                new = st.text_input("New password", type="password", autocomplete="new-password",
+                                    help=f"At least {accounts.MIN_PASSWORD} characters with a letter and a number.")
+                confirm = st.text_input("Confirm new password", type="password", autocomplete="new-password")
+                if st.form_submit_button("Change password", icon=":material/lock_reset:"):
+                    if new != confirm:
+                        st.error("The new passwords do not match.", icon=":material/error:")
+                    else:
+                        try:
+                            accounts.change_password(user["id"], current, new)
+                            st.success("Password changed.", icon=":material/check:")
+                        except ValueError as exc:
+                            st.error(str(exc), icon=":material/error:")
 
-        st.markdown("**:material/key: Recovery code**")
-        st.caption("Lets you reset a forgotten password from the sign-in screen ('Forgot password?'). "
-                   + ("You have one saved. Creating a new code makes the old one stop working."
-                      if user.get("has_recovery") else "You do not have one yet: create it now and keep it safe."))
-        if st.button("Create new recovery code" if user.get("has_recovery") else "Create recovery code",
-                     icon=":material/key:"):
-            st.session_state.new_recovery_code = accounts.new_recovery_code(user["id"])
-            ui.refresh_user()
-        if code := st.session_state.pop("new_recovery_code", None):
-            st.code(code, language=None)
-            st.warning("Save this code now: it is shown only once. Anyone who has it can reset your password.",
-                       icon=":material/visibility_off:")
-    st.caption(f"Last sign-in: {user.get('last_login', '-').replace('T', ' ')}")
-    if st.button("Sign out", icon=":material/logout:"):
-        auth_view.sign_out()
+            st.markdown("**:material/key: Recovery code**")
+            st.caption("Lets you reset a forgotten password from the sign-in screen ('Forgot password?'). "
+                       + ("You have one saved. Creating a new code makes the old one stop working."
+                          if user.get("has_recovery") else "You do not have one yet: create it now and keep it safe."))
+            if st.button("Create new recovery code" if user.get("has_recovery") else "Create recovery code",
+                         icon=":material/key:"):
+                st.session_state.new_recovery_code = accounts.new_recovery_code(user["id"])
+                ui.refresh_user()
+            if code := st.session_state.pop("new_recovery_code", None):
+                st.code(code, language=None)
+                st.warning("Save this code now: it is shown only once. Anyone who has it can reset your password.",
+                           icon=":material/visibility_off:")
+        st.caption(f"Last sign-in: {user.get('last_login', '-').replace('T', ' ')}")
+        if st.button("Sign out", icon=":material/logout:"):
+            auth_view.sign_out()
 
 
-def export_zip() -> bytes:
-    lib = ui.lib()
+def export_zip(lib, owner: dict) -> bytes:
+    """Build the data export. Runs when the button is clicked, outside the script run, so it gets the library
+    and the user from the page instead of reading st.session_state (a guest's library lives there)."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("profile.json", json.dumps(ui.current_user(), indent=1, default=str))
+        zf.writestr("profile.json", json.dumps(owner, indent=1, default=str))
         for t in lib.list_threads():
             zf.writestr(f"sessions/{t['id']}.json", json.dumps(t, indent=1, default=str))
         for a in lib.list_artifacts():
@@ -183,7 +204,7 @@ def export_zip() -> bytes:
                                  ("automations", lib.automations)):
             zf.writestr(f"{name}.json", json.dumps(collection.all(), indent=1, default=str))
         zf.writestr("usage.json", json.dumps(lib.usage(), indent=1, default=str))
-        if photo_path := accounts.avatar_path(user["id"]):
+        if photo_path := accounts.avatar_path(owner["id"]):
             zf.write(photo_path, "avatar.png")
     return buffer.getvalue()
 
@@ -211,11 +232,15 @@ with data_tab:
     sessions, artifacts = len(lib.list_threads()), len(lib.list_artifacts())
     st.markdown(f"{ui.plural(sessions, 'session')} · {ui.plural(artifacts, 'artifact')} · "
                 f"{ui.plural(len(lib.projects.all()), 'project')} · {ui.plural(len(lib.teammates.all()), 'teammate')}")
-    st.download_button("Download all my data (.zip)", export_zip, file_name=f"satyasetu-{user['username']}-"
-                       f"{datetime.now():%Y%m%d}.zip", mime="application/zip", icon=":material/download:",
-                       on_click="ignore")
+    st.download_button("Download all my data (.zip)", functools.partial(export_zip, lib, dict(user)),
+                       file_name=f"satyasetu-{user['username']}-{datetime.now():%Y%m%d}.zip", mime="application/zip",
+                       icon=":material/download:", on_click="ignore")
     st.divider()
-    st.markdown("**Delete account**")
-    st.caption("Permanently removes your account and everything you created.")
-    if st.button("Delete account...", icon=":material/delete_forever:"):
-        confirm_delete_account()
+    if guest:
+        st.caption(":material/timer: Guest data is cleared when you choose **Exit Guest Mode** or close this "
+                   "session. Download it first if you want a copy.")
+    else:
+        st.markdown("**Delete account**")
+        st.caption("Permanently removes your account and everything you created.")
+        if st.button("Delete account...", icon=":material/delete_forever:"):
+            confirm_delete_account()

@@ -19,12 +19,14 @@ n_docs = len(ui.indexed_sources())
 
 def save_defaults() -> None:
     plugins = {key: bool(st.session_state.get(f"plugin_{key}")) for key in chat_engine.PLUGINS}
-    accounts.update_user(ui.current_user()["id"], profile={"plugins": plugins})
-    ui.refresh_user()
+    ui.update_profile(profile_fields={"plugins": plugins})
     st.session_state.plugins_sel = [k for k, on in plugins.items() if on]
-    st.toast("Default plugins saved.", icon=":material/check:")
+    st.toast("Default plugins saved for this session." if ui.is_guest() else "Default plugins saved.",
+             icon=":material/check:")
 
 
+if ui.is_guest():
+    st.caption(f":material/timer: {ui.GUEST_NOTE}")
 st.subheader("Assistant tools", anchor=False)
 details = {
     "web": "Internet access via DuckDuckGo. Sources are numbered and cited in the reply.",

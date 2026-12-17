@@ -42,12 +42,35 @@ def voice_select(label: str, key: str, default: str) -> str:
     return st.selectbox(label, voice_ids, key=key, format_func=ve.voice_label, icon=":material/graphic_eq:")
 
 
-def synthesize(text: str, voice: str, rate: str, pitch: str = "+0Hz") -> bytes:
+def synthesize(text: str, voice: str, rate: str, pitch: str = "+0Hz") -> tuple:
+    """(mp3 bytes, error). On failure the text is still shown, with a note under it."""
     try:
-        return ve.speak(text, voice, rate, pitch)
+        audio = ve.speak(text, voice, rate, pitch)
     except Exception as exc:
-        st.toast(f"Voice unavailable, showing text only. {exc}", icon=":material/volume_off:")
-        return b""
+        return b"", f"Voice playback is unavailable right now ({exc}). The full answer is shown as text."
+    if not audio:
+        return b"", "Voice playback returned no audio. The full answer is shown as text."
+    return audio, ""
+
+
+def show_audio(msg: Dict[str, Any], autoplay_id: Any, fmt: str = "audio/mpeg") -> None:
+    if msg.get("audio"):
+        st.audio(msg["audio"], format=fmt, autoplay=msg.get("id") == autoplay_id)
+    elif msg.get("tts_error"):
+        st.caption(f":material/volume_off: {msg['tts_error']}")
+
+
+def recording_text(recording: Any, language: str) -> str:
+    """Transcript of a recording, or '' after showing a clear, actionable warning."""
+    with st.spinner("Listening..."):
+        try:
+            return ve.listen(recording.getvalue(), language)
+        except ve.VoiceError as exc:
+            st.warning(str(exc), icon=":material/mic_off:", title="Could not understand the recording")
+        except Exception as exc:  # unexpected: still tell the user what happened
+            st.error(f"{exc.__class__.__name__}: {exc}", icon=":material/mic_off:",
+                     title="Could not understand the recording")
+    return ""
 
 
 def lang_label(code: str) -> str:
@@ -109,8 +132,9 @@ with talk_tab:
     # A new assistant (or language) starts a new conversation that opens with its spoken greeting.
     if st.session_state.get("voice_talk_for") != persona["id"]:
         hello = ve.greeting(persona)
+        hello_audio, hello_error = synthesize(hello, persona["voice"], "+0%", persona["pitch"])
         st.session_state.voice_talk = [{"role": "assistant", "text": hello, "id": ui.new_id(),
-                                        "audio": synthesize(hello, persona["voice"], "+0%", persona["pitch"])}]
+                                        "audio": hello_audio, "tts_error": hello_error}]
         st.session_state.voice_talk_for = persona["id"]
         st.session_state.voice_autoplay = st.session_state.voice_talk[0]["id"]
 
@@ -120,17 +144,29 @@ with talk_tab:
         talk_model = model_select("Model", f"voice_model_{persona['id']}", default_model)
         talk_rate = st.segmented_control("Speed", list(ve.SPEEDS), format_func=ve.SPEEDS.get, required=True,
                                          default="+0%", key="voice_rate")
+    # Same grounding plugins as the text chat, starting from the user's profile defaults.
+    st.session_state.setdefault("voice_plugins", [k for k, on in (prof.get("plugins") or {}).items()
+                                                  if on and k in chat_engine.PLUGINS])
+    talk_plugins_sel = st.pills("Answer from", list(chat_engine.PLUGINS), selection_mode="multi",
+                                key="voice_plugins", format_func=lambda k: f"{chat_engine.PLUGINS[k]['icon']} "
+                                f"{chat_engine.PLUGINS[k]['label']}",
+                                help="Ground spoken answers in your documents or the web, exactly like the "
+                                     "text chat's plugins. Leave both off for a plain conversation.")
+    talk_plugins = {k: k in (talk_plugins_sel or []) for k in chat_engine.PLUGINS}
 
     talk: List[Dict[str, Any]] = st.session_state.voice_talk
     autoplay_id = st.session_state.pop("voice_autoplay", None)
-    with st.container(border=True):
+    convo = st.container(border=True)
+    with convo:
         for msg in talk:
             mine = msg["role"] == "user"
             with st.chat_message("user" if mine else persona["name"],
                                  avatar=my_avatar if mine else face(persona)):
                 st.markdown(ui.escape_md(msg["text"]))
-                if msg.get("audio"):
-                    st.audio(msg["audio"], format="audio/mpeg", autoplay=msg.get("id") == autoplay_id)
+                if msg.get("sources"):
+                    st.caption(":material/database: " + " · ".join(ui.escape_md(n) for n in msg["sources"]))
+                show_audio(msg, autoplay_id)
+        live_turn = st.container()  # the new question appears here while the answer is prepared
 
         recording = st.audio_input(f"Tap the microphone and speak in {ve.LANGUAGES[lang]['english']}",
                                    key=f"voice_rec_{st.session_state.voice_rec_n}")
@@ -139,41 +175,55 @@ with talk_tab:
                 typed = st.text_input("Or type", placeholder=f"Or type a message to {persona['name']}",
                                       label_visibility="collapsed")
                 sent = st.form_submit_button("Send", icon=":material/send:")
-    if len(talk) > 1:
-        st.button("New conversation", icon=":material/restart_alt:", type="tertiary",
-                  on_click=lambda: st.session_state.pop("voice_talk_for", None))
+    pending = bool(talk) and talk[-1]["role"] == "user"  # asked, but the answer failed last time
+    with st.container(horizontal=True):
+        if pending:
+            retry = st.button("Answer again", icon=":material/refresh:", type="primary", key="voice_retry")
+        else:
+            retry = False
+        if len(talk) > 1:
+            st.button("New conversation", icon=":material/restart_alt:", type="tertiary",
+                      on_click=lambda: st.session_state.pop("voice_talk_for", None))
 
     question = ""
     if recording is not None:
-        with st.spinner("Listening..."):
-            try:
-                question = chat_engine.transcribe(recording.getvalue(), "speech.wav",
-                                                  language=ve.LANGUAGES[lang]["whisper"])
-            except Exception as exc:
-                st.error(str(exc), icon=":material/mic_off:", title="Could not understand the recording")
+        question = recording_text(recording, ve.LANGUAGES[lang]["whisper"])
         st.session_state.voice_rec_n += 1  # a fresh recorder for the next turn
-        if not question:
-            st.warning("I didn't catch that. Try again a little closer to the microphone.", icon=":material/mic_off:")
     elif sent and typed.strip():
         question = typed.strip()
 
     if question:
+        # Show and keep what the user said first, so it is never lost if the answer step fails.
+        talk.append({"role": "user", "text": question})
+        with live_turn, st.chat_message("user", avatar=my_avatar):
+            st.markdown(ui.escape_md(question))
+    elif retry:
+        question = talk[-1]["text"]
+
+    if question:
         usage: Dict[str, int] = {}
         started = time.perf_counter()
-        with st.spinner(f"{persona['name']} is thinking..."):
+        if talk_plugins.get("knowledge"):
+            ui.warm_models()
+        with live_turn, st.spinner(f"{persona['name']} is thinking..."):
             try:
-                answer = ve.talk_reply(
-                    paired_turns(talk), question, model=talk_model, usage=usage,
+                answer, docs = ve.talk_reply(
+                    paired_turns(talk), question, model=talk_model, usage=usage, plugins=talk_plugins,
                     instructions=(chat_engine.personalization(prof) + "\n\n" + ve.persona_instructions(persona)).strip())
             except Exception as exc:
-                st.error(f"{exc.__class__.__name__}: {exc}", icon=":material/error:", title="The request failed")
+                message = str(exc) if isinstance(exc, ve.VoiceError) else f"{exc.__class__.__name__}: {exc}"
+                st.error(f"{message}  \nYour question is saved: use **Answer again** to retry.",
+                         icon=":material/error:", title=f"{persona['name']} could not answer")
+                if not pending:  # first failure: offer the retry right here
+                    st.button("Answer again", icon=":material/refresh:", type="primary", key="voice_retry")
                 st.stop()
-            audio = synthesize(answer, persona["voice"], talk_rate, persona["pitch"])
+            audio, tts_error = synthesize(answer, persona["voice"], talk_rate, persona["pitch"])
         ui.log_usage("voice", mode=f"voice-{lang}", model=talk_model, usage=usage,
                      latency_ms=int((time.perf_counter() - started) * 1000))
         reply_id = ui.new_id()
-        talk += [{"role": "user", "text": question},
-                 {"role": "assistant", "text": answer, "audio": audio, "id": reply_id}]
+        talk.append({"role": "assistant", "text": answer, "audio": audio, "tts_error": tts_error, "id": reply_id,
+                     "sources": sorted({str((d.get("metadata") or {}).get("source") or d.get("title") or "")
+                                        for d in docs} - {""})[:4]})
         st.session_state.voice_autoplay = reply_id
         st.rerun()
 
@@ -197,14 +247,15 @@ def ai_turn(session: Dict[str, Any], final: bool = False) -> None:
                                    style=session["style"], role=session["role"], model=session["model"],
                                    final=final, usage=usage)
         except Exception as exc:
-            st.error(f"{exc.__class__.__name__}: {exc}", icon=":material/error:",
-                     title=f"{session['ai_name']} could not answer")
+            message = str(exc) if isinstance(exc, ve.VoiceError) else f"{exc.__class__.__name__}: {exc}"
+            st.error(message, icon=":material/error:", title=f"{session['ai_name']} could not answer")
             st.stop()
-        audio = synthesize(text, session["voice"], session["rate"])
+        audio, tts_error = synthesize(text, session["voice"], session["rate"])
     ui.log_usage("voice", mode=f"session-{session['style']}", model=session["model"], usage=usage,
                  latency_ms=int((time.perf_counter() - started) * 1000))
     entry_id = ui.new_id()
-    session["transcript"].append({"role": "ai", "text": text, "audio": audio, "id": entry_id})
+    session["transcript"].append({"role": "ai", "text": text, "audio": audio, "tts_error": tts_error,
+                                  "id": entry_id})
     st.session_state.panel_autoplay = entry_id
     if final:
         session["done"] = True
@@ -283,9 +334,7 @@ with panel_tab:
                 with st.chat_message("user" if mine else session["ai_name"],
                                      avatar=my_avatar if mine else AVATARS[1]):
                     st.markdown(f"**{'You' if mine else session['ai_name']}**  \n{ui.escape_md(t['text'])}")
-                    if t.get("audio"):
-                        st.audio(t["audio"], format="audio/wav" if mine else "audio/mpeg",
-                                 autoplay=t.get("id") == autoplay_id)
+                    show_audio(t, autoplay_id, "audio/wav" if mine else "audio/mpeg")
             if live:
                 recording = st.audio_input("Tap the microphone and reply",
                                            key=f"panel_rec_{st.session_state.get('panel_rec_n', 0)}")
@@ -298,16 +347,9 @@ with panel_tab:
         if live:
             reply, reply_audio = "", b""
             if recording is not None:
-                reply_audio = recording.getvalue()
-                with st.spinner("Listening..."):
-                    try:
-                        reply = chat_engine.transcribe(reply_audio, "speech.wav")
-                    except Exception as exc:
-                        st.error(str(exc), icon=":material/mic_off:", title="Could not understand the recording")
+                reply = recording_text(recording, "")  # practice sessions follow whatever language you speak
+                reply_audio = recording.getvalue() if reply else b""
                 st.session_state.panel_rec_n = st.session_state.get("panel_rec_n", 0) + 1
-                if not reply:
-                    st.warning("I didn't catch that. Try again a little closer to the microphone.",
-                               icon=":material/mic_off:")
             elif sent and typed.strip():
                 reply = typed.strip()
             if reply:

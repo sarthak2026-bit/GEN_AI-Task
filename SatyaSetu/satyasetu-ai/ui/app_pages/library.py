@@ -13,7 +13,12 @@ import satya_ui as ui
 
 st.title("Library", anchor=False)
 user_lib = ui.lib()
-st.caption("Every session is saved automatically. Projects group sessions under shared instructions and a document scope.")
+if ui.is_guest():
+    st.caption(":material/timer: Guest mode: sessions and projects are kept for this browser session only. "
+               "Create a free account to save them.")
+else:
+    st.caption("Every session is saved automatically. Projects group sessions under shared instructions and a "
+               "document scope.")
 
 ASSISTANT = "app_pages/assistant.py"
 

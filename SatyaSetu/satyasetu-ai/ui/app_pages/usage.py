@@ -20,7 +20,8 @@ df = pd.DataFrame(rows)
 df["time"] = pd.to_datetime(df["time"], errors="coerce")
 df = df.dropna(subset=["time"])
 for col in ("input_tokens", "output_tokens", "llm_calls", "latency_ms"):
-    df[col] = pd.to_numeric(df.get(col, 0), errors="coerce").fillna(0).astype(int)
+    # Image rows carry no token counts: a missing column becomes zeros (df.get(col, 0) would be a scalar).
+    df[col] = pd.to_numeric(df[col] if col in df else pd.Series(0, index=df.index), errors="coerce").fillna(0).astype(int)
 df["tokens"] = df["input_tokens"] + df["output_tokens"]
 df["day"] = df["time"].dt.date.astype(str)
 df["what"] = df["kind"].map({"search": "Search", "assistant": "Assistant", "automation": "Automation", "voice": "Voice", "image": "Image"}).fillna("Other")

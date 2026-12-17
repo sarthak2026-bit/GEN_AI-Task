@@ -209,6 +209,8 @@ def warm_models() -> bool:
 
 def save_and_index_pdfs(files: List[Any]) -> List[str]:
     """Save uploaded PDFs to the corpus folder and index them. Returns the indexed file names."""
+    if is_guest():
+        raise PermissionError("Guests cannot add documents to the shared knowledge base.")
     from src.config import get_settings
     from src.ingestion.indexer import index_files
 
@@ -258,24 +260,63 @@ def current_user() -> Dict[str, Any]:
     return st.session_state["user"]
 
 
+def is_guest() -> bool:
+    """Guest mode: no account, everything lives in this browser session only."""
+    import accounts
+
+    return accounts.is_guest(st.session_state.get("user"))
+
+
 def is_admin() -> bool:
-    return current_user().get("role") == "admin"
+    return current_user().get("role") == "admin" and not is_guest()
 
 
 def profile() -> Dict[str, Any]:
     return current_user().get("profile") or {}
 
 
+GUEST_NOTE = "Guest mode: this is kept for this browser session only."
+
+
 def lib() -> library.UserLibrary:
+    if is_guest():
+        return library.GuestLibrary(st.session_state.setdefault("guest_store", {}))
     return library.UserLibrary(current_user()["id"])
 
 
 def refresh_user() -> None:
     import accounts
 
+    if is_guest():
+        return  # the session copy is the only copy
     fresh = accounts.get_user(current_user()["id"])
     if fresh:
         st.session_state.user = fresh
+
+
+def update_profile(*, display_name: Optional[str] = None, email: Optional[str] = None,
+                   profile_fields: Optional[Dict[str, Any]] = None) -> None:
+    """Save account fields: to users.json for members, to the session only for guests."""
+    import accounts
+
+    fields: Dict[str, Any] = {}
+    if display_name is not None:
+        fields["display_name"] = display_name
+    if email is not None:
+        fields["email"] = email
+    if profile_fields:
+        fields["profile"] = profile_fields
+    if not is_guest():
+        accounts.update_user(current_user()["id"], **fields)
+        refresh_user()
+        return
+    user = dict(current_user())
+    for key, value in fields.items():
+        if key == "profile":
+            user["profile"] = {**accounts.DEFAULT_PROFILE, **(user.get("profile") or {}), **value}
+        else:
+            user[key] = str(value).strip()[:120]
+    st.session_state.user = user
 
 
 def threads() -> Dict[str, library.Thread]:
@@ -283,8 +324,9 @@ def threads() -> Dict[str, library.Thread]:
 
     Reloaded when the sessions folder changes on disk (e.g. an automation ran in the background).
     """
-    folder = lib().base / "threads"
-    mtime = folder.stat().st_mtime if folder.exists() else 0.0
+    base = lib().base
+    folder = base / "threads" if base is not None else None  # guests: nothing on disk
+    mtime = folder.stat().st_mtime if folder is not None and folder.exists() else 0.0
     if "threads" not in st.session_state or st.session_state.get("threads_mtime") != mtime:
         loaded = {t["id"]: t for t in lib().list_threads()}
         previous = st.session_state.get("threads") or {}

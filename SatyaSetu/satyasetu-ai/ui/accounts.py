@@ -31,6 +31,7 @@ import base64
 import hashlib
 import hmac
 import io
+import json
 import re
 import secrets
 import threading
@@ -221,6 +222,8 @@ def sso_user(email: str, name: str = "", provider: str = "oidc") -> User:
 
 
 def update_user(user_id: str, **fields: Any) -> User:
+    if str(user_id).startswith(GUEST_PREFIX):
+        raise ValueError("Guest settings live only in the browser session; use satya_ui.update_profile.")
     allowed = {"display_name", "email", "profile"}
     with _lock:
         users = _load()
@@ -382,8 +385,25 @@ AVATAR_MAX_BYTES = 5 * 1024 * 1024
 AVATAR_TYPES = ["png", "jpg", "jpeg", "webp"]
 
 
+GUEST_PREFIX = "guest-"  # never matches library's id pattern, so a guest id can never name a folder on disk
+
+
+def guest_user() -> User:
+    """A fresh in-memory guest profile. It is never saved to users.json."""
+    stamp = library.now()
+    return {"id": GUEST_PREFIX + library.new_id(), "username": "guest", "display_name": "Guest", "email": "",
+            "role": "member", "auth": "guest", "is_guest": True, "created": stamp, "last_login": stamp,
+            "has_recovery": False, "profile": json.loads(json.dumps(DEFAULT_PROFILE))}
+
+
+def is_guest(user: Optional[User]) -> bool:
+    return bool(user) and (bool(user.get("is_guest")) or str(user.get("id", "")).startswith(GUEST_PREFIX))
+
+
 def avatar_path(user_id: str):
-    """Path of the user's profile photo, or None when they have not added one."""
+    """Path of the user's profile photo, or None when they have not added one (guests never have one)."""
+    if str(user_id).startswith(GUEST_PREFIX):
+        return None
     path = library.library_dir() / "users" / library.check_id(user_id) / "avatar.png"
     return path if path.is_file() else None
 

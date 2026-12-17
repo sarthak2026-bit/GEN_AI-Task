@@ -56,11 +56,16 @@ def describe(automation: Dict[str, Any]) -> str:
     return f"{SCHEDULES[schedule]} at {at}"
 
 
-def run_automation(user_id: str, automation: Dict[str, Any]) -> Dict[str, Any]:
-    """Run one automation now and save the result as a session. Returns the updated automation."""
-    lib = library.UserLibrary(user_id)
-    user = accounts.get_user(user_id) or {}
-    profile = user.get("profile") or {}
+def run_automation(user_id: Optional[str], automation: Dict[str, Any], *, lib: Optional[library.UserLibrary] = None,
+                   profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Run one automation now and save the result as a session. Returns the updated automation.
+
+    Pass `lib` and `profile` for a guest (an in-memory GuestLibrary); otherwise they are loaded for `user_id`.
+    """
+    if lib is None:
+        lib = library.UserLibrary(user_id)
+    if profile is None:
+        profile = (accounts.get_user(user_id) or {}).get("profile") or {}
     project = lib.projects.get(automation.get("project_id"))
     teammate = lib.teammates.get(automation.get("teammate_id"))
     prompt = automation["prompt"]
@@ -84,9 +89,15 @@ def run_automation(user_id: str, automation: Dict[str, Any]) -> Dict[str, Any]:
             usage: Dict[str, int] = {}
             messages = chat_engine.build_messages(
                 [], prompt, instructions=chat_engine.personalization(profile, project, teammate), docs=docs)
-            text = chat_engine.reply(messages, model=(teammate or {}).get("model") or automation.get("model"), usage=usage)
+            model = (teammate or {}).get("model") or automation.get("model")
+            text = chat_engine.reply(messages, model=model, usage=usage)
+            from src.agents.nodes import extract_citations
+
+            # Same shape as an Assistant answer on the Ask page: every renderer reads message["result"].
             answer = {"id": message_id, "role": "assistant", "kind": "assistant", "content": text,
-                      "documents": docs, "seconds": time.perf_counter() - started, "usage": usage}
+                      "documents": docs, "seconds": time.perf_counter() - started, "usage": usage,
+                      "result": {"question": prompt, "documents": docs, "citations": extract_citations(text, docs),
+                                 "mode": "assistant", "model": model}}
         thread = library.new_thread(space_id=automation.get("project_id"), teammate_id=automation.get("teammate_id"))
         thread["title"] = f"{automation['name']} · {datetime.now():%d %b %H:%M}"
         thread["automation_id"] = automation["id"]

@@ -98,7 +98,8 @@ with st.container(horizontal=True, horizontal_alignment="distribute", vertical_a
     st.title("Artifacts", anchor=False, width="content")
     if st.button("New note", icon=":material/add:", type="primary"):
         new_note()
-st.caption("Answers you saved, Deep Research reports (saved automatically) and your own notes.")
+st.caption("Answers you saved, Deep Research reports (saved automatically) and your own notes."
+           + (" Guest mode: kept for this browser session only." if ui.is_guest() else ""))
 
 artifacts = user_lib.list_artifacts()
 if not artifacts:

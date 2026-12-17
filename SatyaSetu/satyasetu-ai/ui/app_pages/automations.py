@@ -106,6 +106,9 @@ with st.container(horizontal=True, horizontal_alignment="distribute", vertical_a
         edit_automation()
 st.caption("Recurring prompts that run while the SatyaSetu server is running. Each run is saved as a session "
            "you can open from here or from the sidebar.")
+if ui.is_guest():
+    st.caption(":material/timer: Guest mode: automations run only when you press **Run now**, and they are "
+               "cleared when you leave. Create a free account for scheduled runs.")
 
 automations = user_lib.automations.all()
 if not automations:
@@ -126,7 +129,10 @@ for auto in reversed(automations):
                           on_change=toggle, args=(auto,), label_visibility="collapsed")
                 if st.button("Run now", icon=":material/play_arrow:", type="tertiary", key=f"run_{auto['id']}"):
                     with st.spinner(f"Running {auto['name']}..."):
-                        scheduler.run_automation(ui.current_user()["id"], auto)
+                        if ui.is_guest():
+                            scheduler.run_automation(None, auto, lib=user_lib, profile=ui.profile())
+                        else:
+                            scheduler.run_automation(ui.current_user()["id"], auto)
                     st.session_state.pop("threads", None)  # reload sessions in the sidebar
                     st.rerun()
                 action = st.menu_button(":material/more_vert:", ["Edit", "Delete"], type="tertiary",

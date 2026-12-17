@@ -9,9 +9,15 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
+import io
+import math
 import re
-from typing import Any, Dict, List, Optional
+import sys
+import unicodedata
+import wave
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -35,11 +41,13 @@ VOICES: Dict[str, Dict[str, str]] = {
 
 # Languages for Voice mode. `whisper` is the speech-recognition hint; Bhojpuri and Maithili have no
 # dedicated recognizer or voice, so they use Hindi (same Devanagari script, closely related sound).
+# English has no hint: Indian users often speak Hindi or Hinglish to an English assistant, and a forced
+# "en" makes Whisper translate that speech badly instead of transcribing it.
 LANGUAGES: Dict[str, Dict[str, str]] = {
     "hi": {"label": "हिन्दी", "english": "Hindi", "whisper": "hi",
            "rule": "Reply only in simple, natural Hindi written in Devanagari script.",
            "greeting": "नमस्ते! मैं {name} हूँ। बताइए, आज मैं आपकी क्या मदद करूँ?"},
-    "en": {"label": "English", "english": "English", "whisper": "en",
+    "en": {"label": "English", "english": "English", "whisper": "",
            "rule": "Reply only in clear, simple English.",
            "greeting": "Hello! I'm {name}. What would you like to talk about today?"},
     "bho": {"label": "भोजपुरी", "english": "Bhojpuri", "whisper": "hi",
@@ -187,8 +195,9 @@ SPOKEN_STYLE = (
 )
 
 _MD = [
+    (re.compile(r"<think>.*?(</think>|$)", re.S | re.I), " "),  # reasoning models: never read the thinking aloud
     (re.compile(r"```.*?```", re.S), " "),
-    (re.compile(r"\[(\d+)\]"), ""),
+    (re.compile(r"\s*\[(\d+)\]"), ""),
     (re.compile(r"\[([^\]]+)\]\([^)]+\)"), r"\1"),
     (re.compile(r"https?://\S+"), ""),
     (re.compile(r"[*_#>`|~]+"), ""),
@@ -240,11 +249,174 @@ def speak(text: str, voice: str = "en-IN-NeerjaNeural", rate: str = "+0%", pitch
         raise RuntimeError(f"The voice service did not respond: {exc}") from exc
 
 
+# ---------------------------------------------------------------------------
+# Speech in: check the recording, transcribe it, reject Whisper's silence hallucinations
+# ---------------------------------------------------------------------------
+
+class VoiceError(RuntimeError):
+    """A voice step failed; the message is written for the user and says what to do next."""
+
+
+MIN_SECONDS = 0.4      # shorter than this is a mis-tap, not a question
+SPEECH_RMS = 300       # 16-bit frame loudness that counts as voice (about -40 dBFS)
+MIN_SPEECH_SECONDS = 0.25
+
+# What Whisper writes for silence, breathing or hum (checked on our own recordings): the assistant
+# would otherwise answer a question nobody asked. _JUNK is never a real question; _MAYBE_JUNK only
+# counts as noise when the clip has almost no speech in it.
+_JUNK = {"झाल", "झाल झाल", "subtitles by the amara org community", "thanks for watching",
+         "thank you for watching", "please subscribe", "सब्सक्राइब करें", "like and subscribe"}
+_MAYBE_JUNK = {"thank you", "thanks", "you", "bye", "ok", "okay", "धन्यवाद", "शुक्रिया"}
+
+
+def _norm(text: str) -> str:
+    """Lowercase, punctuation to spaces (Unicode-aware: keeps Devanagari vowel signs), single spaces."""
+    return " ".join("".join(" " if unicodedata.category(ch).startswith("P") else ch
+                            for ch in (text or "").lower()).split())
+
+
+def audio_stats(data: bytes) -> Optional[Dict[str, float]]:
+    """Duration and voiced seconds of a 16-bit PCM WAV (what st.audio_input records). None if not a WAV."""
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            width, channels, rate, frames = w.getsampwidth(), w.getnchannels(), w.getframerate(), w.getnframes()
+            raw = w.readframes(frames)
+    except Exception:
+        return None
+    if width != 2 or not rate:
+        return {"seconds": frames / rate if rate else 0.0, "voiced": -1.0, "peak": -1.0}
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) - len(raw) % 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    if channels > 1:
+        samples = samples[::channels]
+    step = max(1, int(rate * 0.03))  # 30 ms frames
+    voiced_frames = 0
+    peak = 0
+    for start in range(0, len(samples), step):
+        frame = samples[start:start + step]
+        if not frame:
+            continue
+        peak = max(peak, max(abs(s) for s in frame))
+        if math.sqrt(sum(s * s for s in frame) / len(frame)) >= SPEECH_RMS:
+            voiced_frames += 1
+    return {"seconds": len(samples) / rate, "voiced": voiced_frames * step / rate, "peak": float(peak)}
+
+
+def check_recording(data: bytes) -> Dict[str, float]:
+    """Raise VoiceError for an empty, too short or silent recording; return its stats otherwise."""
+    if not data:
+        raise VoiceError("The recording is empty. Tap the microphone, speak, then tap it again to stop.")
+    stats = audio_stats(data) or {"seconds": -1.0, "voiced": -1.0, "peak": -1.0}
+    if 0 <= stats["seconds"] < MIN_SECONDS:
+        raise VoiceError("The recording is too short. Hold on a moment after tapping the microphone, "
+                         "then say your full question.")
+    if 0 <= stats["voiced"] < MIN_SPEECH_SECONDS:
+        raise VoiceError("I couldn't hear any speech. Check that the right microphone is selected and allowed "
+                         "in your browser, then speak a little closer to it.")
+    return stats
+
+
+def clean_transcript(text: str, stats: Optional[Dict[str, float]] = None) -> str:
+    """'' when the transcript is noise: no letters, or a known silence phrase from a near-silent clip."""
+    text = (text or "").strip()
+    if not any(ch.isalpha() for ch in text):
+        return ""
+    key = _norm(text)
+    if key in {_norm(j) for j in _JUNK}:
+        return ""
+    if key in {_norm(j) for j in _MAYBE_JUNK} and (stats or {}).get("voiced", -1.0) < 0.35:
+        return ""
+    return text
+
+
+def _friendly(exc: Exception, stage: str) -> str:
+    """Turn provider errors into a sentence that says what to do."""
+    text = str(exc)
+    low = text.lower()
+    if "too short" in low or "empty_audio" in low or "file is empty" in low:
+        return "The recording is too short or empty. Tap the microphone, say your full question, then stop."
+    if "401" in low or "invalid api key" in low or "authentication" in low or ("api_key" in low and "invalid" in low):
+        key = "GROQ_API_KEY" if stage == "listen" else "GROQ_API_KEY or GOOGLE_API_KEY"
+        return f"The {key} was rejected. Check the key in .env (local) or in the app's Secrets (Streamlit Cloud)."
+    if "429" in low or "rate limit" in low or "quota" in low or "resource_exhausted" in low:
+        return ("The free model quota is used up for the moment. Wait a minute, or pick another model "
+                "for this assistant.")
+    if "connect" in low or "timed out" in low or "timeout" in low or "network" in low:
+        return "Could not reach the AI service. Check the internet connection and try again."
+    return f"{exc.__class__.__name__}: {text[:300]}"
+
+
+def listen(audio: bytes, language: str = "", filename: str = "speech.wav") -> str:
+    """Recording -> clean transcript. Raises VoiceError with a user-facing message; never returns noise."""
+    stats = check_recording(audio)
+    try:
+        raw = chat_engine.transcribe(audio, filename, language=language or None)
+    except VoiceError:
+        raise
+    except Exception as exc:
+        raise VoiceError(_friendly(exc, "listen")) from exc
+    text = clean_transcript(raw, stats)
+    if not text:
+        raise VoiceError("I didn't catch any words. Speak a little louder or closer to the microphone and "
+                         "try again.")
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Answer: the same grounding and model path as the text chat (Assistant mode)
+# ---------------------------------------------------------------------------
+
+def english_search_query(turns: List[Dict[str, str]], message: str) -> str:
+    """Standalone English search query. The embedder and reranker are English models, so a Hindi,
+    Hinglish or Maithili question would otherwise match nothing in the knowledge base."""
+    query = chat_engine.search_query(turns, message)
+    if all(ord(ch) < 128 for ch in query):
+        return query
+    try:
+        from src.config import get_llm
+
+        out = get_llm(temperature=0.0, fast=True).invoke([
+            SystemMessage(content="Translate the user's question into a short English search query. "
+                                  "Reply with the query only, no quotes or explanation."),
+            HumanMessage(content=query)])
+        english = chat_engine._text(out).strip().strip('"').splitlines()[0].strip() if chat_engine._text(out) else ""
+        return english or query
+    except Exception:  # offline or quota: search with the original words
+        return query
+
+
 def talk_reply(turns: List[Dict[str, str]], message: str, *, model: Optional[str], instructions: str = "",
-               usage: Optional[Dict[str, int]] = None) -> str:
-    """One spoken Assistant reply. `turns` are earlier {question, answer} pairs."""
-    messages = chat_engine.build_messages(turns, message, instructions=(SPOKEN_STYLE + "\n\n" + instructions).strip())
-    return speakable(chat_engine.reply(messages, model=model, usage=usage), limit=1500)
+               usage: Optional[Dict[str, int]] = None, plugins: Optional[Dict[str, bool]] = None,
+               scope: Optional[List[str]] = None) -> Tuple[str, List[Dict[str, Any]]]:
+    """One spoken reply and the sources it used. `turns` are earlier {question, answer} pairs.
+
+    Runs exactly what the text chat runs - chat_engine.retrieve -> build_messages -> stream_reply - with a
+    spoken-style instruction on top. An empty answer is retried once on the default model chain.
+    """
+    plugins = plugins or {}
+    query = english_search_query(turns, message) if any(plugins.values()) else None
+    docs = chat_engine.retrieve(turns, message, plugins, scope, query=query)
+    messages = chat_engine.build_messages(turns, message, docs=docs,
+                                          instructions=(SPOKEN_STYLE + "\n\n" + instructions).strip())
+    return _spoken_reply(messages, model, usage), docs
+
+
+def _spoken_reply(messages: list, model: Optional[str], usage: Optional[Dict[str, int]]) -> str:
+    """Speakable model reply; an error or empty answer is retried once on the default model chain."""
+    tried: List[Optional[str]] = [model] + ([None] if model not in (None, "", "default") else [])
+    errors: List[str] = []
+    for candidate in tried:
+        try:
+            answer = speakable(chat_engine.reply(messages, model=candidate, usage=usage), limit=1500)
+        except Exception as exc:
+            errors.append(_friendly(exc, "answer"))
+            continue
+        if answer:
+            return answer
+    raise VoiceError(errors[-1] if errors else
+                     "The model returned an empty answer. Try again, or pick another model for this assistant.")
 
 
 def session_turn(topic: str, transcript: List[Dict[str, str]], *, ai_name: str, style: str, role: str,
@@ -267,5 +439,4 @@ def session_turn(topic: str, transcript: List[Dict[str, str]], *, ai_name: str, 
         user = f"Conversation so far:\n{lines}\n\nNow it is your turn, {ai_name}."
     else:
         user = split["open"]
-    return speakable(chat_engine.reply([SystemMessage(content=system), HumanMessage(content=user)],
-                                       model=model, usage=usage), limit=1500)
+    return _spoken_reply([SystemMessage(content=system), HumanMessage(content=user)], model, usage)

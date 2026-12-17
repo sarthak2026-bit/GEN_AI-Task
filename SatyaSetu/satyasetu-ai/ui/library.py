@@ -81,6 +81,15 @@ def thread_title(thread: Thread) -> str:
     return str(first)[:80] or "Untitled session"
 
 
+def _with_result(thread: Thread) -> Thread:
+    """Give every answer the `result` dict the pages read. Automation runs saved before it was added lack it."""
+    for m in thread.get("messages") or []:
+        if m.get("role") == "assistant" and not isinstance(m.get("result"), dict):
+            m["result"] = {"question": "", "documents": m.get("documents") or [], "citations": [],
+                           "mode": m.get("kind") or "assistant", "model": None}
+    return thread
+
+
 def new_thread(thread_id: Optional[str] = None, space_id: Optional[str] = None,
                teammate_id: Optional[str] = None) -> Thread:
     stamp = now()
@@ -140,7 +149,8 @@ class UserLibrary:
         folder = self.base / "threads"
         if not folder.exists():
             return []
-        threads = [t for p in folder.glob("*.json") if isinstance(t := read_json(p, None), dict) and t.get("id")]
+        threads = [_with_result(t) for p in folder.glob("*.json")
+                   if isinstance(t := read_json(p, None), dict) and t.get("id")]
         return sorted(threads, key=lambda t: t.get("updated", ""))
 
     def save_thread(self, thread: Thread) -> None:
@@ -242,6 +252,106 @@ class UserLibrary:
 
     def erase(self) -> None:
         shutil.rmtree(self.base, ignore_errors=True)
+
+
+class _MemoryCollection(_Collection):
+    """Same as _Collection, but the records live in a list in memory."""
+
+    def __init__(self, records: List[Record]):
+        self.path = None
+        self._records = records
+
+    def all(self) -> List[Record]:
+        return [dict(r) for r in self._records]
+
+    def save(self, record: Record) -> Record:
+        record = dict(record)
+        record.setdefault("id", new_id())
+        record.setdefault("created", now())
+        record["updated"] = now()
+        self._records[:] = [r for r in self._records if r["id"] != record["id"]] + [record]
+        return dict(record)
+
+    def delete(self, record_id: str) -> None:
+        self._records[:] = [r for r in self._records if r["id"] != record_id]
+
+
+class GuestLibrary(UserLibrary):
+    """A guest's library: the same API as UserLibrary, kept only in `store` (the guest's session state).
+
+    Nothing is written to disk, so a guest never creates files, never shows up in `all_user_ids()` (the
+    scheduler and the admin members list) and cannot reach a registered user's folder.
+    """
+
+    def __init__(self, store: Dict[str, Any]):
+        self.user_id = None
+        self.base = None  # no folder on disk
+        self._store = store
+        for name in ("threads", "artifacts"):
+            store.setdefault(name, {})
+        for name in ("projects", "teammates", "automations", "usage"):
+            store.setdefault(name, [])
+        self.projects = _MemoryCollection(store["projects"])
+        self.teammates = _MemoryCollection(store["teammates"])
+        self.automations = _MemoryCollection(store["automations"])
+
+    def _thread_path(self, thread_id: str) -> Path:
+        raise RuntimeError("Guest sessions are not stored on disk.")
+
+    _artifact_path = _thread_path
+
+    def list_threads(self) -> List[Thread]:
+        return sorted((_with_result(json.loads(json.dumps(t))) for t in self._store["threads"].values()),
+                      key=lambda t: t.get("updated", ""))
+
+    def save_thread(self, thread: Thread) -> None:
+        if not thread.get("messages"):
+            return
+        thread["updated"] = now()
+        thread["title"] = thread_title(thread)
+        self._store["threads"][check_id(thread["id"])] = json.loads(json.dumps(thread, default=str))
+
+    def delete_thread(self, thread_id: str) -> None:
+        self._store["threads"].pop(thread_id, None)
+
+    def delete_project(self, project_id: str) -> None:
+        self.projects.delete(project_id)
+        for thread in self._store["threads"].values():
+            if thread.get("space_id") == project_id:
+                thread["space_id"] = None
+
+    def list_artifacts(self) -> List[Record]:
+        return sorted((dict(a) for a in self._store["artifacts"].values()),
+                      key=lambda a: a.get("updated", ""), reverse=True)
+
+    def get_artifact(self, artifact_id: str) -> Optional[Record]:
+        found = self._store["artifacts"].get(artifact_id)
+        return dict(found) if found else None
+
+    def save_artifact(self, artifact: Record) -> Record:
+        artifact = dict(artifact)
+        artifact.setdefault("id", new_id())
+        artifact.setdefault("created", now())
+        artifact["updated"] = now()
+        artifact["title"] = str(artifact.get("title", "")).strip()[:120] or "Untitled artifact"
+        self._store["artifacts"][check_id(artifact["id"])] = artifact
+        return dict(artifact)
+
+    def delete_artifact(self, artifact_id: str) -> None:
+        self._store["artifacts"].pop(artifact_id, None)
+
+    def log_usage(self, record: Record) -> None:
+        self._store["usage"].append(json.loads(json.dumps({"time": now(), **record}, default=str)))
+
+    def usage(self) -> List[Record]:
+        return [dict(r) for r in self._store["usage"]]
+
+    @property
+    def avatar_path(self) -> Path:
+        raise RuntimeError("Guests have no profile photo.")
+
+    def erase(self) -> None:
+        self._store.clear()
 
 
 def migrate_legacy(user_id: str) -> None:

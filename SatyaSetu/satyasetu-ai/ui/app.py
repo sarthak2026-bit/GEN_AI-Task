@@ -38,8 +38,11 @@ import glass_theme  # noqa: E402
 import satya_ui as ui  # noqa: E402
 import scheduler  # noqa: E402
 
+# "locked": the sidebar always stays open on desktop, and the collapse arrows are hidden. ("expanded" lost to the
+# browser remembering one earlier collapse.) Phones still get a collapsible sidebar. The right edge is Streamlit's
+# drag-to-resize handle, styled in glass_theme; the width is remembered per browser.
 st.set_page_config(page_title="SatyaSetu AI", page_icon=str(ui.ASSETS / "icon.svg"), layout="wide",
-                   initial_sidebar_state="expanded")
+                   initial_sidebar_state="locked")
 
 logo = "logo_dark.svg" if st.context.theme.type == "dark" else "logo_light.svg"
 st.logo(str(ui.ASSETS / logo), size="large", icon_image=str(ui.ASSETS / "icon.svg"))
@@ -63,11 +66,15 @@ if "user" not in st.session_state:
             st.error(str(exc), icon=":material/error:")
             st.stop()
     else:
+        # After "Sign out" Streamlit keeps the old (now empty) sidebar mounted, and "locked" leaves no way to
+        # close it, so hide it: the sign-in screen looks the same as on a first visit.
+        st.html("<style>[data-testid='stSidebar'] { display: none; }</style>")
         auth_view.render()
         st.stop()
 
 user = ui.current_user()
 admin = ui.is_admin()
+guest = ui.is_guest()
 
 # First run on a fresh machine or Streamlit Cloud: build the sample knowledge base once.
 if "kb_bootstrapped" not in st.session_state:
@@ -177,7 +184,8 @@ with st.sidebar:
     if recent:
         with st.container(gap=None):
             for t in recent:
-                label = (t.get("title") or str(t["messages"][0]["content"]))[:46]
+                # Saved titles are already 80 characters at most; the sidebar width decides how much of it shows.
+                label = ui.escape_md(" ".join(str(t.get("title") or t["messages"][0]["content"]).split())[:80])
                 current = t["id"] == ui.thread_id()
                 st.button(f"**{label}**" if current else label, type="tertiary", wrap=False,
                           key=f"thread_{t['id']}", on_click=open_session, args=(t["id"],),
@@ -194,10 +202,20 @@ with st.sidebar:
                       key="user_card"):
         with st.container(horizontal=True, vertical_alignment="center", gap="small", width="content"):
             ui.user_avatar(user, width=28)
-            st.markdown(f"**{ui.escape_md(user.get('display_name', ''))}**", width="content")
+            with st.container(gap=None, width="content"):  # name, with the Guest Mode badge stacked under it
+                st.markdown(f"**{ui.escape_md(user.get('display_name', ''))}**", width="content")
+                if guest:
+                    st.badge("Guest Mode", icon=":material/person_outline:", color="violet")
         with st.popover("", icon=":material/settings:", type="tertiary", help="Settings and account"):
             st.markdown(f"**{ui.escape_md(user.get('display_name', ''))}**")
-            st.caption(f"@{user['username']} · {user['role'].title()}")
+            if guest:
+                st.caption("Guest Mode · nothing is saved after you leave. Create a free account to keep your "
+                           "sessions, projects and settings.")
+                if st.button("Create Free Account", icon=":material/person_add:", type="primary", width="stretch",
+                             key="guest_signup"):
+                    auth_view.leave_guest(create_account=True)
+            else:
+                st.caption(f"@{user['username']} · {user['role'].title()}")
             with st.container(gap=None):
                 st.page_link("app_pages/profile.py", label="Profile and personalization", icon=":material/account_circle:")
                 st.page_link("app_pages/usage.py", label="Usage", icon=":material/data_usage:")
@@ -206,7 +224,10 @@ with st.sidebar:
                     st.page_link("app_pages/system.py", label="System settings", icon=":material/settings:")
             st.caption((":green[:material/circle:] LLM online" if online else ":red[:material/circle:] LLM offline")
                        + f" · v{APP_VERSION}")
-            if st.button("Sign out", icon=":material/logout:", type="tertiary"):
+            if guest:
+                if st.button("Exit Guest Mode", icon=":material/logout:", type="tertiary", key="guest_exit"):
+                    auth_view.leave_guest()
+            elif st.button("Sign out", icon=":material/logout:", type="tertiary"):
                 auth_view.sign_out()
 
 page.run()
