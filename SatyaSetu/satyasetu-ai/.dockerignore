@@ -1,0 +1,10 @@
+.env
+.venv
+venv
+qdrant_db
+storage
+results
+__pycache__
+*.pyc
+.git
+.streamlit/secrets.toml

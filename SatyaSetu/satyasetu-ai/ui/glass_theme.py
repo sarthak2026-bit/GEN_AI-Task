@@ -1,0 +1,299 @@
+"""Holographic Spatial Prism look for the dark theme.
+
+Palette: background #0B0D17, sidebar #121526, primary glow #38BDF8 (sky), accents #C084FC (lavender)
+and #5EEAD4 (aqua), text #FFFFFF with slate #94A3B8 for secondary text.
+
+Colours live in `.streamlit/config.toml`; this file adds only what config cannot do (glow, blur,
+iridescent edges, pill shapes). Rules are scoped to keyed containers (`.st-key-<key>`); the sidebar
+panel itself has no key, so its frosted edge targets Streamlit's `stSidebar` test id. The styles are
+injected only in dark mode, so the light theme keeps its plain look.
+
+Keys used: home_hero, top_bar, home_controls, ask_box, nav_new_chat_on, user_card.
+"""
+
+from __future__ import annotations
+
+import streamlit as st
+
+SKY = "56, 189, 248"        # #38BDF8
+LAVENDER = "192, 132, 252"  # #C084FC
+AQUA = "94, 234, 212"       # #5EEAD4
+PRISM = "linear-gradient(100deg, #C084FC 0%, #38BDF8 30%, #5EEAD4 55%, #38BDF8 75%, #C084FC 100%)"
+
+# Iridescent edge drawn by a masked pseudo-element: follows any border radius and is not covered by
+# the widget's own inner layers.
+_EDGE = (
+    'content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: {w}; '
+    "background: {grad}; pointer-events: none; "
+    "-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); "
+    "-webkit-mask-composite: xor; mask-composite: exclude;"
+)
+_BAR_EDGE = _EDGE.format(w="2px", grad=PRISM)
+
+CSS = f"""
+<style>
+/* --- Deep-space canvas: faint star dust and a soft prismatic aurora ------------------------ */
+.st-key-home_hero {{ position: relative; isolation: isolate; gap: 1.1rem; }}
+.st-key-home_hero::before {{
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  left: 50%; top: 46%; width: min(1100px, 135%); height: 640px; transform: translate(-50%, -50%);
+  background:
+    radial-gradient(closest-side at 50% 42%, rgba({SKY}, 0.10), transparent 70%),
+    radial-gradient(closest-side at 32% 60%, rgba({LAVENDER}, 0.12), transparent 72%),
+    radial-gradient(closest-side at 70% 58%, rgba({AQUA}, 0.09), transparent 72%);
+  filter: blur(46px);
+}}
+.st-key-home_hero::after {{
+  content: ""; position: absolute; z-index: -1; pointer-events: none; inset: -220px -40% -320px -40%;
+  background-image:
+    radial-gradient(1px 1px at 12% 18%, rgba(255,255,255,.35), transparent 60%),
+    radial-gradient(1px 1px at 72% 12%, rgba(255,255,255,.25), transparent 60%),
+    radial-gradient(1px 1px at 38% 82%, rgba(255,255,255,.22), transparent 60%),
+    radial-gradient(1px 1px at 88% 66%, rgba(255,255,255,.28), transparent 60%),
+    radial-gradient(1px 1px at 55% 35%, rgba(255,255,255,.18), transparent 60%),
+    radial-gradient(1.5px 1.5px at 22% 64%, rgba({SKY},.35), transparent 60%),
+    radial-gradient(1.5px 1.5px at 64% 90%, rgba({LAVENDER},.30), transparent 60%);
+  background-size: 520px 420px;
+  opacity: .7;
+}}
+.st-key-home_hero h4 {{ color: #E2E8F0; font-size: 1.3rem; font-weight: 400; line-height: 1.4; }}
+.st-key-home_hero h4 [data-testid="stIconMaterial"] {{ color: #C084FC; text-shadow: 0 0 10px rgba({SKY}, .8); }}
+.st-key-home_hero h2 {{ color: #FFFFFF; font-size: 2rem; font-weight: 650; letter-spacing: -0.015em; line-height: 1.25;
+  margin-top: -0.4rem; padding-bottom: .5rem; }}
+
+/* --- Floating glass command bar with an iridescent, glowing edge -------------------------- */
+.st-key-ask_box > div {{
+  position: relative; overflow: hidden;
+  border-radius: 999px !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.04)) !important;
+  border: 1px solid transparent !important;
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 0 22px -2px rgba({SKY}, 0.55), 0 0 40px -6px rgba({LAVENDER}, 0.50),
+              0 0 34px -8px rgba({AQUA}, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}}
+.st-key-ask_box > div::before {{ {_BAR_EDGE} z-index: 2; inset: 0; }}
+.st-key-ask_box > div > div {{ background: transparent !important; }}
+.st-key-ask_box > div:focus-within {{
+  box-shadow: 0 0 0 3px rgba({SKY}, 0.12), 0 0 26px -2px rgba({SKY}, 0.55), 0 0 36px -6px rgba({LAVENDER}, 0.5);
+}}
+.st-key-ask_box textarea::placeholder {{ color: #94A3B8; }}
+.st-key-ask_box button[data-testid="stChatInputSubmitButton"] {{
+  border-radius: 999px; color: #FFFFFF;
+  background: linear-gradient(135deg, #38BDF8, #C084FC 55%, #5EEAD4);
+  box-shadow: 0 0 16px rgba({SKY}, 0.65), 0 0 22px -6px rgba({LAVENDER}, 0.7);
+}}
+.st-key-ask_box button[data-testid="stChatInputSubmitButton"]:disabled {{ opacity: 0.6; }}
+
+/* --- Frosted mode pills with iridescent hairlines ----------------------------------------- */
+.st-key-home_controls button[role="radio"],
+.st-key-home_controls [data-baseweb="select"] > div,
+.st-key-home_controls a {{
+  position: relative;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(165, 180, 252, 0.30) !important;
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 10px -6px rgba({AQUA}, 0.6);
+  transition: box-shadow .18s ease, background .18s ease, border-color .18s ease;
+}}
+.st-key-home_controls a {{ padding: 0.3rem 0.9rem !important; }}
+.st-key-home_controls button[role="radio"] {{ margin-right: .45rem; padding: 0 .95rem; }}
+.st-key-home_controls button[aria-haspopup] {{ background: transparent !important; border: 0 !important; box-shadow: none !important; }}
+.st-key-home_controls button[role="radio"]:hover,
+.st-key-home_controls [data-baseweb="select"] > div:hover,
+.st-key-home_controls a:hover {{
+  border-color: rgba({LAVENDER}, 0.6) !important;
+  background: rgba({LAVENDER}, 0.10) !important;
+  box-shadow: 0 0 16px -2px rgba({LAVENDER}, 0.50), 0 0 14px -4px rgba({AQUA}, 0.55);
+}}
+.st-key-home_controls button[aria-checked="true"] {{
+  color: #FFFFFF !important;
+  background: linear-gradient(135deg, rgba({SKY}, 0.18), rgba({LAVENDER}, 0.18)) !important;
+  border-color: rgba({SKY}, 0.95) !important;
+  box-shadow: 0 0 0 1px rgba({LAVENDER}, 0.55), 0 0 14px -2px rgba({SKY}, 0.7), 0 0 20px -4px rgba({LAVENDER}, 0.6);
+}}
+.st-key-home_controls p, .st-key-home_controls [data-baseweb="select"] div {{ font-weight: 650; }}
+
+/* --- Top-right floating glass pills ---------------------------------------------------------- */
+.st-key-top_share button, .st-key-top_bar .status-pill {{
+  border-radius: 999px !important;
+  background: rgba(18, 21, 38, 0.75) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+}}
+.st-key-top_share button {{
+  border-color: rgba({AQUA}, 0.55) !important;
+  box-shadow: 0 0 12px -3px rgba({AQUA}, 0.6), 0 0 10px -4px rgba({SKY}, 0.5);
+}}
+.st-key-top_share button:hover {{ box-shadow: 0 0 16px -2px rgba({AQUA}, 0.7) !important; }}
+.st-key-top_bell button, .st-key-top_help button {{ color: #CBD5E1 !important; }}
+.st-key-top_bell button:hover, .st-key-top_help button:hover {{ color: #FFFFFF !important; text-shadow: 0 0 10px rgba({SKY}, .8); }}
+.status-pill {{ display: inline-flex; align-items: center; gap: .55rem; padding: .38rem .9rem;
+  font-size: .82rem; color: #94A3B8; white-space: nowrap; }}
+.status-pill strong {{ color: #FFFFFF; font-weight: 600; }}
+.status-pill .sep {{ opacity: .45; }}
+.status-dot {{ width: 8px; height: 8px; border-radius: 50%; background: #38BDF8;
+  box-shadow: 0 0 8px rgba({SKY}, .9); animation: satya-pulse 1.8s infinite; }}
+.status-dot.off {{ background: #F87171; animation: none; box-shadow: none; }}
+@keyframes satya-pulse {{
+  0% {{ box-shadow: 0 0 0 0 rgba({SKY}, .7), 0 0 8px rgba({SKY}, .9); }}
+  70% {{ box-shadow: 0 0 0 8px rgba({SKY}, 0), 0 0 8px rgba({SKY}, .9); }}
+  100% {{ box-shadow: 0 0 0 0 rgba({SKY}, 0), 0 0 8px rgba({SKY}, .9); }}
+}}
+@media (prefers-reduced-motion: reduce) {{ .status-dot {{ animation: none; }} }}
+
+/* --- Frosted sidebar panel with a glowing iridescent right edge ----------------------------- */
+[data-testid="stSidebar"] {{
+  background: rgba(18, 21, 38, 0.88) !important;
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  box-shadow: 6px 0 40px -18px rgba({LAVENDER}, 0.35);
+}}
+[data-testid="stSidebar"]::after {{
+  content: ""; position: absolute; top: 0; right: 0; width: 1.5px; height: 100%; pointer-events: none;
+  background: linear-gradient(180deg, rgba({SKY}, .9), rgba({LAVENDER}, .85) 50%, rgba({AQUA}, .9));
+  box-shadow: 0 0 10px rgba({LAVENDER}, .6), 0 0 18px rgba({SKY}, .35);
+}}
+
+/* Active "New chat": holographic lavender -> aqua pill with a soft glow and crisp white text */
+.st-key-nav_new_chat_on a {{
+  border-radius: 10px;
+  background: linear-gradient(90deg, #A78BFA 0%, #C084FC 25%, #818CF8 55%, #5EEAD4 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 0 16px -2px rgba({LAVENDER}, 0.65), 0 0 20px -6px rgba({AQUA}, 0.7);
+}}
+.st-key-nav_new_chat_on a p, .st-key-nav_new_chat_on a span {{
+  color: #FFFFFF !important; text-shadow: 0 1px 2px rgba(15, 23, 42, 0.55);
+}}
+
+.st-key-user_card {{
+  border-radius: 12px; padding: .45rem .6rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+}}
+
+/* ============ Refinements from the side-by-side review against the reference ============ */
+/* Brighter nebula and star dust */
+.st-key-home_hero::before {{
+  top: 40%; width: min(1400px, 170%); height: 900px; filter: blur(60px);
+  background:
+    radial-gradient(closest-side at 50% 38%, rgba({SKY}, 0.20), transparent 75%),
+    radial-gradient(closest-side at 30% 58%, rgba({LAVENDER}, 0.22), transparent 75%),
+    radial-gradient(closest-side at 72% 55%, rgba({AQUA}, 0.14), transparent 75%),
+    radial-gradient(ellipse 60% 25% at 55% 30%, rgba(203, 213, 225, 0.08), transparent 70%);
+}}
+.st-key-home_hero::after {{
+  opacity: 1;
+  background-image:
+    radial-gradient(1px 1px at 12% 18%, rgba(255,255,255,.55), transparent 60%),
+    radial-gradient(1px 1px at 72% 12%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1px 1px at 38% 82%, rgba(255,255,255,.40), transparent 60%),
+    radial-gradient(1px 1px at 88% 66%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1px 1px at 55% 35%, rgba(255,255,255,.35), transparent 60%),
+    radial-gradient(1.5px 1.5px at 22% 64%, rgba({SKY},.55), transparent 60%),
+    radial-gradient(1.5px 1.5px at 64% 90%, rgba({LAVENDER},.50), transparent 60%);
+}}
+.st-key-home_hero h2 {{ margin-top: -0.75rem; padding-bottom: 1.1rem; }}
+
+/* Milky glass command bar, wider glow, bright send orb */
+.st-key-ask_box > div {{
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(203, 213, 225, 0.08)) !important;
+  box-shadow: 0 -4px 26px -4px rgba({AQUA}, 0.55), 0 6px 34px -6px rgba({LAVENDER}, 0.60),
+              0 0 48px -10px rgba({SKY}, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}}
+.st-key-ask_box button[data-testid="stChatInputSubmitButton"] {{
+  background: radial-gradient(circle at 40% 35%, #E0F2FE 0%, #38BDF8 45%, #C084FC 100%);
+  box-shadow: 0 0 18px rgba({SKY}, 0.85), 0 0 28px -4px rgba({LAVENDER}, 0.8);
+}}
+.st-key-ask_box button[data-testid="stChatInputSubmitButton"]:disabled {{ opacity: 0.9; }}
+
+/* Lighter frosted pills, one height, lavender-tinted active pill */
+.st-key-home_controls button[role="radio"],
+.st-key-home_controls [data-baseweb="select"] > div,
+.st-key-home_controls a {{
+  height: 2.25rem !important; min-height: 2.25rem !important; align-items: center;
+  background: rgba(255, 255, 255, 0.10) !important;
+  border: 1px solid rgba({LAVENDER}, 0.38) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 12px -5px rgba({AQUA}, 0.55),
+              0 0 10px -6px rgba({LAVENDER}, 0.5);
+}}
+.st-key-home_controls a {{ display: inline-flex; }}
+.st-key-home_controls button[aria-checked="true"] {{
+  background: linear-gradient(135deg, rgba({LAVENDER}, 0.28), rgba({SKY}, 0.18)) !important;
+  border-color: rgba({LAVENDER}, 0.85) !important;
+  box-shadow: 0 0 0 1px rgba({SKY}, 0.45), 0 0 14px -2px rgba({LAVENDER}, 0.7), 0 0 18px -4px rgba({SKY}, 0.6);
+}}
+
+/* Top bar pinned to the top-right of the window with a hairline under it (behind the sidebar,
+   leaving room for Streamlit's own menu) */
+.st-key-top_bar {{
+  position: fixed; top: 0; left: 0; right: 0; height: 56px; z-index: 99;
+  padding: 0 3.4rem 0 1.25rem; justify-content: flex-end !important; align-items: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(11, 13, 23, 0.55);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 1px 0 rgba({AQUA}, 0.06), 0 8px 24px -16px rgba({SKY}, 0.25);
+}}
+.st-key-top_bar .status-pill {{ border-radius: 8px !important; background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.10) !important; }}
+.st-key-top_share button {{ border-radius: 8px !important; padding: .3rem .8rem !important; }}
+
+/* Sidebar: lighter frosted fill, soft diffuse edge, roomier nav, edge-to-edge dividers */
+[data-testid="stSidebar"] {{
+  background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.015)), rgba(18, 21, 38, 0.96) !important;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.06), 8px 0 48px -20px rgba({LAVENDER}, 0.45);
+}}
+[data-testid="stSidebar"]::after {{
+  width: 1px; opacity: .8;
+  background: linear-gradient(180deg, rgba(255,255,255,.10), rgba({LAVENDER},.55) 35%, rgba({AQUA},.45) 60%,
+              rgba({LAVENDER},.40) 85%, rgba(255,255,255,.08));
+  box-shadow: 0 0 14px rgba({LAVENDER}, .35), 0 0 24px rgba({AQUA}, .18);
+}}
+[data-testid="stSidebar"] hr {{ margin: 0.6rem -1.5rem 0.35rem !important; border-color: rgba(255, 255, 255, 0.08) !important; }}
+[data-testid="stSidebar"] [data-testid="stPageLink"] a {{ min-height: 2.25rem; padding: 0.4rem 0.7rem !important;
+  gap: 0.7rem; align-items: center; border-radius: 10px; }}
+[data-testid="stSidebar"] [data-testid="stPageLink"] [data-testid="stIconMaterial"] {{ color: #CBD5E1 !important; }}
+.st-key-nav_new_chat_on a {{
+  min-height: 2.25rem; border-radius: 8px;
+  background: linear-gradient(90deg, #C084FC 0%, #A78BFA 22%, #38BDF8 58%, #5EEAD4 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  box-shadow: 0 0 20px -2px rgba({LAVENDER}, 0.7), 0 0 24px -6px rgba({AQUA}, 0.75);
+}}
+.st-key-nav_new_chat_on [data-testid="stIconMaterial"] {{ color: #FFFFFF !important; }}
+
+/* Profile row: pinned to the bottom, plain row under a full-width divider */
+.st-key-user_card {{
+  padding: 0.75rem 0.25rem 0.25rem !important;
+  border: 0 !important; border-top: 1px solid rgba(255, 255, 255, 0.08) !important; border-radius: 0 !important;
+  background: transparent !important; backdrop-filter: none;
+}}
+</style>
+"""
+
+LIGHT_CSS = """
+<style>
+.status-pill { display: inline-flex; align-items: center; gap: .55rem; padding: .38rem .9rem; font-size: .82rem;
+  white-space: nowrap; border-radius: 999px; border: 1px solid rgba(0, 0, 0, 0.10); color: #475569; }
+.status-pill strong { color: #0F172A; font-weight: 600; }
+.status-pill .sep { opacity: .45; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: #0284C7; }
+.status-dot.off { background: #DC2626; }
+</style>
+"""
+
+
+def inject() -> None:
+    """Add the prism styles in dark mode (light mode gets only the status pill shape)."""
+    st.html(CSS if st.context.theme.type == "dark" else LIGHT_CSS)
+
+
+def status_pill(online: bool, version: str, model: str, latency: str) -> None:
+    """Live status pill: glowing dot, app version, active model and median answer time (all real)."""
+    import html
+
+    parts = [f"<strong>SatyaSetu v{html.escape(version)}</strong>", html.escape(model)]
+    if latency:
+        parts.append(html.escape(latency))
+    sep = '<span class="sep">•</span>'
+    st.html(f'<div class="status-pill" role="status" aria-label="System status">'
+            f'<span class="status-dot{"" if online else " off"}"></span>{sep.join(parts)}</div>', width="content")

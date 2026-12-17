@@ -1,0 +1,170 @@
+"""SatyaSetu AI - compiled LangGraph StateGraph.
+
+    START ─┬─ (thread has history) -> contextualize ─┐
+           └─────────────────────────────────────────┴─> router
+    router ─┬─ vectorstore, quick       -> retrieve
+            ├─ vectorstore, pro / deep  -> plan -> retrieve        (multi-query search)
+            ├─ web_search               -> web_search -> generate
+            └─ direct_answer            -> direct_answer -> END
+    retrieve -> grade_documents ─┬─ >=1 relevant, quick/pro -> generate
+                                 ├─ >=1 relevant, deep      -> web_augment -> generate
+                                 ├─ 0 & retry < 2           -> rewrite_query -> retrieve
+                                 └─ 0 & retry >= 2          -> web_search -> generate
+    generate -> hallucination_check ─┬─ grounded                 -> related -> END
+                                     ├─ hallucinated & retry < 2 -> generate (strict, retry+1)
+                                     └─ otherwise                -> fallback -> related -> END
+"""
+
+from __future__ import annotations
+
+import time
+from functools import lru_cache
+from typing import Any, Dict, Iterator, List, Optional
+
+from langgraph.graph import END, START, StateGraph
+
+from src.agents import nodes as N
+from src.agents.state import AgentState, initial_state
+from src.config import usage_meter, use_model
+
+RECURSION_LIMIT = 50
+
+
+def build_graph():
+    graph = StateGraph(AgentState)
+
+    graph.add_node("contextualize", N.contextualize)
+    graph.add_node("router", N.route_question)
+    graph.add_node("plan", N.plan_research)
+    graph.add_node("retrieve", N.retrieve)
+    graph.add_node("grade_documents", N.grade_documents)
+    graph.add_node("rewrite_query", N.rewrite_query)
+    graph.add_node("web_search", N.web_search)
+    graph.add_node("web_augment", N.web_augment)
+    graph.add_node("generate", N.generate)
+    graph.add_node("hallucination_check", N.check_hallucination)
+    graph.add_node("related", N.suggest_related)
+    graph.add_node("fallback", N.fallback)
+    graph.add_node("direct_answer", N.direct_answer)
+
+    graph.add_conditional_edges(START, N.decide_start, {"contextualize": "contextualize", "router": "router"})
+    graph.add_edge("contextualize", "router")
+    graph.add_conditional_edges(
+        "router",
+        N.decide_route,
+        {"retrieve": "retrieve", "plan": "plan", "web_search": "web_search", "direct_answer": "direct_answer"},
+    )
+    graph.add_edge("plan", "retrieve")
+    graph.add_edge("retrieve", "grade_documents")
+    graph.add_conditional_edges(
+        "grade_documents",
+        N.decide_after_grading,
+        {"generate": "generate", "web_augment": "web_augment", "rewrite_query": "rewrite_query", "web_search": "web_search"},
+    )
+    graph.add_edge("rewrite_query", "retrieve")
+    graph.add_edge("web_search", "generate")
+    graph.add_edge("web_augment", "generate")
+    graph.add_edge("generate", "hallucination_check")
+    graph.add_conditional_edges(
+        "hallucination_check",
+        N.decide_after_hallucination,
+        {"end": "related", "regenerate": "generate", "fallback": "fallback"},
+    )
+    graph.add_edge("fallback", "related")
+    graph.add_edge("related", END)
+    graph.add_edge("direct_answer", END)
+    return graph.compile()
+
+
+@lru_cache(maxsize=1)
+def get_graph():
+    return build_graph()
+
+
+def _result(state: Dict[str, Any], started: float, usage: Optional[Dict[str, int]] = None,
+            model: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "model": model or "default",
+        "usage": dict(usage or {}),
+        "question": state.get("question", ""),
+        "standalone_question": state.get("standalone_question", ""),
+        "answer": state.get("generation", ""),
+        "citations": state.get("citations", []),
+        "related_questions": state.get("related_questions", []),
+        "mode": state.get("mode", "quick"),
+        "sub_queries": state.get("sub_queries", []),
+        "route": state.get("route", ""),
+        "rewritten_question": state.get("rewritten_question", ""),
+        "retry_count": state.get("retry_count", 0),
+        "is_grounded": state.get("is_grounded", False),
+        "answer_relevant": state.get("answer_relevant", False),
+        "web_searched": state.get("web_searched", False),
+        "documents": state.get("documents", []),
+        "trace": state.get("trace", []),
+        "latency_ms": int((time.perf_counter() - started) * 1000),
+    }
+
+
+def run_query(
+    question: str,
+    *,
+    mode: str = "quick",
+    chat_history: Optional[List[Dict[str, str]]] = None,
+    space_instructions: str = "",
+    source_filter: Optional[List[str]] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Run the full self-correcting pipeline and return a JSON-serializable result."""
+    started = time.perf_counter()
+    state = initial_state(question, mode=mode, chat_history=chat_history,
+                          space_instructions=space_instructions, source_filter=source_filter)
+    with use_model(model), usage_meter() as meter:
+        final = get_graph().invoke(state, config={"recursion_limit": RECURSION_LIMIT})
+    return _result(final, started, meter, model)
+
+
+def stream_query(
+    question: str,
+    *,
+    mode: str = "quick",
+    chat_history: Optional[List[Dict[str, str]]] = None,
+    space_instructions: str = "",
+    source_filter: Optional[List[str]] = None,
+    model: Optional[str] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Yield `{"node", "trace", "state"}` after each node, then `{"node": "__final__", "result": ...}`.
+
+    `state` is the merged pipeline state after that node, so callers can tell
+    which node runs next (see `src.agents.nodes.decide_*`).
+    """
+    started = time.perf_counter()
+    init = initial_state(question, mode=mode, chat_history=chat_history,
+                         space_instructions=space_instructions, source_filter=source_filter)
+    state: Dict[str, Any] = dict(init)
+    meter: Dict[str, int] = {"llm_calls": 0, "input_tokens": 0, "output_tokens": 0}
+    iterator = iter(get_graph().stream(init, config={"recursion_limit": RECURSION_LIMIT}, stream_mode="updates"))
+    while True:
+        # Set the model choice and meter only around each step: a context variable set
+        # in a generator must not stay set while the caller's code runs between yields.
+        with use_model(model), usage_meter(meter):
+            try:
+                chunk = next(iterator)
+            except StopIteration:
+                break
+        for node_name, update in chunk.items():
+            update = update or {}
+            for key, value in update.items():
+                if key == "trace":
+                    state["trace"] = state.get("trace", []) + list(value)
+                else:
+                    state[key] = value
+            yield {"node": node_name, "trace": update.get("trace", []), "state": dict(state)}
+    yield {"node": "__final__", "result": _result(state, started, meter, model)}
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    q = " ".join(sys.argv[1:]) or "How many days of paid annual leave do full-time employees get?"
+    print(json.dumps(run_query(q), indent=2, default=str))

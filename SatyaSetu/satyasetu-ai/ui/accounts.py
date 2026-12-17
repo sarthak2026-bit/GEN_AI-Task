@@ -1,0 +1,433 @@
+"""User accounts for the SatyaSetu AI console.
+
+Two ways to sign in:
+
+* Single sign-on (recommended for teams): configure an OpenID Connect provider
+  (Google, Microsoft, Okta, ...) in `.streamlit/secrets.toml` under `[auth]`;
+  the console then offers "Continue with ..." via `st.login`. Identity comes
+  from the provider and is kept in a signed cookie.
+* Local accounts (works offline, no setup): username + password stored in
+  `library/users.json`. Passwords are hashed with scrypt and a per-user salt,
+  compared in constant time, and an account locks for 5 minutes after 5
+  failed attempts.
+
+The first account created becomes the workspace admin.
+
+Forgot password (no email server needed):
+
+* Recovery code: shown once when an account is created (and can be renewed on the
+  Profile page). It resets the password from the sign-in screen and is replaced
+  by a new code each time it is used.
+* Admin reset code: an admin creates a one-time code for a member, valid for
+  30 minutes, and hands it over in person or by chat.
+
+Codes are stored only as scrypt hashes. Wrong codes count towards the same
+5-attempt lock as passwords.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import io
+import re
+import secrets
+import threading
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+import library
+
+User = Dict[str, Any]
+
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
+MIN_PASSWORD = 8
+MAX_FAILED = 5
+LOCK_MINUTES = 5
+RESET_CODE_MINUTES = 30
+_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I: easy to read aloud and type
+_SECRET_FIELDS = ("password", "failed", "locked_until", "recovery", "reset")
+_SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
+_lock = threading.RLock()
+
+DEFAULT_PROFILE: Dict[str, Any] = {
+    "about": "",                 # "Introduce yourself": used to personalise answers
+    "department": "",
+    "language": "English",       # answer language
+    "style": "Balanced",         # Concise / Balanced / Detailed
+    "default_mode": "quick",     # default search depth
+    "default_model": "default",
+    "avatar_color": "blue",
+    "plugins": {"web": True, "knowledge": True},
+}
+
+ROLES = ("admin", "member")
+
+
+def _users_file():
+    return library.library_dir() / "users.json"
+
+
+def _load() -> List[User]:
+    users = library.read_json(_users_file(), [])
+    return [u for u in users if isinstance(u, dict) and u.get("id")] if isinstance(users, list) else []
+
+
+def _save(users: List[User]) -> None:
+    library.write_json(_users_file(), users)
+
+
+def public(user: User) -> User:
+    """User record without secrets, safe to keep in session state."""
+    clean = {k: v for k, v in user.items() if k not in _SECRET_FIELDS}
+    clean["has_recovery"] = bool(user.get("recovery"))
+    clean["profile"] = {**DEFAULT_PROFILE, **(user.get("profile") or {})}
+    return clean
+
+
+# ---------------------------------------------------------------------------
+# Password hashing
+# ---------------------------------------------------------------------------
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, dklen=32, **_SCRYPT)
+    b64 = lambda b: base64.b64encode(b).decode("ascii")  # noqa: E731
+    return f"scrypt${_SCRYPT['n']}${_SCRYPT['r']}${_SCRYPT['p']}${b64(salt)}${b64(digest)}"
+
+
+def verify_password(password: str, stored: Optional[str]) -> bool:
+    try:
+        scheme, n, r, p, salt, digest = (stored or "").split("$")
+        if scheme != "scrypt":
+            return False
+        expected = base64.b64decode(digest)
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=base64.b64decode(salt), dklen=len(expected),
+                                n=int(n), r=int(r), p=int(p))
+        return hmac.compare_digest(actual, expected)
+    except (ValueError, TypeError):
+        return False
+
+
+_DUMMY_HASH = hash_password(secrets.token_hex(8))
+
+
+def password_problem(password: str) -> Optional[str]:
+    if len(password) < MIN_PASSWORD:
+        return f"Use at least {MIN_PASSWORD} characters."
+    if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+        return "Use at least one letter and one number."
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Accounts
+# ---------------------------------------------------------------------------
+
+def list_users() -> List[User]:
+    return [public(u) for u in _load()]
+
+
+def has_users() -> bool:
+    return bool(_load())
+
+
+def get_user(user_id: str) -> Optional[User]:
+    found = next((u for u in _load() if u["id"] == user_id), None)
+    return public(found) if found else None
+
+
+def create_user(username: str, password: str, display_name: str = "", email: str = "") -> User:
+    username = username.strip().lower()
+    if not USERNAME_RE.match(username):
+        raise ValueError("Username: 3-32 characters, lowercase letters, numbers, '.', '_' or '-'.")
+    if problem := password_problem(password):
+        raise ValueError(problem)
+    with _lock:
+        users = _load()
+        if any(u.get("username") == username for u in users):
+            raise ValueError("That username is taken.")
+        first = not users
+        user = {
+            "id": library.new_id(),
+            "username": username,
+            "display_name": display_name.strip()[:60] or username,
+            "email": email.strip()[:120],
+            "role": "admin" if first else "member",
+            "auth": "local",
+            "password": hash_password(password),
+            "created": library.now(),
+            "last_login": library.now(),
+            "failed": 0,
+            "locked_until": None,
+            "profile": dict(DEFAULT_PROFILE),
+        }
+        _save(users + [user])
+    if first:
+        library.migrate_legacy(user["id"])
+    return public(user)
+
+
+def authenticate(username: str, password: str) -> Tuple[Optional[User], str]:
+    """Return (user, "") on success, or (None, reason)."""
+    username = (username or "").strip().lower()
+    with _lock:
+        users = _load()
+        user = next((u for u in users if u.get("username") == username and u.get("auth") == "local"), None)
+        if user is None:
+            verify_password(password, _DUMMY_HASH)  # same work as a real check: no username probing by timing
+            return None, "Incorrect username or password."
+        locked = user.get("locked_until")
+        if locked and datetime.fromisoformat(locked) > datetime.now():
+            return None, f"Too many failed attempts. Try again after {datetime.fromisoformat(locked):%H:%M}."
+        if not verify_password(password, user.get("password")):
+            user["failed"] = int(user.get("failed") or 0) + 1
+            if user["failed"] >= MAX_FAILED:
+                user["failed"] = 0
+                user["locked_until"] = (datetime.now() + timedelta(minutes=LOCK_MINUTES)).isoformat(timespec="seconds")
+            _save(users)
+            return None, "Incorrect username or password."
+        user.update(failed=0, locked_until=None, last_login=library.now())
+        _save(users)
+        return public(user), ""
+
+
+def sso_user(email: str, name: str = "", provider: str = "oidc") -> User:
+    """Get or create the account for a single-sign-on identity (matched by email)."""
+    email = (email or "").strip().lower()
+    if not email:
+        raise ValueError("The identity provider did not share an email address.")
+    with _lock:
+        users = _load()
+        user = next((u for u in users if u.get("auth") == provider and u.get("email") == email), None)
+        if user is None:
+            first = not users
+            base = re.sub(r"[^a-z0-9_.-]", "", email.split("@")[0])[:24] or "user"
+            username, n = base, 1
+            while any(u.get("username") == username for u in users):
+                n += 1
+                username = f"{base}{n}"
+            user = {"id": library.new_id(), "username": username, "display_name": (name or username)[:60],
+                    "email": email, "role": "admin" if first else "member", "auth": provider, "password": None,
+                    "created": library.now(), "profile": dict(DEFAULT_PROFILE)}
+            users.append(user)
+            if first:
+                _save(users)
+                library.migrate_legacy(user["id"])
+        user["last_login"] = library.now()
+        _save(users)
+        return public(user)
+
+
+def update_user(user_id: str, **fields: Any) -> User:
+    allowed = {"display_name", "email", "profile"}
+    with _lock:
+        users = _load()
+        user = next(u for u in users if u["id"] == user_id)
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"Field {key!r} cannot be changed here.")
+            if key == "profile":
+                user["profile"] = {**DEFAULT_PROFILE, **(user.get("profile") or {}), **value}
+            else:
+                user[key] = str(value).strip()[:120]
+        _save(users)
+        return public(user)
+
+
+def change_password(user_id: str, current: str, new: str) -> None:
+    if problem := password_problem(new):
+        raise ValueError(problem)
+    with _lock:
+        users = _load()
+        user = next(u for u in users if u["id"] == user_id)
+        if user.get("auth") != "local":
+            raise ValueError("This account signs in with single sign-on; its password is managed by the provider.")
+        if not verify_password(current, user.get("password")):
+            raise ValueError("The current password is incorrect.")
+        user["password"] = hash_password(new)
+        _save(users)
+
+
+# ---------------------------------------------------------------------------
+# Forgot password: recovery codes and admin reset codes
+# ---------------------------------------------------------------------------
+
+def _new_code() -> str:
+    """A 15-character one-time code like K7QMZ-2XRPH-9TW4N, grouped for reading (75 bits)."""
+    raw = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(15))
+    return "-".join(raw[i:i + 5] for i in range(0, 15, 5))
+
+
+def _normalise_code(code: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", code or "").upper()
+    cleaned = cleaned.replace("0", "O").replace("1", "I")  # typed look-alikes; never issued
+    return "-".join(cleaned[i:i + 5] for i in range(0, len(cleaned), 5))
+
+
+def new_recovery_code(user_id: str) -> str:
+    """Create (or replace) the user's recovery code. Returns it once; only its hash is stored."""
+    code = _new_code()
+    with _lock:
+        users = _load()
+        user = next(u for u in users if u["id"] == user_id)
+        if user.get("auth") != "local":
+            raise ValueError("This account signs in with single sign-on; its password is managed by the provider.")
+        user["recovery"] = hash_password(code)
+        _save(users)
+    return code
+
+
+def admin_reset_code(admin_id: str, user_id: str) -> str:
+    """One-time password reset code for a member, valid for RESET_CODE_MINUTES. Admins only."""
+    code = _new_code()
+    with _lock:
+        users = _load()
+        admin = next((u for u in users if u["id"] == admin_id), None)
+        if not admin or admin.get("role") != "admin":
+            raise ValueError("Only an admin can create reset codes.")
+        user = next(u for u in users if u["id"] == user_id)
+        if user.get("auth") != "local":
+            raise ValueError("This member signs in with single sign-on; reset the password at the provider.")
+        expires = datetime.now() + timedelta(minutes=RESET_CODE_MINUTES)
+        user["reset"] = {"hash": hash_password(code), "expires": expires.isoformat(timespec="seconds"),
+                         "by": admin["username"]}
+        _save(users)
+    return code
+
+
+def reset_password(username: str, code: str, new: str) -> Tuple[Optional[User], str, str]:
+    """Reset a forgotten password with a recovery code or an admin reset code.
+
+    Returns (user, new_recovery_code, "") on success or (None, "", reason). A used recovery code is
+    replaced by a new one, which the caller must show to the user.
+    """
+    if problem := password_problem(new):
+        return None, "", problem
+    username = (username or "").strip().lower()
+    code = _normalise_code(code)
+    with _lock:
+        users = _load()
+        user = next((u for u in users if u.get("username") == username and u.get("auth") == "local"), None)
+        if user is None:
+            verify_password(code, _DUMMY_HASH)  # same work as a real check: no username probing by timing
+            return None, "", "That username and code do not match."
+        locked = user.get("locked_until")
+        if locked and datetime.fromisoformat(locked) > datetime.now():
+            return None, "", f"Too many failed attempts. Try again after {datetime.fromisoformat(locked):%H:%M}."
+        reset = user.get("reset") or {}
+        reset_valid = bool(reset) and datetime.fromisoformat(reset["expires"]) > datetime.now()
+        used = None
+        if reset_valid and verify_password(code, reset.get("hash")):
+            used = "reset"
+        elif verify_password(code, user.get("recovery")):
+            used = "recovery"
+        if used is None:
+            user["failed"] = int(user.get("failed") or 0) + 1
+            if user["failed"] >= MAX_FAILED:
+                user["failed"] = 0
+                user["locked_until"] = (datetime.now() + timedelta(minutes=LOCK_MINUTES)).isoformat(timespec="seconds")
+            if reset and not reset_valid:
+                user.pop("reset", None)
+                _save(users)
+                return None, "", "That reset code has expired. Ask your admin for a new one."
+            _save(users)
+            return None, "", "That username and code do not match."
+        new_code = _new_code()
+        user.update(password=hash_password(new), recovery=hash_password(new_code), failed=0, locked_until=None,
+                    last_login=library.now())
+        user.pop("reset", None)
+        _save(users)
+        return public(user), new_code, ""
+
+
+def set_role(user_id: str, role: str) -> None:
+    if role not in ROLES:
+        raise ValueError(f"Unknown role {role!r}.")
+    with _lock:
+        users = _load()
+        if role != "admin" and sum(u.get("role") == "admin" for u in users if u["id"] != user_id) == 0:
+            raise ValueError("The workspace needs at least one admin.")
+        next(u for u in users if u["id"] == user_id)["role"] = role
+        _save(users)
+
+
+def delete_user(user_id: str) -> None:
+    with _lock:
+        users = _load()
+        target = next(u for u in users if u["id"] == user_id)
+        if target.get("role") == "admin" and sum(u.get("role") == "admin" for u in users) == 1 and len(users) > 1:
+            raise ValueError("Make another member an admin before deleting the only admin.")
+        _save([u for u in users if u["id"] != user_id])
+    library.UserLibrary(user_id).erase()
+
+
+def sso_configured() -> bool:
+    """True when `.streamlit/secrets.toml` has an [auth] section for st.login."""
+    try:
+        import streamlit as st
+
+        return "auth" in st.secrets and bool(st.secrets["auth"].get("redirect_uri"))
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Profile photo
+# ---------------------------------------------------------------------------
+
+AVATAR_PX = 256
+AVATAR_MAX_BYTES = 5 * 1024 * 1024
+AVATAR_TYPES = ["png", "jpg", "jpeg", "webp"]
+
+
+def avatar_path(user_id: str):
+    """Path of the user's profile photo, or None when they have not added one."""
+    path = library.library_dir() / "users" / library.check_id(user_id) / "avatar.png"
+    return path if path.is_file() else None
+
+
+def save_avatar(user_id: str, data: bytes) -> None:
+    """Validate an uploaded picture, crop it to a centred circle, and store it as a small PNG.
+
+    Re-encoding drops EXIF data (such as GPS location) and anything that is not image pixels.
+    """
+    from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+
+    if not data:
+        raise ValueError("The file is empty.")
+    if len(data) > AVATAR_MAX_BYTES:
+        raise ValueError(f"Use a picture under {AVATAR_MAX_BYTES // (1024 * 1024)} MB.")
+    try:
+        with Image.open(io.BytesIO(data)) as probe:
+            if probe.format not in ("PNG", "JPEG", "WEBP", "MPO"):
+                raise ValueError("Use a PNG, JPG or WebP picture.")
+            if probe.width * probe.height > 40_000_000:
+                raise ValueError("That picture is too large. Use one under 40 megapixels.")
+            probe.verify()
+        image = Image.open(io.BytesIO(data))
+        image = ImageOps.exif_transpose(image).convert("RGB")
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("That file is not a readable picture.") from exc
+    image = ImageOps.fit(image, (AVATAR_PX, AVATAR_PX), Image.Resampling.LANCZOS, centering=(0.5, 0.4))
+    scale = 4  # draw the mask large, then shrink it: smooth circle edge
+    mask = Image.new("L", (AVATAR_PX * scale, AVATAR_PX * scale), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, AVATAR_PX * scale - 1, AVATAR_PX * scale - 1), fill=255)
+    image.putalpha(mask.resize((AVATAR_PX, AVATAR_PX), Image.Resampling.LANCZOS))
+    folder = library.library_dir() / "users" / library.check_id(user_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / "avatar.tmp.png"
+    image.save(tmp, format="PNG", optimize=True)
+    tmp.replace(folder / "avatar.png")
+
+
+def remove_avatar(user_id: str) -> None:
+    path = avatar_path(user_id)
+    if path:
+        path.unlink(missing_ok=True)
+
+
+def initials(user: User) -> str:
+    parts = re.findall(r"[A-Za-z0-9]+", user.get("display_name") or user.get("username") or "?")
+    return ("".join(p[0] for p in parts[:2]) or "?").upper()

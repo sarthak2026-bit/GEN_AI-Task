@@ -1,0 +1,782 @@
+"""Shared helpers for the SatyaSetu AI console pages.
+
+Keeps rendering of agent steps, numbered sources, answers and the session
+query log in one place so every page presents them the same way.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+import pandas as pd
+import streamlit as st
+
+import library
+
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = Path(__file__).resolve().parent / "assets"
+
+Message = Dict[str, Any]
+
+# Search modes: key -> (label, Material icon, description)
+MODES: Dict[str, tuple[str, str, str]] = {
+    "quick": ("Quick", ":material/bolt:", "One hybrid search. Fastest cited answer."),
+    "pro": ("Pro Search", ":material/manage_search:", "Plans 2-3 focused searches and merges the evidence."),
+    "deep": ("Deep Research", ":material/biotech:", "3-5 searches plus the web, written up as a structured report."),
+}
+
+# node -> (title, Material icon)
+NODES: Dict[str, tuple[str, str]] = {
+    "contextualize": ("Thread memory", ":material/history:"),
+    "router": ("Query router", ":material/alt_route:"),
+    "plan": ("Research planner", ":material/checklist:"),
+    "retrieve": ("Hybrid retrieval", ":material/database_search:"),
+    "grade_documents": ("Evidence grader", ":material/fact_check:"),
+    "rewrite_query": ("Query rewriter", ":material/edit_note:"),
+    "web_search": ("Web search", ":material/travel_explore:"),
+    "web_augment": ("Web research", ":material/public:"),
+    "generate": ("Answer writer", ":material/edit_document:"),
+    "hallucination_check": ("Hallucination guard", ":material/shield:"),
+    "related": ("Follow-up suggester", ":material/lightbulb:"),
+    "fallback": ("Safe fallback", ":material/block:"),
+    "direct_answer": ("Direct answer", ":material/chat:"),
+}
+
+ROUTES = {
+    "vectorstore": "Knowledge base",
+    "web_search": "Web search",
+    "direct_answer": "Direct answer",
+}
+
+# Label shown (with a shimmer) while the node is running.
+RUNNING_LABELS = {
+    "contextualize": "Reading the thread for context",
+    "router": "Routing your question",
+    "plan": "Planning the research",
+    "retrieve": "Searching the knowledge base",
+    "grade_documents": "Grading evidence relevance",
+    "rewrite_query": "Rewriting the search query",
+    "web_search": "Searching the web",
+    "web_augment": "Adding web sources",
+    "generate": "Writing a cited answer",
+    "hallucination_check": "Verifying every claim against the sources",
+    "related": "Suggesting follow-up questions",
+    "fallback": "Preparing a safe response",
+    "direct_answer": "Composing a reply",
+}
+
+SUGGESTIONS = {
+    ":material/beach_access: Leave entitlement": "How many days of paid earned leave do I get, and can I carry them forward?",
+    ":material/emergency: Incident reporting": "Within how many hours must a cyber incident be reported to CERT-In?",
+    ":material/lock: Encryption standard": "What encryption is required for data at rest and in transit?",
+    ":material/badge: Notice period": "What is the notice period for a Manager-grade employee?",
+    ":material/account_balance: AML threshold": "What transaction amount automatically triggers an AML review?",
+}
+
+TRUST_COLORS = {"Internal document": "blue", "Government": "green", "Academic": "violet", "Web": "gray"}
+
+
+# ---------------------------------------------------------------------------
+# Generic helpers
+# ---------------------------------------------------------------------------
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>()#+\-!|$~])")
+
+
+def escape_md(text: str) -> str:
+    """Render untrusted text (PDF chunks, web snippets) literally in st.markdown."""
+    return _MD_SPECIAL.sub(r"\\\1", text or "")
+
+
+def badge_text(text: str) -> str:
+    """Make text safe inside a :color-badge[...] directive."""
+    return re.sub(r"[\[\]:]", " ", str(text or "")).strip()
+
+
+def plural(n: int, word: str, many: Optional[str] = None) -> str:
+    return f"{n} {word if n == 1 else (many or word + 's')}"
+
+
+def mode_label(mode: str) -> str:
+    if mode == "assistant":
+        return "Assistant"
+    return MODES.get(mode, MODES["quick"])[0]
+
+
+def model_label(model_id: Optional[str]) -> str:
+    from src.config import model_info
+
+    return model_info(model_id)["label"]
+
+
+def llm_ready() -> bool:
+    from src.config import llm_status
+
+    status = llm_status()
+    return bool(status["groq_ready"] or status["gemini_ready"])
+
+
+# ---------------------------------------------------------------------------
+# Knowledge base data
+# ---------------------------------------------------------------------------
+
+def _bm25_mtime() -> float:
+    from src.config import get_settings
+
+    path = get_settings().bm25_path
+    return path.stat().st_mtime if path.exists() else 0.0
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _chunks_frame(_mtime: float) -> pd.DataFrame:
+    from src.ingestion.indexer import load_bm25_store
+
+    rows = [
+        {
+            "source": c["metadata"]["source"],
+            "page": int(c["metadata"]["page"]),
+            "chunk": int(c["metadata"]["chunk_index"]),
+            "chars": len(c["text"]),
+            "text": c["text"],
+        }
+        for c in load_bm25_store().get("chunks", [])
+    ]
+    return pd.DataFrame(rows, columns=["source", "page", "chunk", "chars", "text"])
+
+
+def chunks_frame() -> pd.DataFrame:
+    """All indexed chunks (cached until the index file changes)."""
+    return _chunks_frame(_bm25_mtime())
+
+
+def indexed_sources() -> List[str]:
+    chunks = chunks_frame()
+    return sorted(chunks["source"].unique()) if not chunks.empty else []
+
+
+def documents_frame() -> pd.DataFrame:
+    from src.config import get_settings
+
+    chunks = chunks_frame()
+    if chunks.empty:
+        return pd.DataFrame(columns=["document", "pages", "chunks", "avg_chars", "share", "size_kb"])
+    docs = (
+        chunks.groupby("source")
+        .agg(pages=("page", "nunique"), chunks=("chunk", "count"), avg_chars=("chars", "mean"))
+        .reset_index()
+        .rename(columns={"source": "document"})
+    )
+    docs["share"] = docs["chunks"] / docs["chunks"].sum()
+    pdf_dir = get_settings().raw_pdf_dir
+    docs["size_kb"] = [
+        round((pdf_dir / d).stat().st_size / 1024, 1) if (pdf_dir / d).exists() else None for d in docs["document"]
+    ]
+    return docs.sort_values("chunks", ascending=False)
+
+
+def load_generator():
+    spec = importlib.util.spec_from_file_location("generate_sample_data", ROOT / "scripts" / "generate_sample_data.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+def build_sample_corpus() -> Dict[str, Any]:
+    from src.ingestion.indexer import index_directory
+
+    load_generator().generate(force=False)
+    return index_directory()
+
+
+@st.cache_resource(show_spinner=False)
+def warm_models() -> bool:
+    from src.config import get_embedder, get_reranker
+
+    get_embedder()
+    get_reranker()
+    return True
+
+
+def save_and_index_pdfs(files: List[Any]) -> List[str]:
+    """Save uploaded PDFs to the corpus folder and index them. Returns the indexed file names."""
+    from src.config import get_settings
+    from src.ingestion.indexer import index_files
+
+    folder = get_settings().raw_pdf_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    saved: List[Path] = []
+    for upload in files:
+        name = Path(upload.name).name
+        data = upload.getvalue()
+        if not name.lower().endswith(".pdf") or not data.startswith(b"%PDF"):
+            raise ValueError(f"'{name}' is not a valid PDF file.")
+        target = folder / name
+        target.write_bytes(data)
+        saved.append(target)
+    summary = index_files(saved)
+    if not summary.get("chunks"):
+        raise ValueError("No extractable text found. Are the PDFs scanned images?")
+    return [p.name for p in saved]
+
+
+# ---------------------------------------------------------------------------
+# Threads (persisted in the Library) and the session query log
+# ---------------------------------------------------------------------------
+
+def user_avatar(user: Dict[str, Any], width: int = 28) -> None:
+    """Show the user's profile photo, or a coloured initials badge when they have none."""
+    import accounts
+
+    path = accounts.avatar_path(user["id"])
+    if path:
+        st.image(str(path), width=width)
+    else:
+        color = (user.get("profile") or {}).get("avatar_color", "blue")
+        st.markdown(f":{color}-badge[{accounts.initials(user)}]", width="content")
+
+
+def chat_avatar(user: Dict[str, Any]) -> str:
+    """Avatar for the user's own chat messages: their photo if they added one."""
+    import accounts
+
+    path = accounts.avatar_path(user["id"])
+    return str(path) if path else ":material/person:"
+
+
+def current_user() -> Dict[str, Any]:
+    """The signed-in user (public record, no secrets). app.py guarantees one exists on every page."""
+    return st.session_state["user"]
+
+
+def is_admin() -> bool:
+    return current_user().get("role") == "admin"
+
+
+def profile() -> Dict[str, Any]:
+    return current_user().get("profile") or {}
+
+
+def lib() -> library.UserLibrary:
+    return library.UserLibrary(current_user()["id"])
+
+
+def refresh_user() -> None:
+    import accounts
+
+    fresh = accounts.get_user(current_user()["id"])
+    if fresh:
+        st.session_state.user = fresh
+
+
+def threads() -> Dict[str, library.Thread]:
+    """Session id -> session, most recently active last.
+
+    Reloaded when the sessions folder changes on disk (e.g. an automation ran in the background).
+    """
+    folder = lib().base / "threads"
+    mtime = folder.stat().st_mtime if folder.exists() else 0.0
+    if "threads" not in st.session_state or st.session_state.get("threads_mtime") != mtime:
+        loaded = {t["id"]: t for t in lib().list_threads()}
+        previous = st.session_state.get("threads") or {}
+        for tid, t in previous.items():
+            if tid not in loaded:
+                loaded[tid] = t  # an open session that is not saved yet
+        open_id = st.session_state.get("thread_id")
+        if open_id in previous:
+            loaded[open_id] = previous[open_id]  # the open session's in-memory copy is the newest
+        st.session_state.threads = loaded
+        st.session_state.threads_mtime = mtime
+    return st.session_state.threads
+
+
+def thread_id() -> str:
+    return st.session_state.setdefault("thread_id", new_id())
+
+
+def current_thread() -> library.Thread:
+    tid = thread_id()
+    if tid not in threads():
+        threads()[tid] = library.new_thread(tid, space_id=st.session_state.get("active_space"),
+                                            teammate_id=st.session_state.get("active_teammate"))
+    return threads()[tid]
+
+
+def messages() -> List[Message]:
+    return current_thread()["messages"]
+
+
+def save_current_thread() -> None:
+    thread = current_thread()
+    threads()[thread["id"]] = threads().pop(thread["id"])  # most recent last
+    lib().save_thread(thread)
+
+
+def open_thread(target: str) -> None:
+    st.session_state.thread_id = target
+    thread = threads().get(target)
+    if thread is not None:
+        st.session_state.active_space = thread.get("space_id")
+        st.session_state.active_teammate = thread.get("teammate_id")
+
+
+_KEEP = object()
+
+
+def new_thread(space_id: Any = _KEEP, teammate_id: Any = None) -> None:
+    """Start a fresh session, optionally in a project and/or with a teammate (an empty open session is reused)."""
+    if space_id is not _KEEP:
+        st.session_state.active_space = space_id
+    st.session_state.active_teammate = teammate_id
+    if messages():
+        st.session_state.thread_id = new_id()
+    thread = current_thread()
+    thread["space_id"] = st.session_state.get("active_space")
+    thread["teammate_id"] = teammate_id
+
+
+def delete_thread(target: str) -> None:
+    lib().delete_thread(target)
+    threads().pop(target, None)
+    if st.session_state.get("thread_id") == target:
+        st.session_state.thread_id = new_id()
+
+
+def queue_prompt(question: str, *, kind: Optional[str] = None, mode: Optional[str] = None, new: bool = False,
+                 rewrite: bool = False) -> None:
+    """Ask `question` on the next run of the Ask page (used by Discover, Teammates, related questions)."""
+    if new:
+        new_thread()
+    st.session_state.queued = {"question": question, "kind": kind, "mode": mode, "rewrite": rewrite}
+
+
+def chat_history(history: List[Message]) -> List[Dict[str, str]]:
+    """Finished question/answer turns of a thread, for the memory agent."""
+    turns: List[Dict[str, str]] = []
+    pending: Optional[str] = None
+    for m in history:
+        if m["role"] == "user":
+            pending = m["content"]
+        elif pending is not None:
+            turns.append({"question": pending, "answer": m["content"]})
+            pending = None
+    return turns
+
+
+def query_log() -> List[Dict[str, Any]]:
+    return st.session_state.setdefault("query_log", [])
+
+
+def log_usage(kind: str, *, mode: str, model: str, latency_ms: int, usage: Dict[str, int],
+              grounded: Optional[bool] = None) -> None:
+    """Persist one question to the user's usage log (Usage page)."""
+    lib().log_usage({"kind": kind, "mode": mode, "model": model or "default", "latency_ms": int(latency_ms),
+                     "grounded": grounded, **{k: int(v) for k, v in (usage or {}).items()}})
+
+
+def log_query(result: Dict[str, Any], steps: List[Dict[str, Any]]) -> None:
+    log_usage("search", mode=result.get("mode", "quick"), model=result.get("model", "default"),
+              latency_ms=result["latency_ms"], usage=result.get("usage", {}),
+              grounded=bool(result["is_grounded"]) if result["route"] != "direct_answer" else None)
+    node_ms: Dict[str, int] = {}
+    for s in steps:
+        node_ms[s["node"]] = node_ms.get(s["node"], 0) + int(s.get("elapsed_ms") or 0)
+    query_log().append(
+        {
+            "time": datetime.now(),
+            "question": result["question"],
+            "mode": mode_label(result.get("mode", "quick")),
+            "route": ROUTES.get(result["route"], result["route"] or "-"),
+            "grounded": bool(result["is_grounded"]),
+            "self_corrections": int(result["retry_count"]),
+            "web_fallback": bool(result["web_searched"]),
+            "citations": len(result["citations"]),
+            "evidence": len(result["documents"]),
+            "latency_ms": int(result["latency_ms"]),
+            "steps": len(steps),
+            "node_ms": node_ms,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# Agent steps
+# ---------------------------------------------------------------------------
+
+def make_step(node: str, trace: List[Dict[str, Any]], state: Dict[str, Any]) -> Dict[str, Any]:
+    """Turn one graph update into a stored, replayable step."""
+    entry = trace[-1] if trace else {"message": "", "details": {}}
+    details = entry.get("details") or {}
+    title, icon = NODES.get(node, (node, ":material/circle:"))
+    status = "complete"
+    if node == "contextualize":
+        standalone = details.get("standalone_question") or state.get("question", "")
+        if standalone != state.get("question"):
+            label = f"Read the follow-up as: {standalone}"
+        else:
+            label = "Checked the thread: the question stands on its own"
+    elif node == "router":
+        label = f"Routed to {ROUTES.get(state.get('route', ''), state.get('route', ''))}"
+    elif node == "plan":
+        label = f"Planned {plural(len(details.get('sub_queries', [])), 'search', 'searches')}"
+    elif node == "retrieve":
+        n_queries = len(details.get("sub_queries") or []) or 1
+        label = (
+            f"Found {plural(len(details.get('chunks', [])), 'passage')} across "
+            f"{plural(n_queries, 'query', 'queries')} (dense + BM25 → RRF → cross-encoder)"
+        )
+    elif node == "grade_documents":
+        grades = details.get("grades", [])
+        kept = sum(1 for g in grades if g.get("relevant") == "yes")
+        label = f"Kept {kept} of {plural(len(grades), 'passage')} as relevant evidence"
+        status = "complete" if kept else "error"
+    elif node == "rewrite_query":
+        label = f"Rewrote the query (attempt {state.get('retry_count', 0)})"
+    elif node == "web_search":
+        label = f"Web search returned {plural(len(details.get('results', [])), 'source')}"
+    elif node == "web_augment":
+        label = f"Added {plural(len(details.get('results', [])), 'web source')} to the internal evidence"
+    elif node == "generate":
+        label = "Rewrote with strict grounding" if state.get("strict_mode") else "Wrote an answer with numbered citations"
+    elif node == "hallucination_check":
+        if details.get("grounded"):
+            label = "Every claim is grounded in the sources"
+        else:
+            label = "Unsupported claims detected"
+            status = "error"
+    elif node == "related":
+        label = f"Suggested {plural(len(details.get('questions', [])), 'follow-up question')}"
+    elif node == "fallback":
+        label = "Withheld the answer: not enough verified evidence"
+        status = "error"
+    elif node == "direct_answer":
+        label = "Answered directly (no retrieval needed)"
+    else:
+        label = entry.get("message", title)
+    return {
+        "node": node,
+        "title": title,
+        "icon": icon,
+        "label": label,
+        "status": status,
+        "message": entry.get("message", ""),
+        "details": details,
+        "elapsed_ms": entry.get("elapsed_ms"),
+    }
+
+
+def first_node(chat_history_turns: List[Dict[str, str]]) -> str:
+    return "contextualize" if chat_history_turns else "router"
+
+
+def next_node(node: str, state: Dict[str, Any]) -> Optional[str]:
+    """Mirror the graph's edges (src/graph.py) to predict which node runs next."""
+    from src.agents import nodes as N
+
+    fixed = {
+        "contextualize": "router",
+        "plan": "retrieve",
+        "retrieve": "grade_documents",
+        "rewrite_query": "retrieve",
+        "web_search": "generate",
+        "web_augment": "generate",
+        "generate": "hallucination_check",
+        "fallback": "related",
+    }
+    if node in fixed:
+        return fixed[node]
+    if node == "router":
+        return N.decide_route(state)  # type: ignore[arg-type]
+    if node == "grade_documents":
+        return N.decide_after_grading(state)  # type: ignore[arg-type]
+    if node == "hallucination_check":
+        decision = N.decide_after_hallucination(state)  # type: ignore[arg-type]
+        return {"end": "related", "regenerate": "generate", "fallback": "fallback"}.get(decision)
+    return None  # related, direct_answer -> END
+
+
+def _web_results(results: List[str], fallback: str) -> None:
+    st.markdown("\n".join(f"- {escape_md(r)}" for r in results) or escape_md(fallback))
+
+
+def render_step_body(step: Dict[str, Any], key: str) -> None:
+    """Details of one agent step (used live and when replaying history)."""
+    node, d = step["node"], step["details"]
+    meta = f"{step['icon']} {step['title']}"
+    if step.get("elapsed_ms") is not None:
+        meta += f" · {step['elapsed_ms']:,} ms"
+    st.caption(meta)
+
+    if node == "contextualize":
+        st.markdown(f"Standalone question: *{escape_md(d.get('standalone_question', ''))}*")
+        st.caption(f"Used {plural(int(d.get('turns', 0)), 'earlier turn')} of this thread. {d.get('reasoning', '')}")
+    elif node == "router":
+        if d.get("reasoning"):
+            st.markdown(escape_md(d["reasoning"]))
+        st.caption(f"Search mode: {mode_label(d.get('mode', 'quick'))}")
+    elif node == "plan":
+        st.markdown("\n".join(f"{i}. {escape_md(q)}" for i, q in enumerate(d.get("sub_queries", []), start=1)))
+        if d.get("reasoning"):
+            st.caption(d["reasoning"])
+    elif node == "retrieve":
+        queries = d.get("sub_queries") or ([d["query"]] if d.get("query") else [])
+        if queries:
+            st.markdown("Searched: " + " · ".join(f"*{escape_md(q)}*" for q in queries))
+        if d.get("source_filter"):
+            st.caption("Scope: " + ", ".join(d["source_filter"]))
+        chunks = d.get("chunks") or []
+        if chunks:
+            st.dataframe(
+                pd.DataFrame(chunks),
+                hide_index=True,
+                column_config={
+                    "tag": st.column_config.TextColumn("Passage"),
+                    "rerank": st.column_config.NumberColumn("Cross-encoder", format="%.2f"),
+                    "rrf": st.column_config.NumberColumn("RRF", format="%.4f"),
+                },
+                key=f"{key}_chunks",
+                alt="Retrieved passages ranked by cross-encoder relevance score",
+            )
+    elif node == "grade_documents":
+        for g in d.get("grades", []):
+            verdict = ":green-badge[:material/check: Relevant]" if g.get("relevant") == "yes" else ":gray-badge[:material/close: Rejected]"
+            st.markdown(f"{verdict} **{escape_md(g.get('tag', ''))}** — {escape_md(g.get('reasoning', ''))}")
+    elif node == "rewrite_query":
+        st.markdown(escape_md(step["message"]))
+        if d.get("reasoning"):
+            st.caption(d["reasoning"])
+    elif node in ("web_search", "web_augment"):
+        _web_results(d.get("results") or [], step["message"])
+    elif node == "generate":
+        cited = d.get("citations") or []
+        st.markdown("Cited: " + (", ".join(escape_md(c) for c in cited) if cited else "no numbered sources"))
+    elif node == "hallucination_check":
+        grounded = ":green-badge[Grounded]" if d.get("grounded") else ":red-badge[Not grounded]"
+        answers = d.get("answers_question")
+        relevant = ":green-badge[Answers the question]" if answers else ":orange-badge[Partial answer]"
+        st.markdown(f"{grounded} {relevant}")
+        if d.get("reasoning"):
+            st.markdown(escape_md(d["reasoning"]))
+        for claim in d.get("unsupported_claims") or []:
+            st.markdown(f"- :red[Unsupported:] {escape_md(str(claim))}")
+    elif node == "related":
+        st.markdown("\n".join(f"- {escape_md(q)}" for q in d.get("questions", [])) or escape_md(step["message"]))
+    else:
+        st.markdown(escape_md(step["message"]))
+
+
+def thought_label(seconds: float, steps: int) -> str:
+    return f"Researched for {seconds:.1f}s across {plural(steps, 'agent step')}"
+
+
+def render_step_timeline(message: Message) -> None:
+    for i, step in enumerate(message.get("steps") or []):
+        with st.status(step["label"], type="step", state=step["status"]):
+            render_step_body(step, key=f"{message['id']}_{i}")
+
+
+def run_pipeline(
+    question: str,
+    *,
+    mode: str = "quick",
+    history: Optional[List[Dict[str, str]]] = None,
+    space_instructions: str = "",
+    source_filter: Optional[List[str]] = None,
+    model: Optional[str] = None,
+) -> tuple[Dict[str, Any], List[Dict[str, Any]], float]:
+    """Run the LangGraph pipeline, drawing each agent step as it completes."""
+    from src.graph import stream_query
+
+    started = time.monotonic()
+    steps: List[Dict[str, Any]] = []
+    result: Optional[Dict[str, Any]] = None
+    thinking = st.status(f":shimmer[{mode_label(mode)}: researching]", type="compact", expanded=True)
+    pending = thinking.status(f":shimmer[{RUNNING_LABELS[first_node(history or [])]}]", type="step")
+    run_key = new_id()
+    try:
+        for event in stream_query(question, mode=mode, chat_history=history, space_instructions=space_instructions,
+                                  source_filter=source_filter, model=model):
+            if event["node"] == "__final__":
+                result = event["result"]
+                continue
+            step = make_step(event["node"], event["trace"], event["state"])
+            steps.append(step)
+            if pending is None:  # an unexpected extra node: give it its own step
+                pending = thinking.status(step["label"], type="step")
+            with pending:
+                render_step_body(step, key=f"live_{run_key}_{len(steps)}")
+            pending.update(label=step["label"], state=step["status"])
+            upcoming = next_node(event["node"], event["state"])
+            pending = thinking.status(f":shimmer[{RUNNING_LABELS[upcoming]}]", type="step") if upcoming else None
+    except Exception:
+        thinking.update(label="The pipeline stopped with an error", state="error", expanded=True)
+        raise
+    seconds = time.monotonic() - started
+    thinking.update(label=thought_label(seconds, len(steps)), state="complete", expanded=False)
+    if result is None:
+        raise RuntimeError("The pipeline finished without a result.")
+    return result, steps, seconds
+
+
+# ---------------------------------------------------------------------------
+# Numbered sources and citations
+# ---------------------------------------------------------------------------
+
+_CITE_RE = re.compile(r"\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\](?!\()")
+
+
+def with_citation_badges(answer: str, count: int) -> str:
+    """Show [1] / [1, 3] markers as small inline badges (only numbers that match a source)."""
+    def repl(match: re.Match) -> str:
+        numbers = [n for n in (int(x) for x in re.findall(r"\d+", match.group(1))) if 1 <= n <= count]
+        return " ".join(f":blue-badge[{n}]" for n in numbers) if numbers else match.group(0)
+
+    return _CITE_RE.sub(repl, answer or "")
+
+
+def reveal(text: str, delay: float = 0.012) -> Iterator[str]:
+    """Word-by-word reveal of a finished, already-verified answer."""
+    for word in re.split(r"(\s+)", text):
+        yield word
+        if word.strip():
+            time.sleep(delay)
+
+
+def sources(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Numbered sources in the order the answer cites them ([n] = sources[n-1])."""
+    from src.agents.nodes import trust_label
+
+    cited = {c["index"] for c in result.get("citations") or []}
+    out = []
+    for n, doc in enumerate(result.get("documents") or [], start=1):
+        meta = doc.get("metadata", {})
+        is_web = meta.get("type") == "web"
+        out.append(
+            {
+                "index": n,
+                "cited": n in cited,
+                "web": is_web,
+                "title": (meta.get("title") or meta.get("domain") or "Web result") if is_web else meta.get("source", "unknown"),
+                "where": meta.get("domain", "web") if is_web else f"page {meta.get('page', '?')}",
+                "url": meta.get("url") if is_web and str(meta.get("url", "")).startswith(("http://", "https://")) else None,
+                "trust": trust_label(meta),
+                "content": doc.get("content", ""),
+                "scores": doc.get("scores", {}),
+            }
+        )
+    return out
+
+
+def _snippet(text: str, limit: int = 280) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def render_source_cards(message: Message, limit: int = 4) -> None:
+    """Perplexity-style row of numbered source cards above the answer (hover the ? for a preview)."""
+    srcs = sources(message["result"])
+    if not srcs:
+        return
+    shown = [s for s in srcs if s["cited"]][:limit] or srcs[:limit]
+    with st.container(horizontal=True, gap="small"):
+        for s in shown:
+            with st.container(border=True, width=200, gap="xsmall"):
+                title = escape_md(s["title"][:40])
+                head = f"[{title}]({s['url']})" if s["url"] else title
+                st.markdown(f":blue-badge[{s['index']}] {head}", help=_snippet(s["content"]))
+                icon = ":material/public:" if s["web"] else ":material/description:"
+                color = TRUST_COLORS.get(s["trust"], "gray")
+                st.markdown(f":{color}-badge[{icon} {badge_text(s['trust'])}] :gray[{badge_text(s['where'])}]")
+        extra = len(srcs) - len(shown)
+        if extra > 0:
+            if st.button(f"+{extra} more", type="tertiary", key=f"more_src_{message['id']}"):
+                evidence_drawer(message)
+
+
+def render_sources_list(message: Message) -> None:
+    """Full numbered source list (the Sources tab)."""
+    srcs = sources(message["result"])
+    if not srcs:
+        st.caption("This answer did not use any sources.")
+        return
+    for s in srcs:
+        with st.container(border=True, gap="xsmall"):
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                st.markdown(f":blue-badge[{s['index']}] **{escape_md(s['title'])}**", width="content")
+                color = TRUST_COLORS.get(s["trust"], "gray")
+                st.badge(s["trust"], color=color, width="content")
+                st.caption(s["where"], width="content")
+                if s["cited"]:
+                    st.badge("Cited", icon=":material/format_quote:", color="green", width="content")
+                if s["url"]:
+                    st.link_button("Open", s["url"], icon=":material/open_in_new:", type="tertiary")
+            st.markdown(escape_md(_snippet(s["content"], 600)))
+
+
+@st.dialog("Verified evidence", position="right", width="large", icon=":material/fact_check:")
+def evidence_drawer(message: Message) -> None:
+    result = message["result"]
+    st.caption(f"Question: {result['question']}")
+    srcs = sources(result)
+    if not srcs:
+        st.info("No evidence passages were used for this answer.", icon=":material/info:")
+        return
+    for s in srcs:
+        with st.container(border=True):
+            st.markdown(f":blue-badge[{s['index']}] **{escape_md(s['title'])}** · {escape_md(s['where'])}")
+            if s["url"]:
+                st.link_button("Open source", s["url"], icon=":material/open_in_new:", type="tertiary")
+            scores = s["scores"]
+            parts = [f"{name} {scores[k]:.3f}" for k, name in (("rerank", "cross-encoder"), ("rrf", "RRF"), ("dense", "dense"), ("bm25", "BM25")) if k in scores]
+            st.caption(" · ".join([s["trust"]] + parts))
+            st.markdown(escape_md(s["content"]))
+
+
+def answer_markdown(message: Message) -> str:
+    """Answer text with inline citation badges, ready for st.markdown."""
+    return with_citation_badges(message["content"], len(message["result"].get("documents") or []))
+
+
+def export_markdown(question: str, message: Message) -> str:
+    lines = [f"# {question}", "", message["content"], ""]
+    srcs = [s for s in sources(message["result"]) if s["cited"]]
+    if srcs:
+        lines += ["## Sources", ""]
+        for s in srcs:
+            ref = s["url"] or s["where"]
+            lines.append(f"{s['index']}. {s['title']} ({s['trust']}) - {ref}")
+    lines += ["", f"_Generated by SatyaSetu AI ({mode_label(message['result'].get('mode', 'quick'))})._"]
+    return "\n".join(lines)
+
+
+def render_trust_badges(message: Message) -> None:
+    result = message["result"]
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        if result["route"] == "direct_answer":
+            st.badge("Conversational reply", icon=":material/chat:", color="gray")
+        elif result["is_grounded"]:
+            st.badge("Verified grounded", icon=":material/verified:", color="green")
+        else:
+            st.badge("Not verified", icon=":material/gpp_maybe:", color="orange")
+        label, icon, _ = MODES.get(result.get("mode", "quick"), MODES["quick"])
+        st.badge(label, icon=icon, color="violet")
+        st.badge(ROUTES.get(result["route"], result["route"] or "-"), icon=":material/alt_route:", color="blue")
+        if result["retry_count"]:
+            st.badge(plural(result["retry_count"], "self-correction"), icon=":material/autorenew:", color="orange")
+        if result["web_searched"]:
+            st.badge("Includes web sources", icon=":material/travel_explore:", color="gray")
+        st.badge(f"{result['latency_ms'] / 1000:.1f}s", icon=":material/timer:", color="gray")
+
+
+def thank_for_feedback(message_id: str) -> None:
+    if st.session_state.get(f"feedback_{message_id}") is not None:
+        st.toast("Thanks, feedback recorded.", icon=":material/thumb_up:")

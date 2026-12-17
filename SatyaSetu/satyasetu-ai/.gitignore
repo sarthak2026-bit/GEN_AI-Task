@@ -1,0 +1,35 @@
+# Secrets
+.env
+.streamlit/secrets.toml
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local indexes & outputs (rebuilt by run.sh / run.bat)
+qdrant_db/
+storage/
+results/
+
+# User-uploaded PDFs (the two generated sample PDFs are kept)
+data/raw_pdfs/*.pdf
+!data/raw_pdfs/HR_Compliance_Policy.pdf
+!data/raw_pdfs/FinTech_Security_SOP.pdf
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Saved threads and Spaces (local Library)
+library/

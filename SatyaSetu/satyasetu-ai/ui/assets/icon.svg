@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img" aria-label="SatyaSetu AI">
+  <rect x="4" y="4" width="40" height="40" rx="10" fill="#4F46E5"/>
+  <path d="M11 32 Q24 13 37 32" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <path d="M10 32 H38" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <path d="M17.5 32 V24.5 M24 32 V20.5 M30.5 32 V24.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+</svg>

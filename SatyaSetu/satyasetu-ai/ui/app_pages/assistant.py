@@ -1,0 +1,480 @@
+"""Ask: one session view for both ways of working.
+
+* Search    - the verified answer engine (LangGraph): numbered citations, hallucination guard,
+              Quick / Pro Search / Deep Research depth.
+* Assistant - an open, streaming chat assistant (write, explain, brainstorm, code) with optional
+              web / knowledge-base plugins. Teammates are saved Assistant personas.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Dict, List, Optional
+
+import streamlit as st
+
+import chat_engine
+import glass_theme
+import library
+import satya_ui as ui
+from src.agents.nodes import extract_citations
+from src.config import APP_VERSION, VectorStoreLockedError, available_models, llm_status
+
+st.set_page_config(layout="centered")
+
+ATTACHMENT_QUESTION = "Summarize the key points of the attached document."
+KINDS = {"search": ("Search", ":material/search:"), "assistant": ("Assistant", ":material/auto_awesome:")}
+TEXT_TYPES = ["pdf", "txt", "md", "csv"]
+NO_PROJECT = "none"
+
+user_lib = ui.lib()
+prof = ui.profile()
+projects = {p["id"]: p for p in user_lib.projects.all()}
+if st.session_state.get("active_space") not in projects:
+    st.session_state.active_space = None
+thread = ui.current_thread()
+project = projects.get(thread.get("space_id") or "")
+teammate = user_lib.teammates.get(thread.get("teammate_id"))
+history = thread["messages"]
+
+
+def switch_project() -> None:
+    picked = st.session_state.space_picker
+    ui.new_thread(space_id=None if picked == NO_PROJECT else picked, teammate_id=st.session_state.get("active_teammate"))
+
+
+def thread_markdown(messages: List[Dict[str, Any]]) -> str:
+    parts, question = [], ""
+    for m in messages:
+        if m["role"] == "user":
+            question = m["content"]
+        else:
+            parts.append(ui.export_markdown(question, m))
+    return "\n\n---\n\n".join(parts)
+
+
+def save_artifact(question: str, message: Dict[str, Any], kind: str = "answer") -> None:
+    user_lib.save_artifact({
+        "title": question[:120], "kind": kind, "content": ui.export_markdown(question, message),
+        "thread_id": thread["id"], "project_id": thread.get("space_id"),
+    })
+
+
+def on_save_artifact(question: str, message: Dict[str, Any]) -> None:
+    save_artifact(question, message)
+    st.toast("Saved to Artifacts.", icon=":material/inventory_2:")
+
+
+# --- Settings shared by the home screen and the pinned ask bar ------------------------------------
+ready = ui.llm_ready()
+models = {m["id"]: m for m in available_models()} or {"default": {"id": "default", "label": "Auto", "note": ""}}
+if st.session_state.get("model_pick") not in models:
+    st.session_state.model_pick = prof.get("default_model") if prof.get("default_model") in models else next(iter(models))
+st.session_state.setdefault("search_mode", prof.get("default_mode", "quick"))
+st.session_state.setdefault("plugins_sel", [k for k, on in (prof.get("plugins") or {}).items() if on])
+st.session_state.setdefault("ask_kind", "search")
+if teammate:
+    st.session_state.ask_kind = "assistant"
+
+ASSISTANT_SUGGESTIONS = {
+    ":material/edit_note: Draft an email": "Draft a short, polite email asking my team for their weekly status updates.",
+    ":material/summarize: Summarize a policy": "Summarize the key rules of our leave policy in five bullet points.",
+    ":material/lightbulb: Brainstorm ideas": "Brainstorm ten ideas to improve employee onboarding.",
+    ":material/code: Explain code": "Explain what a Python list comprehension is, with two short examples.",
+}
+home_mode = not history and "queued" not in st.session_state
+
+
+def ask_box() -> Any:
+    kind_now = st.session_state.ask_kind
+    placeholder = ("Ask anything, attach files, or record a voice note" if kind_now == "search"
+                   else f"Message {teammate['name'] if teammate else 'the Assistant'}")
+    return st.chat_input(
+        placeholder if ready else "Add an LLM API key on the System page to start",
+        key="ask_box", submit_mode="disable", disabled=not ready, max_chars=4000,
+        accept_file="multiple", file_type=TEXT_TYPES, accept_audio=True,
+    )
+
+
+def controls(show_project: bool) -> tuple:
+    """Work mode, depth or plugins, model and (on the home screen) project, in one row."""
+    with st.container(horizontal=True, vertical_alignment="center", gap="xsmall" if show_project else "small",
+                      key="home_controls" if show_project else None):
+        kind_sel = st.segmented_control(
+            "Work mode", list(KINDS), required=True, key="ask_kind", persist_state="session",
+            format_func=lambda k: f"{KINDS[k][1]} **{KINDS[k][0]}**", label_visibility="collapsed",
+            disabled=bool(teammate),
+            help="**Search**: verified answers with numbered citations from your documents.  \n"
+                 "**Assistant**: open chat for writing, analysis, brainstorming and code.",
+        )
+        plugins_sel: Dict[str, bool] = {}
+        if kind_sel == "search":
+            mode_sel = st.selectbox(
+                "Depth", list(ui.MODES), key="search_mode", persist_state="session", label_visibility="collapsed",
+                format_func=lambda m: ui.MODES[m][0], icon=ui.MODES[st.session_state.search_mode][1], width=116,
+                help="  \n".join(f"**{label}**: {desc}" for label, _, desc in ui.MODES.values()),
+            )
+        else:
+            mode_sel = "assistant"
+            if teammate:
+                plugins_sel = dict(teammate.get("plugins") or {})
+            else:
+                picked = st.pills("Plugins", list(chat_engine.PLUGINS), selection_mode="multi", key="plugins_sel",
+                                  persist_state="session", label_visibility="collapsed",
+                                  format_func=lambda k: f"{chat_engine.PLUGINS[k]['icon']} **{chat_engine.PLUGINS[k]['label']}**")
+                plugins_sel = {k: k in (picked or []) for k in chat_engine.PLUGINS}
+        model_sel = st.selectbox(
+            "Model", list(models), key="model_pick", label_visibility="collapsed", width=128,
+            format_func=lambda m: models[m]["label"], icon=":material/neurology:",
+            disabled=bool(teammate and teammate.get("model")),
+            help="  \n".join(f"**{m['label']}**: {m['note']}" for m in models.values()),
+        )
+        if teammate and teammate.get("model") in models:
+            model_sel = teammate["model"]
+        if show_project:
+            st.page_link("app_pages/voice.py", label="**Voice**", icon=":material/graphic_eq:",
+                         help="Talk with the AI out loud in Hindi, English, Bhojpuri, Maithili, Bengali or Marathi")
+            st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:",
+                         help="Turn a description into an image with free FLUX models")
+        if show_project and projects:
+            st.session_state.space_picker = st.session_state.active_space or NO_PROJECT
+            st.selectbox(
+                "Project", [NO_PROJECT, *projects], key="space_picker", on_change=switch_project,
+                label_visibility="collapsed", icon=":material/folder:", width=190,
+                format_func=lambda pid: "No project" if pid == NO_PROJECT else projects[pid]["name"],
+                help="A project adds its instructions and document scope to every question in the session.",
+            )
+    return kind_sel, mode_sel, plugins_sel, model_sel
+
+
+def _bold_label(label: str) -> str:
+    """':material/x: Text' -> ':material/x: **Text**' (keeps the icon outside the bold)."""
+    icon, _, text = label.partition(" ") if label.startswith(":material/") else ("", "", label)
+    return f"{icon} **{text}**".strip()
+
+
+def suggestion_list(items: Dict[str, str], kind_for: str) -> None:
+    with st.container(gap=None):
+        for label, question in items.items():
+            st.button(_bold_label(label), type="tertiary", key=f"suggest_{label}", on_click=ui.queue_prompt,
+                      args=(question,), kwargs={"kind": kind_for})
+
+
+def _active_model_name() -> str:
+    """The model that will answer: the picked one, or the configured default behind "Auto"."""
+    pick = models.get(st.session_state.get("model_pick") or "", {})
+    if pick and pick.get("id") != "default" and pick.get("label") != "Auto":
+        return str(pick["label"])
+    status = llm_status()
+    name = status["groq_model"] if status["groq_ready"] else status["gemini_model"]
+    return f"Auto · {name.split('/')[-1]}"
+
+
+def _median_latency() -> str:
+    """Median answer time over this user's last 30 questions (empty until they have asked one)."""
+    times = sorted(int(r.get("latency_ms") or 0) for r in user_lib.usage()[-30:]
+                   if r.get("kind") in ("search", "assistant", None) and r.get("latency_ms"))
+    if not times:
+        return ""
+    ms = times[len(times) // 2]
+    return f"Median {ms / 1000:.1f}s" if ms >= 1000 else f"Median {ms} ms"
+
+
+def top_bar() -> None:
+    """Glass header on the home screen: live status, notifications, help and share."""
+    with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", gap="small",
+                      key="top_bar"):
+        glass_theme.status_pill(ready, APP_VERSION, _active_model_name(), _median_latency())
+        with st.popover("", icon=":material/notifications:", type="tertiary", help="Automation activity", key="top_bell"):
+            runs = sorted(((a, r) for a in user_lib.automations.all() for r in (a.get("runs") or [])),
+                          key=lambda ar: ar[1].get("time", ""), reverse=True)[:6]
+            st.markdown("**Notifications**")
+            if not runs:
+                st.caption("You're all caught up. Results of your automations will appear here.")
+            for automation, run in runs:
+                failed = str(run.get("status", "")).startswith("error")
+                st.markdown(f"{':red[:material/error:]' if failed else ':green[:material/check_circle:]'} "
+                            f"**{ui.escape_md(automation.get('name', 'Automation'))}**  \n"
+                            f":gray[{str(run.get('time', ''))[:16].replace('T', ' ')}"
+                            f"{' · failed' if failed else ''}]")
+            st.page_link("app_pages/automations.py", label="Open Automations", icon=":material/schedule:")
+        with st.popover("", icon=":material/help:", type="tertiary", help="Help", key="top_help"):
+            st.markdown("**Getting started**")
+            st.markdown("- **Search** answers from your documents with numbered citations.\n"
+                        "- **Assistant** is open chat for writing, analysis and code.\n"
+                        "- **Quick / Pro / Deep** set how much research goes into an answer.\n"
+                        "- Attach PDFs or text with **+**, or record a question with the mic.")
+            st.page_link("app_pages/knowledge_base.py", label="Add documents", icon=":material/library_books:")
+            st.page_link("app_pages/profile.py", label="Personalize answers", icon=":material/tune:")
+        with st.popover("Share", icon=":material/share:", type="tertiary", help="Invite a colleague", key="top_share"):
+            st.markdown("**Invite a colleague**")
+            st.caption("Send them this link. They sign in or create an account on this workspace.")
+            st.code(st.context.url or "http://localhost:8501", language=None)
+            st.caption("To share an answer, open the session and use **Save to Artifacts** or export it.")
+
+
+# --- Home: greeting, big ask box and mode pills (like a fresh chat) --------------------------------
+home = st.empty() if home_mode else None
+if home_mode:
+    with home.container(gap="medium"):
+        top_bar()
+        st.space(120)
+        hero = st.container(gap="medium", key="home_hero")
+    with hero:
+        first_name = (ui.current_user() or {}).get("display_name", "").split(" ")[0]
+        if teammate:
+            st.markdown(f"#### {teammate.get('icon') or ':material/smart_toy:'} :violet[{ui.escape_md(teammate['name'])}]")
+            st.markdown(f"## {ui.escape_md(teammate.get('description') or 'How can I help you today?')}")
+        else:
+            st.markdown(f"#### :gray[:violet[:material/auto_awesome:] Hello, {ui.escape_md(first_name) or 'there'}]")
+            st.markdown("## What do you want to know today?")
+        if project:
+            st.badge(project["name"], icon=":material/folder:", color="blue")
+        submission = ask_box()
+        kind, mode, plugins, model = controls(show_project=not teammate)
+        if not ready:
+            st.warning("Add a free `GROQ_API_KEY` on the System page (or in `.env`) to start.",
+                       icon=":material/key:", title="No LLM configured")
+            if ui.is_admin():
+                st.page_link("app_pages/system.py", label="Open System settings", icon=":material/settings:")
+        elif teammate and teammate.get("starters"):
+            suggestion_list({f":material/chat: {s}": s for s in teammate["starters"]}, "assistant")
+else:
+    # --- In a session: title row on top, ask bar pinned to the bottom --------------------------------
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        with st.container(horizontal=True, gap="small", vertical_alignment="center", width="content"):
+            if history:
+                st.caption(f"**{ui.escape_md(library.thread_title(thread)[:60])}**", width="content")
+            if teammate:
+                st.badge(teammate["name"], icon=teammate.get("icon") or ":material/smart_toy:", color="violet")
+            if project:
+                st.badge(project["name"], icon=":material/folder:", color="blue")
+        if history:
+            st.download_button("Export", thread_markdown(history), file_name="satyasetu-session.md",
+                               mime="text/markdown", icon=":material/download:", type="tertiary",
+                               on_click="ignore", help="Export the session with sources")
+    with st.bottom.container():
+        kind, mode, plugins, model = controls(show_project=False)
+    submission = ask_box()
+
+# --- What to ask this run ----------------------------------------------------------------------
+prompt: Optional[str] = None
+files: List[Any] = []
+rewrite = False
+if submission:
+    files = list(submission.files or [])
+    prompt = (submission.text or "").strip()
+    audio = getattr(submission, "audio", None)
+    if audio is not None and not prompt:
+        with st.spinner("Transcribing your voice note..."):
+            try:
+                prompt = chat_engine.transcribe(audio.getvalue())
+            except Exception as exc:
+                st.error(f"{exc}", icon=":material/mic_off:", title="Could not transcribe the voice note")
+                st.stop()
+        if not prompt:
+            st.warning("The voice note was empty.", icon=":material/mic_off:")
+            st.stop()
+    prompt = prompt or (ATTACHMENT_QUESTION if files else None)
+elif queued := st.session_state.pop("queued", None):
+    prompt, rewrite = queued["question"], queued.get("rewrite", False)
+    if queued.get("kind"):
+        kind = queued["kind"]
+    if queued.get("mode") and kind == "search":
+        mode = queued["mode"]
+
+if prompt and home is not None:
+    home.empty()  # the fresh-chat screen gives way to the conversation
+
+if rewrite and len(history) >= 2:
+    del history[-2:]  # the new answer replaces the latest turn
+
+
+# --- Session --------------------------------------------------------------------------------------
+def render_question(message: Dict[str, Any]) -> None:
+    st.subheader(ui.escape_md(message["content"]), anchor=False)
+    if message.get("files"):
+        st.caption(":material/attach_file: " + ", ".join(message["files"]))
+
+
+def action_row(message: Dict[str, Any], question: str, latest: bool, message_kind: str) -> None:
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        with st.popover("Copy", icon=":material/content_copy:", type="tertiary", key=f"copy_{message['id']}"):
+            st.caption("Use the copy icon on the box.")
+            st.code(message["content"], language="markdown", wrap_lines=True)
+        st.download_button("Export", ui.export_markdown(question, message), file_name="satyasetu-answer.md",
+                           mime="text/markdown", icon=":material/download:", type="tertiary", on_click="ignore",
+                           key=f"export_{message['id']}")
+        st.button("Save", icon=":material/inventory_2:", type="tertiary", key=f"artifact_{message['id']}",
+                  on_click=on_save_artifact, args=(question, message), help="Save to Artifacts")
+        if latest:
+            if message_kind == "search":
+                choice = st.menu_button(
+                    "Rewrite", list(ui.MODES), format_func=lambda m: f"{ui.MODES[m][1]} {ui.MODES[m][0]}",
+                    icon=":material/refresh:", type="tertiary", key=f"rewrite_{message['id']}",
+                    help="Ask again at another depth")
+                if choice:
+                    ui.queue_prompt(question, kind="search", mode=choice, rewrite=True)
+                    st.rerun()
+            elif st.button("Regenerate", icon=":material/refresh:", type="tertiary", key=f"regen_{message['id']}"):
+                ui.queue_prompt(question, kind="assistant", rewrite=True)
+                st.rerun()
+        if message["result"].get("documents"):
+            if st.button("Evidence", icon=":material/fact_check:", type="tertiary", key=f"evidence_{message['id']}"):
+                ui.evidence_drawer(message)
+        st.feedback("thumbs", key=f"feedback_{message['id']}", persist_state="session",
+                    on_change=ui.thank_for_feedback, args=(message["id"],))
+
+
+def render_search_answer(message: Dict[str, Any], question: str, latest: bool) -> None:
+    result = message["result"]
+    n_sources = len(result.get("documents") or [])
+    answer_tab, sources_tab, steps_tab = st.tabs(
+        [":material/auto_awesome: Answer", f":material/link: Sources · {n_sources}",
+         f":material/account_tree: Steps · {len(message.get('steps') or [])}"],
+        key=f"tabs_{message['id']}",
+    )
+    with answer_tab:
+        ui.render_source_cards(message)
+        st.markdown(ui.answer_markdown(message))
+        ui.render_trust_badges(message)
+        action_row(message, question, latest, "search")
+        related = result.get("related_questions") or []
+        if latest and related:
+            st.markdown("**:material/lightbulb: Related**")
+            with st.container(gap=None):
+                for i, q in enumerate(related):
+                    st.button(q, icon=":material/subdirectory_arrow_right:", type="tertiary",
+                              key=f"related_{message['id']}_{i}", on_click=ui.queue_prompt, args=(q,),
+                              kwargs={"kind": "search"})
+    with sources_tab:
+        ui.render_sources_list(message)
+    with steps_tab:
+        standalone = result.get("standalone_question")
+        if standalone and standalone != result.get("question"):
+            st.markdown(f":material/history: Understood as: *{ui.escape_md(standalone)}*")
+        st.caption(ui.thought_label(message["seconds"], len(message.get("steps") or [])))
+        ui.render_step_timeline(message)
+
+
+def render_assistant_answer(message: Dict[str, Any], question: str, latest: bool) -> None:
+    ui.render_source_cards(message)
+    st.markdown(ui.answer_markdown(message))
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        st.badge("Assistant", icon=":material/auto_awesome:", color="violet")
+        st.badge(ui.model_label(message["result"].get("model")), icon=":material/neurology:", color="gray")
+        if message["result"].get("documents"):
+            st.badge(ui.plural(len(message["result"]["documents"]), "source"), icon=":material/link:", color="blue")
+        st.badge(f"{message.get('seconds', 0):.1f}s", icon=":material/timer:", color="gray")
+    action_row(message, question, latest, "assistant")
+
+
+if history:
+    question = ""
+    last_answer = max((i for i, m in enumerate(history) if m["role"] == "assistant"), default=-1)
+    for i, message in enumerate(history):
+        if message["role"] == "user":
+            question = message["content"]
+            render_question(message)
+        else:
+            latest = i == last_answer and prompt is None
+            if message.get("kind", "search") == "assistant":
+                render_assistant_answer(message, question, latest)
+            else:
+                render_search_answer(message, question, latest)
+            st.divider()
+
+
+# --- Run a new question -----------------------------------------------------------------------------
+def index_attachments(pdfs: List[Any]) -> List[str]:
+    with st.status(f"Indexing {ui.plural(len(pdfs), 'attachment')}", type="compact") as indexing:
+        try:
+            names = ui.save_and_index_pdfs(pdfs)
+        except VectorStoreLockedError as exc:
+            indexing.update(label="Vector store is busy", state="error")
+            st.error(str(exc), icon=":material/lock:", title="Could not index the attachment")
+            st.stop()
+        except Exception as exc:
+            indexing.update(label="Could not index the attachment", state="error")
+            st.error(f"{exc.__class__.__name__}: {exc}", icon=":material/error:")
+            st.stop()
+        indexing.update(label=f"Indexed {', '.join(names)}", state="complete")
+    return names
+
+
+def run_search(question: str, turns: List[Dict[str, str]], attached: List[str]) -> Dict[str, Any]:
+    ui.warm_models()
+    result, steps, seconds = ui.run_pipeline(
+        question, mode=mode, history=turns, model=model,
+        space_instructions=chat_engine.personalization(prof, project),
+        source_filter=attached or (project or {}).get("sources") or None,
+    )
+    answer = {"id": ui.new_id(), "role": "assistant", "kind": "search", "content": result["answer"],
+              "result": result, "steps": steps, "seconds": seconds}
+    ui.render_source_cards(answer)
+    st.write_stream(ui.reveal(ui.answer_markdown(answer)))
+    ui.log_query(result, steps)
+    if mode == "deep" and result["is_grounded"]:
+        save_artifact(question, answer, kind="report")
+        st.toast("Deep Research report saved to Artifacts.", icon=":material/inventory_2:")
+    return answer
+
+
+def run_assistant(question: str, turns: List[Dict[str, str]], attachments: Dict[str, str]) -> Dict[str, Any]:
+    started = time.perf_counter()
+    docs: List[Dict[str, Any]] = []
+    if any(plugins.values()):
+        labels = " and ".join(chat_engine.PLUGINS[k]["label"].lower() for k, on in plugins.items() if on)
+        with st.status(f":shimmer[Searching {labels}]", type="compact") as searching:
+            if plugins.get("knowledge"):
+                ui.warm_models()
+            query = chat_engine.search_query(turns, question)
+            docs = chat_engine.gather_sources(query, plugins, (project or {}).get("sources"))
+            searching.update(label=f"Found {ui.plural(len(docs), 'source')}", state="complete")
+    usage: Dict[str, int] = {}
+    messages = chat_engine.build_messages(
+        turns, question, instructions=chat_engine.personalization(prof, project, teammate),
+        docs=docs, attachments=attachments)
+    result = {"question": question, "documents": docs, "citations": [], "mode": "assistant", "model": model}
+    preview = {"id": ui.new_id(), "result": result}
+    ui.render_source_cards(preview)
+    text = st.write_stream(chat_engine.stream_reply(messages, model=model, usage=usage), cursor=":violet[▍]")
+    text = text if isinstance(text, str) else "".join(str(t) for t in text)
+    result["citations"] = extract_citations(text, docs)
+    seconds = time.perf_counter() - started
+    ui.log_usage("assistant", mode="assistant", model=model, latency_ms=int(seconds * 1000), usage=usage)
+    return {"id": preview["id"], "role": "assistant", "kind": "assistant", "content": text, "result": result,
+            "seconds": seconds, "usage": usage}
+
+
+if prompt:
+    pdfs = [f for f in files if f.name.lower().endswith(".pdf")]
+    attached: List[str] = []
+    attachments: Dict[str, str] = {}
+    if kind == "search":
+        if len(pdfs) != len(files):
+            st.warning("Search indexes PDF attachments only; other files were skipped. Use Assistant to chat "
+                       "about text files.", icon=":material/attach_file:")
+        if pdfs:
+            attached = index_attachments(pdfs)
+    else:
+        for f in files:
+            try:
+                attachments[f.name] = chat_engine.read_attachment(f.name, f.getvalue())
+            except Exception as exc:
+                st.warning(f"Could not read {f.name}: {exc}", icon=":material/attach_file:")
+
+    turns = ui.chat_history(history)
+    user_message = {"id": ui.new_id(), "role": "user", "content": prompt, "kind": kind,
+                    "files": attached or list(attachments)}
+    history.append(user_message)
+    render_question(user_message)
+    try:
+        answer = run_search(prompt, turns, attached) if kind == "search" else run_assistant(prompt, turns, attachments)
+    except Exception as exc:
+        history.pop()
+        st.error(f"{exc.__class__.__name__}: {exc}", icon=":material/error:", title="The request failed")
+        st.stop()
+    history.append(answer)
+    ui.save_current_thread()
+    st.rerun()

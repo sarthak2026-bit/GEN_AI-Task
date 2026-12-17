@@ -1,0 +1,202 @@
+"""Assistant mode: a general-purpose, streaming chat assistant.
+
+Search mode runs the verified LangGraph answer engine. Assistant mode is the
+open conversation partner: it writes, explains, brainstorms and codes, and its
+plugins can ground a reply in web results or the knowledge base with [n] citations.
+Teammates are saved Assistant configurations (persona, instructions, plugins, model).
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+logger = logging.getLogger("satyasetu.assistant")
+
+PLUGINS: Dict[str, Dict[str, str]] = {
+    "web": {"label": "Web search", "icon": ":material/travel_explore:",
+            "description": "Searches DuckDuckGo for every message and cites the results [n]. Free, no key needed."},
+    "knowledge": {"label": "Knowledge base", "icon": ":material/database:",
+                  "description": "Adds the best-matching passages from your indexed documents (hybrid search + reranker)."},
+}
+
+ASSISTANT_SYSTEM = """You are SatyaSetu Assistant, a capable, friendly AI assistant inside the SatyaSetu AI workspace.
+Today is {today}.
+- Help with writing, analysis, explanations, planning, brainstorming and code. Use clear markdown:
+  short paragraphs, bullet lists, tables and fenced code blocks where they help.
+- Be accurate. If you are not sure, say so instead of guessing. Never invent sources, numbers or quotes.
+- When numbered sources are provided, ground factual statements in them and cite like [1] or [2][3].
+  If the sources do not cover something, say that, then answer from general knowledge and mark it as such.
+- Reply in the language the user writes in, unless the instructions below say otherwise."""
+
+MAX_HISTORY_MESSAGES = 12
+MAX_FILE_CHARS = 20000
+KNOWLEDGE_MIN_SCORE = -1.0  # cross-encoder logit; below this a passage is off-topic
+
+
+def personalization(profile: Optional[Dict[str, Any]] = None, project: Optional[Dict[str, Any]] = None,
+                    teammate: Optional[Dict[str, Any]] = None) -> str:
+    """Instructions from the teammate, the project and the user's profile, in that order of priority."""
+    parts: List[str] = []
+    if teammate and teammate.get("instructions"):
+        parts.append(f"You are acting as the teammate \"{teammate.get('name', 'Teammate')}\". {teammate['instructions']}")
+    if project and project.get("instructions"):
+        parts.append(f"Project \"{project.get('name', '')}\" instructions: {project['instructions']}")
+    profile = profile or {}
+    if profile.get("about"):
+        parts.append(f"About the user (use to tailor examples and depth): {profile['about']}")
+    if profile.get("department"):
+        parts.append(f"The user works in: {profile['department']}.")
+    style = profile.get("style", "Balanced")
+    if style == "Concise":
+        parts.append("Keep answers short: lead with the answer, at most about 120 words unless asked for more.")
+    elif style == "Detailed":
+        parts.append("Give thorough, well-structured answers with examples where useful.")
+    language = profile.get("language", "English")
+    if language and language != "Auto":
+        parts.append(f"Write the answer in {language}.")
+    return "\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Attachments and voice
+# ---------------------------------------------------------------------------
+
+def read_attachment(name: str, data: bytes) -> str:
+    """Text of an attached PDF / text file, truncated for the prompt."""
+    suffix = Path(name).suffix.lower()
+    if suffix == ".pdf":
+        try:
+            import pymupdf as fitz  # type: ignore
+        except ImportError:  # older PyMuPDF
+            import fitz  # type: ignore
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            text = "\n".join(page.get_text() for page in doc)
+    else:
+        text = data.decode("utf-8", errors="replace")
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) > MAX_FILE_CHARS:
+        text = text[:MAX_FILE_CHARS] + "\n[... truncated ...]"
+    return text
+
+
+def transcribe(audio: bytes, filename: str = "speech.wav", language: Optional[str] = None) -> str:
+    """Speech to text with Groq's free Whisper endpoint."""
+    from src.config import get_settings
+
+    key = get_settings().groq_api_key
+    if not key:
+        raise RuntimeError("Voice input needs GROQ_API_KEY (Groq hosts the free Whisper model).")
+    from groq import Groq
+
+    result = Groq(api_key=key).audio.transcriptions.create(
+        file=(filename, io.BytesIO(audio).getvalue()), model="whisper-large-v3-turbo",
+        **({"language": language} if language else {}),
+    )
+    return (getattr(result, "text", "") or "").strip()
+
+
+# ---------------------------------------------------------------------------
+# Grounding
+# ---------------------------------------------------------------------------
+
+def search_query(history: List[Dict[str, str]], message: str) -> str:
+    """Standalone search query for a follow-up (reuses the memory agent)."""
+    if not history:
+        return message
+    from src.agents import nodes as N
+    from src.agents import prompts as P
+
+    lines = []
+    for turn in history[-4:]:
+        lines += [f"User: {turn['question']}", f"Assistant: {turn['answer'][:500]}"]
+    try:
+        parsed, _ = N.call_llm_json(P.CONTEXTUALIZE_SYSTEM, P.CONTEXTUALIZE_USER.format(history="\n".join(lines), question=message), fast=True)
+        return str((parsed or {}).get("standalone_question") or message).strip()
+    except Exception:  # pragma: no cover - network errors degrade to the raw message
+        return message
+
+
+def gather_sources(query: str, plugins: Dict[str, bool], scope: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Run the enabled plugins and return numbered-source documents."""
+    docs: List[Dict[str, Any]] = []
+    if plugins.get("knowledge"):
+        try:
+            from src.retrieval.hybrid_retriever import get_retriever
+
+            hits = get_retriever().retrieve(query, final_k=4, sources=scope or None)
+            docs += [d for d in hits if d.get("scores", {}).get("rerank", 0.0) >= KNOWLEDGE_MIN_SCORE]
+        except Exception as exc:
+            logger.warning("Knowledge plugin failed: %s", exc)
+    if plugins.get("web"):
+        try:
+            from src.agents.nodes import _web_documents
+
+            docs += _web_documents(query, start_index=len(docs))
+        except Exception as exc:
+            logger.warning("Web plugin failed: %s", exc)
+    return docs
+
+
+def _sources_block(docs: List[Dict[str, Any]]) -> str:
+    from src.agents.nodes import format_context
+
+    return format_context(docs)
+
+
+def build_messages(history: List[Dict[str, str]], message: str, *, instructions: str = "",
+                   docs: Optional[List[Dict[str, Any]]] = None, attachments: Optional[Dict[str, str]] = None) -> list:
+    system = ASSISTANT_SYSTEM.format(today=datetime.now().strftime("%A, %d %B %Y"))
+    if instructions:
+        system += "\n\nAdditional instructions:\n" + instructions
+    out: list = [SystemMessage(content=system)]
+    for turn in history[-MAX_HISTORY_MESSAGES // 2:]:
+        out.append(HumanMessage(content=turn["question"][:4000]))
+        out.append(AIMessage(content=turn["answer"][:4000]))
+    user = message
+    for name, text in (attachments or {}).items():
+        user += f"\n\n--- Attached file: {name} ---\n{text}"
+    if docs:
+        user += "\n\nNumbered sources:\n" + _sources_block(docs)
+    out.append(HumanMessage(content=user))
+    return out
+
+
+def _text(chunk: Any) -> str:
+    content = getattr(chunk, "content", chunk)
+    if isinstance(content, list):
+        return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+    return str(content or "")
+
+
+def stream_reply(messages: list, *, model: Optional[str] = None, usage: Optional[Dict[str, int]] = None,
+                 temperature: float = 0.5) -> Iterator[str]:
+    """Stream the assistant's reply token by token. Token usage is added to `usage` at the end."""
+    from src.config import get_llm
+
+    llm = get_llm(temperature=temperature, model_override=None if model in (None, "", "default") else model)
+    total = None
+    produced = []
+    for chunk in llm.stream(messages):
+        total = chunk if total is None else total + chunk
+        text = _text(chunk)
+        if text:
+            produced.append(text)
+            yield text
+    if usage is not None:
+        meta = getattr(total, "usage_metadata", None) or {}
+        prompt_chars = sum(len(_text(m)) for m in messages)
+        usage["llm_calls"] = usage.get("llm_calls", 0) + 1
+        usage["input_tokens"] = usage.get("input_tokens", 0) + int(meta.get("input_tokens") or prompt_chars // 4)
+        usage["output_tokens"] = usage.get("output_tokens", 0) + int(meta.get("output_tokens") or len("".join(produced)) // 4)
+
+
+def reply(messages: list, *, model: Optional[str] = None, usage: Optional[Dict[str, int]] = None) -> str:
+    """Non-streaming reply (automations)."""
+    return "".join(stream_reply(messages, model=model, usage=usage))

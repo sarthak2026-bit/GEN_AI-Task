@@ -1,0 +1,65 @@
+"""Plugins: tools the Assistant can use, and the integrations behind the workspace."""
+
+from __future__ import annotations
+
+import streamlit as st
+
+import accounts
+import chat_engine
+import satya_ui as ui
+from src.config import llm_status
+
+st.title("Plugins", anchor=False)
+st.caption("Choose which tools the Assistant uses by default. Every plugin here is free; none needs a paid API.")
+
+prof = ui.profile()
+status = llm_status()
+n_docs = len(ui.indexed_sources())
+
+
+def save_defaults() -> None:
+    plugins = {key: bool(st.session_state.get(f"plugin_{key}")) for key in chat_engine.PLUGINS}
+    accounts.update_user(ui.current_user()["id"], profile={"plugins": plugins})
+    ui.refresh_user()
+    st.session_state.plugins_sel = [k for k, on in plugins.items() if on]
+    st.toast("Default plugins saved.", icon=":material/check:")
+
+
+st.subheader("Assistant tools", anchor=False)
+details = {
+    "web": "Internet access via DuckDuckGo. Sources are numbered and cited in the reply.",
+    "knowledge": f"{ui.plural(n_docs, 'indexed document')} in the knowledge base."
+                 if n_docs else "The knowledge base is empty: add PDFs on the Knowledge base page.",
+}
+for key, plugin in chat_engine.PLUGINS.items():
+    with st.container(border=True):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.markdown(f"{plugin['icon']} **{plugin['label']}**", width="content")
+            st.toggle("On by default", value=bool((prof.get("plugins") or {}).get(key)), key=f"plugin_{key}",
+                      on_change=save_defaults)
+        st.caption(plugin["description"])
+        st.caption(details[key])
+
+st.subheader("Built-in capabilities", anchor=False)
+rows = [
+    (":material/mic:", "Voice input", "Record a question in the ask box; Groq Whisper turns it into text.",
+     status["groq_ready"], "Needs GROQ_API_KEY"),
+    (":material/attach_file:", "File attachments",
+     "Search indexes attached PDFs and answers from them; Assistant reads PDF, TXT, MD and CSV files.", True, ""),
+    (":material/explore:", "Discover feeds", "News by topic (DuckDuckGo News) and the newest arXiv papers.", True,
+     "Needs internet access"),
+    (":material/bolt:", "Automations", "Scheduled prompts that run while the server is running.", True, ""),
+    (":material/swap_horiz:", "Model fallback", "If Groq fails or rate-limits, requests retry on Gemini.",
+     status["groq_ready"] and status["gemini_ready"], "Needs both GROQ_API_KEY and GOOGLE_API_KEY"),
+    (":material/key:", "Single sign-on", "Company sign-in with Google, Microsoft or any OpenID Connect provider.",
+     accounts.sso_configured(), "Configure [auth] in .streamlit/secrets.toml"),
+]
+for icon, name, description, ready, needs in rows:
+    with st.container(border=True):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.markdown(f"{icon} **{name}**", width="content")
+            if ready:
+                st.badge("Ready", icon=":material/check_circle:", color="green")
+            else:
+                st.badge("Not configured", icon=":material/info:", color="gray", help=needs)
+        st.caption(description)

@@ -1,0 +1,254 @@
+---
+title: SatyaSetu AI
+emoji: 🌉
+colorFrom: indigo
+colorTo: blue
+sdk: streamlit
+sdk_version: 1.68.0
+app_file: ui/app.py
+pinned: false
+---
+
+# 🌉 SatyaSetu AI
+
+**Bridge of Truth: Self-Correcting Multi-Agent Enterprise RAG System**
+
+> *"Bridging Enterprise Knowledge with Zero-Hallucination Truth."*
+
+SatyaSetu AI answers questions over enterprise PDFs (HR policies, security SOPs, compliance manuals) with **verified inline citations**. A LangGraph team of agents routes each question, runs hybrid retrieval, grades the evidence, rewrites failed queries, falls back to web search, and checks every answer for hallucinations before you see it. If it can't verify an answer, it says so instead of guessing.
+
+The whole stack is **free and open source**. The only thing you need is a free Groq API key.
+
+---
+
+## ✨ Features
+
+| Capability | Implementation |
+|---|---|
+| Search modes | **Quick** (one hybrid search), **Pro Search** (a planner splits the question into 2-3 searches), **Deep Research** (3-5 searches plus web sources, written as a structured report) |
+| Thread memory | Follow-ups ("and for managers?") are rewritten into standalone questions from the thread before searching |
+| Query routing | LLM router: `vectorstore` / `web_search` / `direct_answer` |
+| Hybrid retrieval | Qdrant dense (`BAAI/bge-small-en-v1.5`) + BM25 (`rank_bm25`), fused with Reciprocal Rank Fusion (top-12) |
+| Reranking | Cross-encoder `ms-marco-MiniLM-L-6-v2` (top-4) |
+| Self-correction | Batch relevance grader (one LLM call) → query rewriter loop (max 2) → DuckDuckGo fallback |
+| Hallucination guard | Groundedness + answer-relevance checker → strict regeneration → safe fallback |
+| Citations | Numbered `[1]` / `[1, 3]` markers mapped to source cards with trust labels (Internal document, Government, Academic, Web) and hover previews |
+| Related questions | Three follow-up suggestions after every answer |
+| Accounts | Sign-up / sign-in with salted scrypt password hashes and lockout, or single sign-on via `st.login` (Google, Microsoft, any OIDC). First account is the admin; roles gate admin pages |
+| Profile and personalization | "Introduce yourself", answer language (English, Hindi, Hinglish, ...), answer style, default depth and model; data export and account deletion |
+| Assistant (chat) | Gemini-style streaming chat for writing, analysis and code, with Web and Knowledge-base plugins (cited `[n]`), file attachments (PDF/TXT/MD/CSV) and voice input (Groq Whisper) |
+| Teammates | Saved assistants with their own instructions, plugins, model and conversation starters (like custom GPTs / Gems) |
+| Projects and sessions | Sessions saved per user in `library/`; projects add custom instructions and a document scope |
+| Automations | Scheduled prompts (hourly / daily / weekdays / weekly) that save their answer as a session |
+| Artifacts | Saved answers, auto-saved Deep Research reports and notes; edit, Markdown and printable HTML export |
+| Voice mode | Talk out loud with an AI assistant in **Hindi, English, Bhojpuri, Maithili, Bengali or Marathi**. Pick a language, then one of four assistants (two female, two male), each on its own model (Gemini Flash-Lite, GPT-OSS 120B, Qwen, GPT-OSS 20B) with its own voice and personality. Speech in via Groq Whisper, speech out via free Microsoft Edge neural voices (Bhojpuri and Maithili use the Hindi voices). A **Voice panel** runs spoken practice sessions between you and the AI: Interview (you ask, or the AI interviews you), Debate (pick your side) and Teacher and student (the AI teaches, you learn) |
+| Image Studio | Free text-to-image with **FLUX.1 schnell** (fast) or **FLUX.1 dev** (detailed) through Hugging Face Inference Providers, with optional AI prompt enhancement (Groq/Gemini), Square / Landscape / Portrait sizes, automatic model fallback, a free Pollinations.ai backup engine when Hugging Face is out of credits (`IMAGE_BACKUP=off` disables it) and PNG download. Best with a free `HF_TOKEN` |
+| Discover | News by topic (Finance, Health, Patents, Security, Tech) via DuckDuckGo News and newest arXiv papers, each one click from a cited answer |
+| Usage | Per-user questions, tokens (from the provider), LLM calls and latency over time |
+| Transparency | Expandable **Agent Reasoning Trace** in the UI and in every API response |
+| LLMs | Groq `openai/gpt-oss-120b` writes and verifies answers, `openai/gpt-oss-20b` runs the helper agents (saves free-tier quota), automatic Gemini `gemini-3.5-flash-lite` fallback, and a per-question model picker |
+| Evaluation | RAGAS benchmark: Naive RAG vs Hybrid RAG vs SatyaSetu AI |
+| Delivery | Streamlit UI, FastAPI, Docker, docker-compose, one-click `run.sh` / `run.bat` |
+
+---
+
+## 🖥️ The console
+
+The Streamlit UI is a signed-in workspace with a native light/dark theme (`.streamlit/config.toml`). The sidebar has **New session, Automations, Artifacts, Plugins, More**, then your **Teammates**, **Projects** and recent **Sessions**, and your profile at the bottom.
+
+| Page | What it gives you |
+|---|---|
+| **Ask** | One ask box with a **Search / Assistant** switch, search depth (Quick / Pro / Deep), plugins, a model picker, project picker, file attachments and voice. Search answers have **Answer / Sources / Steps** tabs with numbered source cards, a live agent timeline, related questions, copy / export / save / rewrite; Assistant replies stream token by token. A **Voice** link opens voice mode |
+| **Voice** | **Talk**: choose a language, choose an assistant (name, gender, model and style on each card), then speak or type; it greets you and answers aloud. Model and speed can be changed. **Voice panel**: pick a topic, a format and your role, plus the AI's voice and model; the AI opens, you reply by voice or text, and after the chosen number of turns it wraps up. Download or save the transcript |
+| **Discover** | Topic feeds (For you, Tech & AI, Finance, Health, Academic, Patents, Security) with "Ask about this" |
+| **Teammates** | Create, edit and chat with custom assistants; four starter templates |
+| **Automations** | Schedule prompts, run now, enable/disable, open past runs |
+| **Artifacts** | Search, filter, preview, edit and download saved answers, reports and notes |
+| **Plugins** | Default Assistant tools and the status of voice, attachments, feeds, model fallback and single sign-on |
+| **Library** | All sessions (search, filter by project, open, delete) and project management |
+| **Profile** | Account, personalization, password, data export (.zip), account deletion |
+| **Usage** | Questions per day, tokens per day, mode mix and an activity log |
+| **Knowledge base** | Index KPIs, document library, PDF upload and indexing, index maintenance (admin), a **retrieval playground** that shows how dense, BM25, RRF and cross-encoder each rank the passages, and a chunk explorer |
+| **Observability** | Session telemetry: grounded-answer rate, latency, self-corrections, routing mix and per-agent timing |
+| **Evaluation** (admin) | RAGAS scorecard against the best baseline, quality and latency by system, per-question drill-down and the evaluation dataset |
+| **System** (admin) | Members and roles, provider switch, API key entry, health checks (including vector-store lock detection), the agent graph, and the retrieval and model configuration |
+
+### Accounts and sign-in
+
+* **Built-in accounts (default):** the first visit shows *Create admin account*. Later visitors sign up as members. Passwords are stored only as salted scrypt hashes in `library/users.json` (git-ignored), and an account locks for 5 minutes after 5 wrong passwords. A browser refresh asks you to sign in again.
+* **Single sign-on (recommended for teams):** copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, fill in your OpenID Connect client (Google, Microsoft Entra, Okta, Auth0), and restart. The sign-in screen then shows *Continue with single sign-on*, and sessions survive refreshes via a signed cookie.
+* Each user's sessions, projects, teammates, automations, artifacts and usage live in `library/users/<id>/`.
+
+---
+
+## 🧠 Architecture
+
+```mermaid
+flowchart TD
+    Q([User question]) -- "follow-up in a thread" --> M[🧵 Thread memory<br/>standalone question]
+    Q -- "new thread" --> R{🧭 Query Router}
+    M --> R
+    R -- direct_answer --> D[💬 Direct Answer] --> E([END])
+    R -- web_search --> W[🌐 Web Search<br/>DuckDuckGo]
+    R -- "vectorstore · Pro / Deep" --> P[🗺️ Research Planner<br/>2-5 sub-queries]
+    R -- "vectorstore · Quick" --> RT
+    P --> RT[🔎 Hybrid Retrieve<br/>Qdrant dense + BM25 per query<br/>RRF → Cross-Encoder]
+    RT --> G{⚖️ Evidence Grader<br/>one batch call}
+    G -- "≥1 relevant · Quick / Pro" --> GEN[🧠 Answer Writer<br/>numbered citations]
+    G -- "≥1 relevant · Deep" --> WA[🌐 Web Research<br/>adds trusted web sources] --> GEN
+    G -- "0 relevant & retry < 2" --> RW[✍️ Query Rewriter<br/>retry_count + 1] --> RT
+    G -- "0 relevant & retry ≥ 2" --> W
+    W --> GEN
+    GEN --> H{🛡️ Hallucination &<br/>Answer Grader}
+    H -- grounded --> REL[💡 Related Questions] --> E
+    H -- "hallucinated & retry < 2" --> GEN
+    H -- otherwise --> F[🚧 Safe Fallback<br/>insufficient verified evidence] --> REL
+```
+
+```
+satyasetu-ai/
+├── data/raw_pdfs/                 # sample + uploaded PDFs
+├── data/eval_dataset.json         # 15 Q&A pairs with ground truth and gold source page
+├── scripts/generate_sample_data.py
+├── src/
+│   ├── config.py                  # settings, LLM factory, embedder/reranker/Qdrant singletons
+│   ├── ingestion/                 # pdf_loader.py, indexer.py
+│   ├── retrieval/                 # hybrid_retriever.py
+│   ├── agents/                    # state.py, prompts.py, nodes.py
+│   ├── graph.py                   # compiled LangGraph StateGraph
+│   └── evaluation/benchmark.py    # RAGAS benchmark
+├── api/main.py                    # FastAPI: /health, /ingest, /ask
+├── ui/app.py                      # Streamlit entry point: navigation, branding, first-run setup
+├── ui/app_pages/                  # assistant (Ask), discover, teammates, automations, artifacts, plugins,
+│                                  # library, profile, usage, knowledge_base, observability, evaluation, system
+├── ui/accounts.py                 # sign-up / sign-in, scrypt hashing, lockout, SSO mapping, roles
+├── ui/auth_view.py                # sign-in screen
+├── ui/library.py                  # per-user sessions, projects, teammates, automations, artifacts, usage (JSON)
+├── ui/chat_engine.py              # Assistant: streaming chat, plugins, attachments, voice transcription
+├── ui/scheduler.py                # automations scheduler (background thread)
+├── src/tools/image_gen.py         # Image Studio: FLUX.1 via Hugging Face InferenceClient, prompt enhancer
+├── ui/voice_engine.py             # Voice mode: edge-tts voices, spoken replies, two-speaker panels
+├── ui/discover_feed.py            # DuckDuckGo News + arXiv feeds
+├── ui/satya_ui.py                 # shared rendering: agent steps, numbered sources, evidence drawer, query log
+├── .streamlit/config.toml         # light/dark console theme
+├── run.sh / run.bat               # one-click launchers
+└── Dockerfile / docker-compose.yml
+```
+
+---
+
+## 🚀 One-Click Run
+
+**Prerequisite:** Python **3.10 – 3.13** (PyTorch does not ship wheels for newer versions yet). Get a free Groq key at <https://console.groq.com/keys>.
+
+### Windows
+Double-click **`run.bat`** (or run it from a terminal).
+
+### macOS / Linux
+```bash
+chmod +x run.sh && ./run.sh
+```
+
+The script:
+1. finds a compatible Python and creates `.venv`
+2. installs dependencies (once; CPU-only PyTorch on Linux)
+3. creates `.env` from `.env.example` and asks you to **paste your `GROQ_API_KEY`**
+4. generates the two sample enterprise PDFs and `eval_dataset.json`, then builds the Qdrant + BM25 index
+5. opens the UI at **http://localhost:8501**
+
+On the first query, the embedding and reranker models (~150 MB) download from Hugging Face.
+
+### Manual setup (optional)
+```bash
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                                     # then paste GROQ_API_KEY
+python scripts/generate_sample_data.py
+python -m src.ingestion.indexer                          # --reset to rebuild
+streamlit run ui/app.py
+```
+
+### FastAPI service
+```bash
+uvicorn api.main:app --port 8000        # docs at http://localhost:8000/docs
+curl http://localhost:8000/health
+curl -X POST http://localhost:8000/ask -H "Content-Type: application/json" \
+     -d '{"question": "Within how many hours must a cyber incident be reported to CERT-In?"}'
+
+# Pro Search, as a follow-up in a thread, scoped to one document
+curl -X POST http://localhost:8000/ask -H "Content-Type: application/json" \
+     -d '{"question": "And who must be informed internally?", "mode": "pro",
+          "history": [{"question": "Within how many hours must a cyber incident be reported to CERT-In?", "answer": "Within 6 hours [1]."}],
+          "sources": ["FinTech_Security_SOP.pdf"]}'
+curl -X POST http://localhost:8000/ingest -F "files=@my_policy.pdf"
+```
+> The embedded Qdrant store (`./qdrant_db`) allows **one process at a time**. Stop Streamlit before starting the API, or use Docker Compose, which runs a shared Qdrant server.
+
+### Docker
+```bash
+docker compose up --build        # Qdrant server + UI (:8501) + API (:8000)
+# or the UI alone, with embedded Qdrant:
+docker build -t satyasetu-ai . && docker run --env-file .env -p 8501:8501 satyasetu-ai
+```
+
+---
+
+## ☁️ Deploy on Streamlit Community Cloud (free)
+
+1. Push this folder to a public GitHub repo, with `satyasetu-ai/` as the repo root.
+2. Go to <https://share.streamlit.io> → **Create app**, pick the repo, set **Main file path** to `ui/app.py`.
+3. Under **Advanced settings**, choose **Python 3.11** and add these secrets:
+   ```toml
+   GROQ_API_KEY = "gsk_..."
+   # GOOGLE_API_KEY = "..."   # optional fallback
+   ```
+4. Click **Deploy**. On first boot the app generates the sample PDFs and builds the index by itself.
+
+> Streamlit Cloud storage is ephemeral, so PDFs uploaded there are re-indexed after a restart.
+
+---
+
+## 📊 Evaluation (RAGAS)
+
+```bash
+python -m src.evaluation.benchmark                 # 15 questions x 3 systems + RAGAS
+python -m src.evaluation.benchmark --limit 5       # quick run
+python -m src.evaluation.benchmark --skip-ragas    # cheap metrics only (no judge LLM)
+```
+
+The judge LLM is Groq `llama-3.1-8b-instant` by default (`EVAL_LLM_MODEL`), which has a higher free quota. Embeddings for answer relevancy use `bge-small`. Results go to `results/benchmark_results.csv`, `results/benchmark_summary.csv` and `results/benchmark_summary.md`.
+
+| System | Faithfulness | Answer Relevancy | Context Precision | Context Recall | Answer Token Recall | Gold Source Hit | Has Citation | Latency (s) |
+|---|---|---|---|---|---|---|---|---|
+| Naive RAG (dense only) | _run benchmark_ | | | | | | | |
+| Hybrid RAG (RRF + rerank) | | | | | | | | |
+| **SatyaSetu AI** (agentic) | | | | | | | | |
+
+*Paste the table from `results/benchmark_summary.md` here after a run.* The full benchmark makes roughly 300–400 LLM calls. Free tiers are rate limited, so use `--limit` or `--sleep` if you hit 429 errors.
+
+---
+
+## ⚙️ Configuration (`.env`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GROQ_API_KEY` | – | **Required** (free) |
+| `GOOGLE_API_KEY` | – | Optional Gemini backup |
+| `LLM_PROVIDER` | `groq` | `groq` or `gemini` (the other provider becomes the automatic fallback) |
+| `QDRANT_PATH` / `QDRANT_URL` | `qdrant_db` / – | Embedded store, or a Qdrant server |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `512` / `64` | Recursive character chunking |
+| `FUSION_TOP_K` / `RERANK_TOP_K` | `12` / `4` | Hybrid fusion and rerank depth |
+| `MAX_RETRIES` | `2` | Self-correction budget |
+
+---
+
+## 🧯 Troubleshooting
+
+- **`torch` fails to install:** you are probably on Python 3.14+. Install Python 3.12 and delete `.venv`.
+- **"Storage folder qdrant_db is already accessed by another instance":** only one process can open the embedded Qdrant at a time. Close the other app, or use Docker Compose.
+- **429 / rate-limit errors:** free-tier limits. Add `GOOGLE_API_KEY` for automatic fallback, or wait a minute.
+- **Web search returns nothing:** DuckDuckGo throttles anonymous traffic sometimes. SatyaSetu then returns the safe fallback instead of guessing.
+
+---
+
+*Sample PDFs describe a **fictional** company (Navyuga FinServe Pvt. Ltd.) and exist only for demos.*

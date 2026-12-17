@@ -1,0 +1,209 @@
+"""SatyaSetu AI console - Streamlit entry point.
+
+Standalone: imports the LangGraph pipeline directly, so the same file runs
+locally (`streamlit run ui/app.py`) and on Streamlit Community Cloud
+(main file `ui/app.py`, `GROQ_API_KEY` in the app's secrets).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import streamlit as st
+
+UI_DIR = Path(__file__).resolve().parent
+ROOT = UI_DIR.parent
+for path in (str(ROOT), str(UI_DIR)):
+    if path not in sys.path:
+        sys.path.insert(0, path)
+
+# Streamlit secrets -> environment, before src.config reads it.
+try:
+    for _key in ("GROQ_API_KEY", "GOOGLE_API_KEY", "LLM_PROVIDER", "GROQ_MODEL", "GEMINI_MODEL"):
+        if _key in st.secrets and not os.getenv(_key):
+            os.environ[_key] = str(st.secrets[_key])
+except Exception:  # no secrets.toml locally - .env is used instead
+    pass
+
+from src.config import APP_VERSION, llm_status  # noqa: E402
+
+import accounts  # noqa: E402
+import auth_view  # noqa: E402
+import glass_theme  # noqa: E402
+import satya_ui as ui  # noqa: E402
+import scheduler  # noqa: E402
+
+st.set_page_config(page_title="SatyaSetu AI", page_icon=str(ui.ASSETS / "icon.svg"), layout="wide",
+                   initial_sidebar_state="expanded")
+
+logo = "logo_dark.svg" if st.context.theme.type == "dark" else "logo_light.svg"
+st.logo(str(ui.ASSETS / logo), size="large", icon_image=str(ui.ASSETS / "icon.svg"))
+glass_theme.inject()
+
+
+@st.cache_resource(show_spinner=False)
+def start_scheduler():
+    """One automations thread per server process."""
+    return scheduler.start()
+
+
+start_scheduler()
+
+# --- Sign in ------------------------------------------------------------------------------------
+if "user" not in st.session_state:
+    if accounts.sso_configured() and st.user.is_logged_in:
+        try:
+            st.session_state.user = accounts.sso_user(st.user.get("email", ""), st.user.get("name", ""))
+        except ValueError as exc:
+            st.error(str(exc), icon=":material/error:")
+            st.stop()
+    else:
+        auth_view.render()
+        st.stop()
+
+user = ui.current_user()
+admin = ui.is_admin()
+
+# First run on a fresh machine or Streamlit Cloud: build the sample knowledge base once.
+if "kb_bootstrapped" not in st.session_state:
+    st.session_state.kb_bootstrapped = True
+    if ui.chunks_frame().empty:
+        with st.spinner("Preparing the sample knowledge base (first run only)..."):
+            try:
+                ui.build_sample_corpus()
+                st.cache_data.clear()
+            except Exception as exc:
+                st.error(f"Could not build the sample knowledge base: {exc}", icon=":material/error:")
+
+ASK = "app_pages/assistant.py"
+pages = [
+    st.Page(ASK, title="Ask", icon=":material/travel_explore:", default=True),
+    st.Page("app_pages/discover.py", title="Discover", icon=":material/explore:"),
+    st.Page("app_pages/voice.py", title="Voice", icon=":material/graphic_eq:"),
+    st.Page("app_pages/image_studio.py", title="Image Studio", icon=":material/image:"),
+    st.Page("app_pages/automations.py", title="Automations", icon=":material/bolt:"),
+    st.Page("app_pages/artifacts.py", title="Artifacts", icon=":material/inventory_2:"),
+    st.Page("app_pages/plugins.py", title="Plugins", icon=":material/extension:"),
+    st.Page("app_pages/teammates.py", title="Teammates", icon=":material/group:"),
+    st.Page("app_pages/library.py", title="Library", icon=":material/collections_bookmark:"),
+    st.Page("app_pages/profile.py", title="Profile", icon=":material/account_circle:"),
+    st.Page("app_pages/usage.py", title="Usage", icon=":material/data_usage:"),
+    st.Page("app_pages/knowledge_base.py", title="Knowledge base", icon=":material/library_books:"),
+    st.Page("app_pages/observability.py", title="Observability", icon=":material/monitoring:"),
+]
+if admin:
+    pages += [
+        st.Page("app_pages/evaluation.py", title="Evaluation", icon=":material/science:"),
+        st.Page("app_pages/system.py", title="System", icon=":material/settings:"),
+    ]
+page = st.navigation(pages, position="hidden")
+
+
+def open_session(thread_id: str) -> None:
+    ui.open_thread(thread_id)
+    st.session_state.goto_ask = True
+
+
+def start_with_teammate(teammate_id: str) -> None:
+    ui.new_thread(space_id=None, teammate_id=teammate_id)
+    st.session_state.goto_ask = True
+
+
+def start_in_project(project_id: str) -> None:
+    ui.new_thread(space_id=project_id)
+    st.session_state.goto_ask = True
+
+
+# "New chat" is a link to the Ask page with ?new=1, so it looks like every other nav row.
+if st.query_params.get("new"):
+    ui.new_thread(space_id=None)
+    del st.query_params["new"]
+
+if st.session_state.pop("goto_ask", False) and page.url_path != "":
+    st.switch_page(ASK)
+
+
+def section(title: str) -> None:
+    st.divider()
+    st.caption(f"**{title}**")
+
+
+# --- Sidebar ------------------------------------------------------------------------------------
+user_lib = ui.lib()
+with st.sidebar:
+    with st.container(gap="xsmall"):
+        with st.container(key="nav_new_chat_on" if page.url_path == "" else "nav_new_chat"):
+            st.page_link(ASK, label="**New chat**", icon=":material/edit_square:", query_params={"new": "1"})
+        st.page_link("app_pages/library.py", label="**Library**", icon=":material/grid_view:")
+        st.page_link("app_pages/voice.py", label="**Voice**", icon=":material/graphic_eq:")
+        st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:")
+        st.page_link("app_pages/discover.py", label="**Discover**", icon=":material/explore:")
+        st.page_link("app_pages/artifacts.py", label="**Artifacts**", icon=":material/inventory_2:")
+        st.page_link("app_pages/automations.py", label="**Automations**", icon=":material/schedule:")
+        with st.expander("**More**", icon=":material/more_horiz:", type="compact"):
+            with st.container(gap="xsmall"):
+                st.page_link("app_pages/plugins.py", label="**Plugins**", icon=":material/extension:")
+                st.page_link("app_pages/knowledge_base.py", label="**Knowledge base**", icon=":material/library_books:")
+                st.page_link("app_pages/usage.py", label="**Usage**", icon=":material/data_usage:")
+                st.page_link("app_pages/observability.py", label="**Observability**", icon=":material/monitoring:")
+                if admin:
+                    st.page_link("app_pages/evaluation.py", label="**Evaluation**", icon=":material/science:")
+                    st.page_link("app_pages/system.py", label="**System**", icon=":material/settings:")
+
+    section("Teammates")
+    with st.container(gap=None):
+        for mate in user_lib.teammates.all()[-5:]:
+            st.button(mate["name"], icon=mate.get("icon") or ":material/smart_toy:", type="tertiary", wrap=False,
+                      key=f"mate_{mate['id']}", on_click=start_with_teammate, args=(mate["id"],),
+                      help=mate.get("description") or None)
+        st.page_link("app_pages/teammates.py", label="New teammate", icon=":material/add:")
+
+    section("Projects")
+    with st.container(gap=None):
+        for proj in user_lib.projects.all()[-5:]:
+            st.button(proj["name"], icon=":material/folder:", type="tertiary", wrap=False,
+                      key=f"proj_{proj['id']}", on_click=start_in_project, args=(proj["id"],),
+                      help=proj.get("description") or None)
+        st.page_link("app_pages/library.py", label="New project", icon=":material/create_new_folder:",
+                     query_params={"tab": "projects"})
+
+    recent = [t for t in reversed(ui.threads().values()) if t["messages"]][:12]
+    section("Recent")
+    if recent:
+        with st.container(gap=None):
+            for t in recent:
+                label = (t.get("title") or str(t["messages"][0]["content"]))[:46]
+                current = t["id"] == ui.thread_id()
+                st.button(f"**{label}**" if current else label, type="tertiary", wrap=False,
+                          key=f"thread_{t['id']}", on_click=open_session, args=(t["id"],),
+                          icon=":material/chat_bubble:" if current else None)
+            if len(ui.threads()) > len(recent):
+                st.page_link("app_pages/library.py", label="All sessions", icon=":material/history:")
+    else:
+        st.caption(":gray[Your sessions will appear here.]")
+
+    st.space("medium")
+    status = llm_status()
+    online = status["groq_ready"] or status["gemini_ready"]
+    with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
+                      key="user_card"):
+        with st.container(horizontal=True, vertical_alignment="center", gap="small", width="content"):
+            ui.user_avatar(user, width=28)
+            st.markdown(f"**{ui.escape_md(user.get('display_name', ''))}**", width="content")
+        with st.popover("", icon=":material/settings:", type="tertiary", help="Settings and account"):
+            st.markdown(f"**{ui.escape_md(user.get('display_name', ''))}**")
+            st.caption(f"@{user['username']} · {user['role'].title()}")
+            with st.container(gap=None):
+                st.page_link("app_pages/profile.py", label="Profile and personalization", icon=":material/account_circle:")
+                st.page_link("app_pages/usage.py", label="Usage", icon=":material/data_usage:")
+                st.page_link("app_pages/plugins.py", label="Plugins", icon=":material/extension:")
+                if admin:
+                    st.page_link("app_pages/system.py", label="System settings", icon=":material/settings:")
+            st.caption((":green[:material/circle:] LLM online" if online else ":red[:material/circle:] LLM offline")
+                       + f" · v{APP_VERSION}")
+            if st.button("Sign out", icon=":material/logout:", type="tertiary"):
+                auth_view.sign_out()
+
+page.run()
