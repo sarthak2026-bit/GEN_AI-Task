@@ -41,6 +41,41 @@ def _guest_entry() -> None:
                    "Guest activity is temporary for this session.")
 
 
+def _sso_entry(provider: str) -> None:
+    """The "Continue with Google" button (or the configured provider's), shown first on the sign-in screen."""
+    label = accounts.sso_label()
+    google = label == "Google"
+    with st.container(key="sso_entry", gap="xsmall"):
+        # Google's button carries the "G" mark (drawn in glass_theme) instead of a Material icon.
+        if st.button(f"Continue with {label}", key="sso_google" if google else "sso_go", type="secondary",
+                     icon=None if google else ":material/key:", width="stretch",
+                     help=f"Sign in with your {label} account. First time? Your SatyaSetu account is created "
+                          "automatically."):
+            try:
+                st.login(None if provider == "default" else provider)
+            except Exception:  # misconfigured [auth] or missing streamlit[auth]: never a raw traceback here
+                st.error(f"{label} sign-in is not available right now. Use a SatyaSetu account or continue as "
+                         "guest; an admin can check the [auth] settings in the app's secrets.",
+                         icon=":material/error:")
+
+
+def sso_problem(message: str) -> None:
+    """Signed in at the provider, but no SatyaSetu account could be opened: explain, and offer a way back."""
+    with st.container(horizontal_alignment="center"):
+        st.space("large")
+        with st.container(width=440, gap="medium"):
+            st.markdown("## :material/verified_user: SatyaSetu AI")
+            st.error(message, icon=":material/error:")
+            # st.logout ends the SatyaSetu session only; the browser may stay signed in to the provider, and its
+            # account chooser (prompt=select_account) lets the user pick another account next time.
+            if st.button("Back to sign in", icon=":material/arrow_back:", type="primary", width="stretch",
+                         key="sso_back"):
+                st.logout()
+                st.stop()
+            st.caption(f"You may still be signed in to {accounts.sso_label()} in this browser; next time you can "
+                       "choose a different account.")
+
+
 def _show_recovery_code(user: dict, code: str, intro: str) -> None:
     """Hold the user on a screen showing their recovery code once, before entering the app."""
     st.session_state.pending_recovery = {"user": user, "code": code, "intro": intro}
@@ -102,15 +137,24 @@ def render() -> None:
                 _recovery_screen(pending)
                 return
 
-            if accounts.sso_configured():
-                if st.button("Continue with single sign-on", icon=":material/key:", type="primary", width="stretch"):
-                    st.login()
+            provider = accounts.sso_provider()
+            if provider:
+                _sso_entry(provider)
             _guest_entry()
             st.caption("or use a SatyaSetu account")
 
             first_run = not accounts.has_users()
-            if first_run:
-                st.info("Create the first account. It becomes the workspace **admin**.", icon=":material/shield_person:")
+            admin_listed = bool(accounts.admin_emails())
+            if first_run and admin_listed:
+                # Admins come from ADMIN_EMAILS (verified single sign-on only), so being first earns nothing.
+                st.info("Admin access is reserved for the workspace owner"
+                        f"{f', who signs in with {accounts.sso_label()}' if provider else ''}. "
+                        "New accounts join as members.", icon=":material/shield_person:")
+                tabs = st.tabs([":material/person_add: Create account"])
+                sign_up_tab, sign_in_tab = tabs[0], None
+            elif first_run:
+                st.info(f"Create the first account{f' or continue with {accounts.sso_label()}' if provider else ''}. "
+                        "It becomes the workspace **admin**.", icon=":material/shield_person:")
                 tabs = st.tabs(["Create admin account"])
                 sign_up_tab, sign_in_tab = tabs[0], None
             else:
@@ -153,8 +197,13 @@ def render() -> None:
                                                 "Your account is ready. If you ever forget your password, this "
                                                 "code lets you reset it from the sign-in screen.")
 
-            st.caption(":material/lock: Passwords are stored only as salted scrypt hashes on this server. "
-                       "For company-wide sign-in, configure single sign-on (see README).")
+            if provider:
+                st.caption(f":material/lock: {accounts.sso_label()} sign-in happens at the provider; SatyaSetu "
+                           "never sees that password. SatyaSetu account passwords are stored only as salted "
+                           "scrypt hashes.")
+            else:
+                st.caption(":material/lock: Passwords are stored only as salted scrypt hashes on this server. "
+                           "For company-wide sign-in, configure single sign-on (see README).")
 
 
 def sign_out() -> None:
@@ -162,5 +211,6 @@ def sign_out() -> None:
     for key in list(st.session_state.keys()):
         del st.session_state[key]
     if was_sso:
-        st.logout()
+        st.logout()  # queues the browser redirect to /auth/logout, which deletes the identity cookie
+        st.stop()    # end the run here: a rerun would clear the outgoing queue and drop that redirect
     st.rerun()

@@ -11,7 +11,10 @@ Two ways to sign in:
   compared in constant time, and an account locks for 5 minutes after 5
   failed attempts.
 
-The first account created becomes the workspace admin.
+Admins: without `ADMIN_EMAILS` in the app's secrets, the first account created becomes the workspace admin.
+With `ADMIN_EMAILS` (e.g. on Streamlit Community Cloud, whose disk is wiped on every reboot), admin comes
+only from that list, and only for single-sign-on identities whose email the provider has verified: being
+first no longer makes anyone admin, and a local sign-up can't claim a listed address.
 
 Forgot password (no email server needed):
 
@@ -32,6 +35,7 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import re
 import secrets
 import threading
@@ -48,7 +52,7 @@ MAX_FAILED = 5
 LOCK_MINUTES = 5
 RESET_CODE_MINUTES = 30
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I: easy to read aloud and type
-_SECRET_FIELDS = ("password", "failed", "locked_until", "recovery", "reset")
+_SECRET_FIELDS = ("password", "failed", "locked_until", "recovery", "reset", "sso_sub")
 _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 _lock = threading.RLock()
 
@@ -126,6 +130,30 @@ def password_problem(password: str) -> Optional[str]:
 # Accounts
 # ---------------------------------------------------------------------------
 
+def admin_emails() -> set:
+    """Lower-cased addresses in `ADMIN_EMAILS` (secrets, or the environment): a TOML list or a comma-separated string.
+
+    Empty means the classic rule (the first account becomes admin).
+    """
+    raw: Any = None
+    try:
+        import streamlit as st
+
+        raw = st.secrets.get("ADMIN_EMAILS")
+    except Exception:  # no secrets file
+        raw = None
+    if raw is None:
+        raw = os.getenv("ADMIN_EMAILS")
+    items = list(raw) if isinstance(raw, (list, tuple)) else re.split(r"[,;\s]+", str(raw or ""))
+    return {str(item).strip().lower() for item in items if "@" in str(item)}
+
+
+def _listed_admin(email: str, email_verified: Any) -> bool:
+    """Admin by the owner's list: only for an address the identity provider has verified."""
+    verified = email_verified is True or str(email_verified).strip().lower() == "true"
+    return verified and (email or "").strip().lower() in admin_emails()
+
+
 def list_users() -> List[User]:
     return [public(u) for u in _load()]
 
@@ -149,7 +177,8 @@ def create_user(username: str, password: str, display_name: str = "", email: str
         users = _load()
         if any(u.get("username") == username for u in users):
             raise ValueError("That username is taken.")
-        first = not users
+        listed = bool(admin_emails())
+        first = not users and not listed  # with an admin list, only listed SSO identities become admin
         user = {
             "id": library.new_id(),
             "username": username,
@@ -194,26 +223,52 @@ def authenticate(username: str, password: str) -> Tuple[Optional[User], str]:
         return public(user), ""
 
 
-def sso_user(email: str, name: str = "", provider: str = "oidc") -> User:
-    """Get or create the account for a single-sign-on identity (matched by email)."""
+def sso_user(email: str, name: str = "", provider: str = "oidc", *, subject: str = "",
+             email_verified: Any = None, idp: str = "") -> User:
+    """Get or create the account for a single-sign-on identity.
+
+    A returning user is found by the provider's stable subject id (`sub`), which survives an email change.
+    Accounts made before the id was stored are matched once by email and then remember the id. A different
+    `sub` with a known email is a different identity (e.g. a recycled address), so it gets its own account
+    instead of taking over the old one.
+    """
     email = (email or "").strip().lower()
     if not email:
         raise ValueError("The identity provider did not share an email address.")
+    if email_verified is False or str(email_verified).strip().lower() == "false":
+        raise ValueError(f"The email address of this {idp or 'single sign-on'} account is not verified yet. "
+                         "Verify it with the provider, then sign in again.")
+    subject = str(subject or "").strip()
     with _lock:
         users = _load()
-        user = next((u for u in users if u.get("auth") == provider and u.get("email") == email), None)
+        mine = [u for u in users if u.get("auth") == provider]
+        user = next((u for u in mine if subject and u.get("sso_sub") == subject), None)
         if user is None:
-            first = not users
+            user = next((u for u in mine if u.get("email") == email
+                         and not (subject and u.get("sso_sub") and u.get("sso_sub") != subject)), None)
+        if user is not None:
+            if subject and not user.get("sso_sub"):
+                user["sso_sub"] = subject
+            if idp and not user.get("sso_provider"):
+                user["sso_provider"] = idp
+            user["email"] = email  # follows a changed address at the provider (same sub)
+        allowed_admin = _listed_admin(email, email_verified)
+        had_admin = any(u.get("role") == "admin" for u in users)
+        if user is not None and allowed_admin and user.get("role") != "admin":
+            user["role"] = "admin"  # the owner's list wins, e.g. after an admin demoted them by mistake
+        if user is None:
+            make_admin = allowed_admin if admin_emails() else not users  # list set: only listed, verified emails
             base = re.sub(r"[^a-z0-9_.-]", "", email.split("@")[0])[:24] or "user"
             username, n = base, 1
             while any(u.get("username") == username for u in users):
                 n += 1
                 username = f"{base}{n}"
             user = {"id": library.new_id(), "username": username, "display_name": (name or username)[:60],
-                    "email": email, "role": "admin" if first else "member", "auth": provider, "password": None,
+                    "email": email, "role": "admin" if make_admin else "member", "auth": provider, "password": None,
+                    "sso_sub": subject or None, "sso_provider": idp or None,
                     "created": library.now(), "profile": dict(DEFAULT_PROFILE)}
             users.append(user)
-            if first:
+            if make_admin and not had_admin:  # sessions saved before accounts existed go to the first admin only
                 _save(users)
                 library.migrate_legacy(user["id"])
         user["last_login"] = library.now()
@@ -366,14 +421,101 @@ def delete_user(user_id: str) -> None:
     library.UserLibrary(user_id).erase()
 
 
-def sso_configured() -> bool:
-    """True when `.streamlit/secrets.toml` has an [auth] section for st.login."""
-    try:
-        import streamlit as st
+_SSO_CLIENT_KEYS = ("client_id", "client_secret", "server_metadata_url")
+# Values still as shipped in secrets.toml.example: a half-filled template must not show a button that can only fail.
+_SSO_PLACEHOLDER = re.compile(r"^(your[-_ ]|replace[-_ ]|xxx|<|\.\.\.)", re.IGNORECASE)
 
-        return "auth" in st.secrets and bool(st.secrets["auth"].get("redirect_uri"))
-    except Exception:
-        return False
+
+def _sso_filled(value: Any) -> bool:
+    text = str(value or "").strip()
+    return bool(text) and not _SSO_PLACEHOLDER.match(text)
+
+
+def _sso_check() -> Tuple[Optional[str], Dict[str, Any], str]:
+    """(provider name for st.login, its settings, problem).
+
+    Ready: (name, settings, ""). No [auth] section at all: (None, {}, ""). An [auth] section that cannot work
+    yet: (None, {}, what to fix) - shown on the Plugins page instead of a sign-in button that can only fail.
+
+    Mirrors Streamlit's own checks for `[auth]` in `.streamlit/secrets.toml` (or Streamlit Cloud Secrets):
+    shared `redirect_uri` (ending in /oauth2callback) and `cookie_secret`, plus `client_id`, `client_secret`
+    and `server_metadata_url` either directly under [auth] (provider "default") or in a named [auth.<name>]
+    section. Also needs Authlib and httpx (`streamlit[auth]`), and the redirect URI must point at the address
+    this app is served from (Streamlit only accepts the sign-in cookie on that origin).
+    """
+    try:
+        import importlib.util
+        from collections.abc import Mapping
+        from urllib.parse import urlparse
+
+        import streamlit as st
+        from streamlit import config as st_config
+        from streamlit.auth_util import is_authlib_installed
+
+        try:
+            auth = st.secrets["auth"]
+        except Exception:  # no secrets file, or no [auth] section: single sign-on simply is not set up
+            return None, {}, ""
+        if not isinstance(auth, Mapping):
+            return None, {}, "[auth] in the app's secrets must be a TOML table."
+        if not is_authlib_installed() or importlib.util.find_spec("httpx") is None:
+            return None, {}, "Install streamlit[auth] (Authlib and httpx) from requirements.txt."
+        redirect = str(auth.get("redirect_uri") or "").strip().replace("{port}", str(st_config.get_option("server.port")))
+        if not (redirect.startswith(("http://", "https://")) and redirect.endswith("/oauth2callback")):
+            return None, {}, "Set redirect_uri to this app's address + /oauth2callback."
+        if not _sso_filled(auth.get("cookie_secret")):
+            return None, {}, "Set cookie_secret to a long random string."
+        try:
+            here = st.context.url
+        except Exception:
+            here = None
+        if here and urlparse(here).netloc.lower() != urlparse(redirect).netloc.lower():
+            return None, {}, (f"redirect_uri points at {urlparse(redirect).netloc}, but this app runs at "
+                              f"{urlparse(here).netloc}.")
+        if all(_sso_filled(auth.get(key)) for key in _SSO_CLIENT_KEYS):
+            return "default", dict(auth), ""
+        for name, section in auth.items():
+            if isinstance(section, Mapping) and "_" not in str(name)                     and all(_sso_filled(section.get(key)) for key in _SSO_CLIENT_KEYS):
+                return str(name), dict(section), ""
+        return None, {}, "Fill in client_id, client_secret and server_metadata_url from your OAuth client."
+    except Exception as exc:  # never let a settings problem break the sign-in screen
+        return None, {}, f"Single sign-on settings could not be read ({type(exc).__name__})."
+
+
+def _sso_settings() -> Tuple[Optional[str], Dict[str, Any]]:
+    name, settings, _ = _sso_check()
+    return name, settings
+
+
+def sso_provider() -> Optional[str]:
+    """What to pass to st.login ("default" means call it without a name), or None when SSO is not set up."""
+    return _sso_settings()[0]
+
+
+def sso_configured() -> bool:
+    """True when single sign-on is fully configured, so "Continue with ..." can actually sign people in."""
+    return sso_provider() is not None
+
+
+def sso_status() -> Tuple[str, str]:
+    """("ready", ""), ("absent", "") or ("incomplete", what to fix) for the Plugins page."""
+    name, _, problem = _sso_check()
+    if name:
+        return "ready", ""
+    return ("incomplete", problem) if problem else ("absent", "")
+
+
+def sso_label() -> str:
+    """Display name of the configured identity provider: "Google", "Microsoft" or "single sign-on"."""
+    name, settings = _sso_settings()
+    if name is None:
+        return "single sign-on"
+    url = str(settings.get("server_metadata_url") or "").lower()
+    if name.lower() == "google" or "accounts.google.com" in url:
+        return "Google"
+    if name.lower() == "microsoft" or "login.microsoftonline.com" in url:
+        return "Microsoft"
+    return "single sign-on"
 
 
 # ---------------------------------------------------------------------------

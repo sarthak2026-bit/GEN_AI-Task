@@ -43,6 +43,8 @@ for key, plugin in chat_engine.PLUGINS.items():
         st.caption(details[key])
 
 st.subheader("Built-in capabilities", anchor=False)
+sso_state, sso_issue = accounts.sso_status()
+sso_ready = sso_state == "ready"
 rows = [
     (":material/mic:", "Voice input", "Record a question in the ask box; Groq Whisper turns it into text.",
      status["groq_ready"], "Needs GROQ_API_KEY"),
@@ -53,8 +55,11 @@ rows = [
     (":material/bolt:", "Automations", "Scheduled prompts that run while the server is running.", True, ""),
     (":material/swap_horiz:", "Model fallback", "If Groq fails or rate-limits, requests retry on Gemini.",
      status["groq_ready"] and status["gemini_ready"], "Needs both GROQ_API_KEY and GOOGLE_API_KEY"),
-    (":material/key:", "Single sign-on", "Company sign-in with Google, Microsoft or any OpenID Connect provider.",
-     accounts.sso_configured(), "Configure [auth] in .streamlit/secrets.toml"),
+    (":material/key:", "Single sign-on",
+     f"\"Continue with {accounts.sso_label()}\" is on the sign-in screen; new users get an account automatically."
+     if sso_ready else "Company sign-in with Google, Microsoft or any OpenID Connect provider.",
+     sso_ready, sso_issue or "Add an [auth] section with your OpenID Connect client to the app's secrets "
+                           "(.streamlit/secrets.toml, or App settings → Secrets on Streamlit Cloud)"),
 ]
 for icon, name, description, ready, needs in rows:
     with st.container(border=True):
@@ -62,6 +67,10 @@ for icon, name, description, ready, needs in rows:
             st.markdown(f"{icon} **{name}**", width="content")
             if ready:
                 st.badge("Ready", icon=":material/check_circle:", color="green")
+            elif name == "Single sign-on" and sso_state == "incomplete":
+                st.badge("Needs attention", icon=":material/warning:", color="orange", help=needs)
             else:
                 st.badge("Not configured", icon=":material/info:", color="gray", help=needs)
         st.caption(description)
+        if name == "Single sign-on" and sso_state == "incomplete":
+            st.caption(f":material/warning: {sso_issue}")

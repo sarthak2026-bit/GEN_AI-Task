@@ -59,16 +59,22 @@ start_scheduler()
 
 # --- Sign in ------------------------------------------------------------------------------------
 if "user" not in st.session_state:
+    # After "Sign out" Streamlit keeps the old (now empty) sidebar mounted, and "locked" leaves no way to
+    # close it, so hide it: the sign-in screen looks the same as on a first visit.
+    hide_sidebar = "<style>[data-testid='stSidebar'] { display: none; }</style>"
     if accounts.sso_configured() and st.user.is_logged_in:
+        # Signed in at the identity provider (signed cookie): first visit creates the account, later visits
+        # reopen it. Matching uses the provider's stable subject id, so it survives an email change.
         try:
-            st.session_state.user = accounts.sso_user(st.user.get("email", ""), st.user.get("name", ""))
+            st.session_state.user = accounts.sso_user(
+                st.user.get("email", ""), st.user.get("name", ""), subject=st.user.get("sub", ""),
+                email_verified=st.user.get("email_verified"), idp=accounts.sso_label())
         except ValueError as exc:
-            st.error(str(exc), icon=":material/error:")
+            st.html(hide_sidebar)
+            auth_view.sso_problem(str(exc))
             st.stop()
     else:
-        # After "Sign out" Streamlit keeps the old (now empty) sidebar mounted, and "locked" leaves no way to
-        # close it, so hide it: the sign-in screen looks the same as on a first visit.
-        st.html("<style>[data-testid='stSidebar'] { display: none; }</style>")
+        st.html(hide_sidebar)
         auth_view.render()
         st.stop()
 

@@ -32,8 +32,9 @@ with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
         if guest:
             st.caption("Guest Mode · nothing is saved after you leave")
         else:
-            st.caption(f"@{user['username']} · {user['role'].title()} · "
-                       f"{'Single sign-on' if user.get('auth') == 'oidc' else 'SatyaSetu account'} · "
+            idp = user.get("sso_provider")
+            how = (f"{idp} sign-in" if idp in ("Google", "Microsoft") else "Single sign-on")                 if user.get("auth") == "oidc" else "SatyaSetu account"
+            st.caption(f"@{user['username']} · {user['role'].title()} · {how} · "
                        f"member since {user.get('created', '')[:10]}")
 
 if guest:

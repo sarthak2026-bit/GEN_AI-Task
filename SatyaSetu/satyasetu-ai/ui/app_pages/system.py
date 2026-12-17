@@ -111,6 +111,9 @@ with st.container(border=True):
     members = accounts.list_users()
     st.caption(f"{ui.plural(len(members), 'member')} · admins manage the knowledge base, evaluation and this page. "
                "Members can ask, upload documents and manage their own sessions, projects and teammates.")
+    if listed := accounts.admin_emails():
+        st.caption(f":material/shield_person: Owner admin list on: {ui.plural(len(listed), 'email')} in ADMIN_EMAILS "
+                   "(app secrets) get admin when they sign in with single sign-on, even after a reboot.")
     for member in members:
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
             with st.container(horizontal=True, vertical_alignment="center", gap="small", width="content"):
