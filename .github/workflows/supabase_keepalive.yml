@@ -1,0 +1,73 @@
+# Keeps the free Supabase project of SatyaSetu AI awake.
+#
+# Supabase pauses a free project after 7 days without database activity. This job runs a tiny query (and touches
+# one row in the app's own app_meta table) every 3 days, so the database never goes to sleep.
+#
+# Setup (one time): GitHub repo -> Settings -> Secrets and variables -> Actions -> New repository secret
+#   Name: DATABASE_URL   Value: the same Postgres URL the app uses (Supabase -> Connect -> Session pooler)
+#
+# Notes:
+#   * GitHub runs scheduled workflows only from the default branch (main). Merge this file into main.
+#   * GitHub disables schedules after 60 days without repository activity; any commit re-enables them.
+#   * Run it by hand any time: Actions -> "Supabase keep-alive" -> Run workflow.
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: "17 6 */3 * *"   # every 3 days at 06:17 UTC (an off-peak minute)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the Postgres driver
+        run: python -m pip install --quiet "psycopg[binary]>=3.2"
+
+      - name: Ping the database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        shell: python
+        run: |
+          import datetime, os, sys, time
+          import psycopg
+
+          url = os.environ.get("DATABASE_URL", "").strip()
+          if not url:
+              print("::error::The DATABASE_URL repository secret is not set (Settings -> Secrets -> Actions).")
+              sys.exit(1)
+          url = url.replace("postgresql+psycopg://", "postgresql://", 1).replace("postgres://", "postgresql://", 1)
+          stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+          last = None
+          for attempt in range(1, 4):  # a paused or cold project can take a moment to answer
+              try:
+                  with psycopg.connect(url, connect_timeout=20, sslmode="require", prepare_threshold=None) as conn:
+                      conn.execute("select 1")
+                      exists = conn.execute("select to_regclass('public.app_meta') is not null").fetchone()[0]
+                      if exists:
+                          conn.execute(
+                              "insert into app_meta (key, value) values ('keepalive', %s) "
+                              "on conflict (key) do update set value = excluded.value", (stamp,))
+                  print(f"Database answered (attempt {attempt}); keep-alive recorded at {stamp}.")
+                  break
+              except Exception as exc:  # never print the URL: only the error type
+                  last = exc
+                  print(f"Attempt {attempt} failed: {exc.__class__.__name__}")
+                  time.sleep(15 * attempt)
+          else:
+              print(f"::error::The database did not answer after 3 attempts ({last.__class__.__name__}).")
+              sys.exit(1)
