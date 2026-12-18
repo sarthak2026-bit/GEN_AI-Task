@@ -50,6 +50,8 @@ python-dotenv>=1.0.1
 sqlalchemy>=2.0.30
 psycopg[binary]>=3.2
 requests>=2.31.0
+# Shared answer cache + rate limits (Upstash Redis via REDIS_URL; in-memory fallback without it)
+redis>=5.0
 # Image Studio (Hugging Face Inference Providers)
 huggingface_hub>=0.28
 Pillow>=10.0

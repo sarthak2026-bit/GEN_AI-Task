@@ -25,8 +25,8 @@ def run_index_job(job, *args):
 @st.dialog("Reset the knowledge base?", icon=":material/warning:")
 def confirm_reset() -> None:
     st.markdown(
-        "This deletes every vector in Qdrant and the BM25 index. Your PDF files stay on disk, "
-        "so you can rebuild the index afterwards."
+        "This deletes every vector in Qdrant and the BM25 index. Your PDF files are kept (on disk, and in the "
+        "document backup when one is configured), so you can rebuild the index afterwards."
     )
     with st.container(horizontal=True, horizontal_alignment="right"):
         if st.button("Cancel", type="tertiary"):
@@ -48,6 +48,8 @@ def kb_action() -> None:
 
         if summary := run_index_job(index_directory):
             st.session_state.kb_notice = (f"Re-indexed {summary['chunks']} chunks from {len(summary['files'])} files.", ":material/sync:")
+            if (summary.get("storage") or {}).get("error"):
+                st.session_state.kb_storage_error = summary["storage"]["error"]
     elif action == "Restore sample documents":
         if summary := run_index_job(ui.build_sample_corpus):
             st.session_state.kb_notice = (f"Sample corpus indexed: {summary['chunks']} chunks.", ":material/inventory_2:")
@@ -75,6 +77,10 @@ if notice := st.session_state.pop("kb_notice", None):
     st.toast(notice[0], icon=notice[1])
 if error := st.session_state.pop("kb_error", None):
     st.error(error, icon=":material/lock:", title="Vector store is busy")
+if storage_error := st.session_state.pop("kb_storage_error", None):
+    st.warning(f"The documents are indexed and searchable, but their backup copy failed, so they may need to be "
+               f"uploaded again after a server restart. {storage_error}", icon=":material/cloud_off:",
+               title="Document backup failed")
 if st.session_state.pop("kb_confirm_reset", False):
     confirm_reset()
 
@@ -146,6 +152,8 @@ with docs_tab:
                     st.rerun()
                 elif summary["chunks"]:
                     st.session_state.kb_notice = (f"Indexed {summary['chunks']} chunks from {ui.plural(len(summary['files']), 'file')}.", ":material/check_circle:")
+                    if (summary.get("storage") or {}).get("error"):
+                        st.session_state.kb_storage_error = summary["storage"]["error"]
                     st.rerun()
                 else:
                     st.error("No extractable text found. Scanned PDFs need OCR first.", icon=":material/error:")

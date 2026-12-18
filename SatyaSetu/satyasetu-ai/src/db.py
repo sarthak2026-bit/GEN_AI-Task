@@ -14,7 +14,8 @@ usage_events, plus teammates, automations and artifacts (the app's custom assist
 reports) and app_meta (one-time migration markers). Each row keeps its full record as JSON in `record` next to
 the columns used for lookups, so new fields never need a schema change.
 
-The knowledge base (PDFs, Qdrant vectors, BM25) is separate and stays on local disk.
+The knowledge base is separate: PDFs in object storage (src/storage, Supabase Storage when configured), vectors in
+Qdrant (Qdrant Cloud when QDRANT_URL is set), each falling back to local disk.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import sqlalchemy as sa
@@ -241,24 +242,110 @@ def engine(url: Optional[str] = None) -> Engine:
                     cur.execute("PRAGMA busy_timeout = 30000")
                     cur.close()
             else:
+                # NullPool: Supabase's pooler (Supavisor, :6543 transaction / :5432 session) does the pooling, so
+                # the app keeps no idle connections of its own that the pooler or a free-tier pause could kill.
+                # TCP keepalives notice a dead server during a long statement instead of hanging.
                 eng = sa.create_engine(url, poolclass=NullPool, pool_pre_ping=False,
                                        connect_args={"prepare_threshold": None, "connect_timeout": 15,
-                                                     "application_name": "satyasetu-ai"})
+                                                     "application_name": "satyasetu-ai", "keepalives": 1,
+                                                     "keepalives_idle": 30, "keepalives_interval": 10,
+                                                     "keepalives_count": 3})
             _engines[url] = eng
         return _engines[url]
 
 
+class DatabaseUnavailable(DatabaseError):
+    """The database dropped or refused the connection mid-session, even after one retry."""
+
+
+def is_transient(exc: BaseException) -> bool:
+    """True for errors worth one retry / the friendly "connection lost" screen: the server or pooler went away,
+    refused or reset the connection, or (SQLite) the file was locked. False for real bugs (bad SQL, constraint
+    violations, a missing column), which must surface as errors."""
+    if isinstance(exc, DatabaseError):
+        return True
+    if isinstance(exc, sa.exc.DBAPIError) and exc.connection_invalidated:
+        return True
+    if isinstance(exc, (sa.exc.OperationalError, sa.exc.InterfaceError)):
+        orig = getattr(exc, "orig", None)
+        if orig is not None and type(orig).__module__.startswith("sqlite3"):
+            text = str(orig).lower()
+            return "locked" in text or "unable to open" in text or "disk i/o" in text
+        return True
+    return False
+
+
+RETRY_PAUSE = 0.5  # seconds before the single retry (a pooler restart or a dropped TLS session)
+
+
+def _connect(url: Optional[str]) -> Connection:
+    """Open a connection, retrying once on a transient failure (pooler hiccup, server restart)."""
+    eng = engine(url)
+    try:
+        return eng.connect()
+    except Exception as exc:
+        if not is_transient(exc):
+            raise
+        log.warning("Database connection failed (%s); retrying once.", type(exc).__name__)
+        time.sleep(RETRY_PAUSE)
+        return eng.connect()
+
+
 @contextmanager
 def db_conn(url: Optional[str] = None) -> Iterator[Connection]:
-    """One connection and one transaction: committed on success, rolled back on any error."""
+    """One connection and one transaction: committed on success, rolled back on any error.
+
+    Opening the connection is retried once on a transient failure. For a whole unit of work that is safe to repeat
+    (reads, upserts, deletes), use `retry_once`, which also covers a connection that drops mid-statement.
+    """
     init_db(url)
-    with engine(url).begin() as conn:
-        yield conn
+    conn = _connect(url)
+    with conn:
+        with conn.begin():
+            yield conn
+
+
+def retry_once(fn: Callable[[], Any], *, url: Optional[str] = None) -> Any:
+    """Run `fn()` (which opens its own `db_conn`); on a transient database error, wait and run it once more.
+
+    Only for idempotent work (reads, upserts, deletes): a retried insert could be stored twice. A second failure
+    raises DatabaseUnavailable (message without the password), which the UI shows as "connection lost".
+    """
+    try:
+        return fn()
+    except Exception as exc:
+        if not is_transient(exc):
+            raise
+        log.warning("Database error (%s); retrying once.", type(exc).__name__)
+        time.sleep(RETRY_PAUSE)
+        try:
+            return fn()
+        except Exception as again:
+            if not is_transient(again):
+                raise
+            raise DatabaseUnavailable(f"The database ({describe(url)}) is not answering: "
+                                      f"{type(again).__name__}: {mask(again, url)}") from again
 
 
 def _is_ready(url: str) -> bool:
     # A deleted SQLite file (tests, a wiped disk) needs its tables again.
     return url in _ready and (not url.startswith("sqlite") or Path(url.split("///", 1)[1]).exists())
+
+
+def _lock_down_tables(url: str) -> None:
+    """Turn on Row Level Security for every app table (idempotent).
+
+    Supabase publishes tables in the `public` schema through its Data API, where the anon key (meant to be public)
+    could otherwise read accounts, including password hashes. With RLS on and no policies, the Data API sees
+    nothing, while this app, which connects as the tables' owner, is unaffected. On plain Postgres it is harmless.
+    A role that may not alter the tables only logs a warning.
+    """
+    try:
+        with engine(url).begin() as conn:
+            for table in metadata.sorted_tables:
+                conn.execute(sa.text(f'ALTER TABLE "{table.name}" ENABLE ROW LEVEL SECURITY'))
+    except Exception as exc:  # noqa: BLE001 - security hardening must never stop the app from starting
+        log.warning("Could not enable row level security on the app tables: %s", mask(exc, url))
 
 
 def init_db(url: Optional[str] = None) -> str:
@@ -277,6 +364,8 @@ def init_db(url: Optional[str] = None) -> str:
         except Exception as exc:
             raise DatabaseError(f"Could not open the database ({describe(url)}): "
                                 f"{type(exc).__name__}: {mask(exc, url)}") from exc
+        if is_postgres(url):
+            _lock_down_tables(url)
         _ready.add(url)
     try:
         from src import db_backfill

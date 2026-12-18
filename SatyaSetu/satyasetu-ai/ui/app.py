@@ -24,6 +24,11 @@ try:
     for _key in (
         "GROQ_API_KEY", "GOOGLE_API_KEY", "LLM_PROVIDER", "GROQ_MODEL", "GEMINI_MODEL",
         "HF_TOKEN", "IMAGE_MODEL", "IMAGE_BACKUP", "POLLINATIONS_API_KEY",
+        # Scale-out layers (all optional; each falls back to a local default when unset)
+        "QDRANT_URL", "QDRANT_API_KEY", "QDRANT_COLLECTION", "REDIS_URL",
+        "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_KEY", "SUPABASE_ANON_KEY", "SUPABASE_BUCKET",
+        "ANSWER_CACHE_TTL", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_GUEST_PER_MINUTE",
+        "RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE", "QDRANT_TIMEOUT", "BM25_SYNC_SECONDS",
     ):
         if _key in st.secrets and not os.getenv(_key):
             os.environ[_key] = str(st.secrets[_key])
@@ -83,6 +88,24 @@ def start_scheduler():
 
 start_scheduler()
 
+
+@st.cache_resource(show_spinner=False)
+def restore_documents() -> bool:
+    """Once per server process: bring back uploaded PDFs from object storage (Supabase Storage) that this fresh
+    disk is missing, in the background so the first page is not delayed. Without storage settings: nothing."""
+    import threading
+
+    from src.config import get_settings
+    from src.storage import object_store
+
+    if object_store.configured():
+        threading.Thread(target=object_store.restore_missing, args=(get_settings().raw_pdf_dir,),
+                         name="restore-documents", daemon=True).start()
+    return True
+
+
+restore_documents()
+
 # --- Sign in ------------------------------------------------------------------------------------
 if "user" not in st.session_state:
     # After "Sign out" Streamlit keeps the old (now empty) sidebar mounted, and "locked" leaves no way to
@@ -92,16 +115,18 @@ if "user" not in st.session_state:
         # Signed in at the identity provider (signed cookie): first visit creates the account, later visits
         # reopen it. Matching uses the provider's stable subject id, so it survives an email change.
         try:
-            st.session_state.user = accounts.sso_user(
-                st.user.get("email", ""), st.user.get("name", ""), subject=st.user.get("sub", ""),
-                email_verified=st.user.get("email_verified"), idp=accounts.sso_label())
+            with ui.database_guard():
+                st.session_state.user = accounts.sso_user(
+                    st.user.get("email", ""), st.user.get("name", ""), subject=st.user.get("sub", ""),
+                    email_verified=st.user.get("email_verified"), idp=accounts.sso_label())
         except ValueError as exc:
             st.html(hide_sidebar)
             auth_view.sso_problem(str(exc))
             st.stop()
     else:
         st.html(hide_sidebar)
-        auth_view.render()
+        with ui.database_guard():
+            auth_view.render()
         st.stop()
 
 user = ui.current_user()
@@ -160,7 +185,8 @@ def start_in_project(project_id: str) -> None:
 
 # "New chat" is a link to the Ask page with ?new=1, so it looks like every other nav row.
 if st.query_params.get("new"):
-    ui.new_thread(space_id=None)
+    with ui.database_guard():
+        ui.new_thread(space_id=None)
     del st.query_params["new"]
 
 if st.session_state.pop("goto_ask", False) and page.url_path != "":
@@ -174,7 +200,7 @@ def section(title: str) -> None:
 
 # --- Sidebar ------------------------------------------------------------------------------------
 user_lib = ui.lib()
-with st.sidebar:
+with ui.database_guard(), st.sidebar:
     with st.container(gap="xsmall"):
         with st.container(key="nav_new_chat_on" if page.url_path == "" else "nav_new_chat"):
             st.page_link(ASK, label="**New chat**", icon=":material/edit_square:", query_params={"new": "1"})
@@ -262,4 +288,5 @@ with st.sidebar:
             elif st.button("Sign out", icon=":material/logout:", type="tertiary"):
                 auth_view.sign_out()
 
-page.run()
+with ui.database_guard():  # Supabase dropping mid-session: a friendly "connection lost" screen, not a traceback
+    page.run()

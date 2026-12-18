@@ -17,7 +17,8 @@ env/
 
 # Local indexes & outputs (rebuilt by run.sh / run.bat)
 qdrant_db/
-storage/
+# Root-level runtime folder only: src/storage/ is source code and must ship
+/storage/
 results/
 
 # User-uploaded PDFs (the two generated sample PDFs are kept)

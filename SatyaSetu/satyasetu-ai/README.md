@@ -205,7 +205,38 @@ docker build -t satyasetu-ai . && docker run --env-file .env -p 8501:8501 satyas
    ```
 4. Click **Deploy**. On first boot the app generates the sample PDFs and builds the index by itself.
 
-> Streamlit Cloud storage is ephemeral, so PDFs uploaded there are re-indexed after a restart.
+> Streamlit Cloud storage is ephemeral. Add the free cloud layers below so nothing is lost on a reboot.
+
+### 🏗️ Scale-out architecture (all free tiers, all optional)
+
+Every layer is switched on by its secret and falls back to a local default when the secret is missing, so local
+development needs none of them.
+
+| Layer | Free service | Secret(s) | Without it |
+|---|---|---|---|
+| Accounts, chats, usage | Supabase Postgres | `DATABASE_URL` | SQLite file `library/satyasetu.db` |
+| Uploaded PDFs | Supabase Storage (1 GB) | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (`SUPABASE_BUCKET`) | `data/raw_pdfs/` on disk |
+| Vector search | Qdrant Cloud (1 GB cluster) | `QDRANT_URL`, `QDRANT_API_KEY` | Embedded Qdrant in `./qdrant_db` |
+| Answer cache + rate limits | Upstash Redis | `REDIS_URL` (`rediss://…`) | In-memory, per server process |
+
+How it behaves:
+
+- **Stateless app servers.** With all four set, any number of Streamlit replicas share the same users, documents,
+  index and cache, and a reboot loses nothing. Uploaded PDFs are copied to Storage and restored to a fresh disk at
+  start-up; with Qdrant Cloud the BM25 keyword index is rebuilt from Qdrant automatically (`BM25_SYNC_SECONDS`).
+- **Resilient database.** Connections use TCP keep-alives, a dropped connection is retried once, recently read data
+  is served while the database reconnects, and a "Connection lost — Try again" screen replaces tracebacks.
+- **Instant repeated answers.** A verified, grounded, non-web answer to the first question of a chat is reused for
+  `ANSWER_CACHE_TTL` seconds (default 6 h). The key includes the question, mode, model, instructions, document
+  filter and an index fingerprint, so re-indexing invalidates old answers by itself. Cached answers use 0 tokens.
+- **Fair use.** `RATE_LIMIT_PER_MINUTE` (10 per account), `RATE_LIMIT_GUEST_PER_MINUTE` (4 per guest session) and
+  `RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE` (30 for all guests) protect the free LLM quota; users see a friendly
+  "wait N seconds" message. Cached answers do not count.
+- **Supabase keep-alive.** Free Supabase projects pause after 7 idle days. The GitHub Action
+  `.github/workflows/supabase_keepalive.yml` (at the repository root) pings the database every 3 days. Add the
+  `DATABASE_URL` repository secret, and keep the file on the default branch (GitHub only schedules from it).
+
+Health of each layer: **Plugins → Built-in capabilities** (everyone) and **System → Health checks** (admins).
 
 ---
 
@@ -237,7 +268,12 @@ The judge LLM is Groq `llama-3.1-8b-instant` by default (`EVAL_LLM_MODEL`), whic
 | `GROQ_API_KEY` | – | **Required** (free) |
 | `GOOGLE_API_KEY` | – | Optional Gemini backup |
 | `LLM_PROVIDER` | `groq` | `groq` or `gemini` (the other provider becomes the automatic fallback) |
-| `QDRANT_PATH` / `QDRANT_URL` | `qdrant_db` / – | Embedded store, or a Qdrant server |
+| `QDRANT_PATH` / `QDRANT_URL` / `QDRANT_API_KEY` | `qdrant_db` / – / – | Embedded store, or a Qdrant server / Qdrant Cloud |
+| `DATABASE_URL` | – | Postgres (Supabase) for accounts and the library; SQLite when unset |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_KEY` / `SUPABASE_BUCKET` | – / – / `satyasetu-docs` | Durable PDF storage |
+| `REDIS_URL` | – | Shared answer cache and rate limits (Upstash); in-memory when unset |
+| `ANSWER_CACHE_TTL` | `21600` | Seconds to reuse a verified answer (0 = off) |
+| `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_GUEST_PER_MINUTE` / `RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE` | `10` / `4` / `30` | Questions per minute (0 = no limit) |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `512` / `64` | Recursive character chunking |
 | `FUSION_TOP_K` / `RERANK_TOP_K` | `12` / `4` | Hybrid fusion and rerank depth |
 | `MAX_RETRIES` | `2` | Self-correction budget |

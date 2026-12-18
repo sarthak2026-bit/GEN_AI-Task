@@ -15,8 +15,8 @@ import logging
 import threading
 from typing import Dict, List, Optional, Sequence
 
-from src.config import get_embedder, get_qdrant_client, get_reranker, get_settings
-from src.ingestion.indexer import load_bm25_store, tokenize
+from src.config import get_embedder, get_qdrant_client, get_reranker, get_settings, qdrant_is_remote
+from src.ingestion.indexer import load_bm25_store, sync_bm25_with_qdrant, tokenize
 
 logger = logging.getLogger("satyasetu.retrieval")
 
@@ -32,7 +32,13 @@ class HybridRetriever:
 
     # ------------------------------------------------------------------ BM25
     def _bm25(self) -> Dict:
-        """Load (or hot-reload after re-indexing) the pickled BM25 index."""
+        """Load (or hot-reload after re-indexing) the pickled BM25 index.
+
+        With a remote Qdrant (QDRANT_URL) the pickle is a cache of Qdrant's chunk texts: it is first brought up to
+        date with the cluster (throttled), so documents indexed by another replica become keyword-searchable too.
+        """
+        if qdrant_is_remote():
+            sync_bm25_with_qdrant()
         path = get_settings().bm25_path
         mtime = path.stat().st_mtime if path.exists() else 0.0
         with self._lock:
@@ -40,6 +46,10 @@ class HybridRetriever:
                 self._bm25_store = load_bm25_store()
                 self._bm25_mtime = mtime
             return self._bm25_store
+
+    def index_version(self) -> str:
+        """Fingerprint of the indexed chunks (changes after any re-index); part of the answer-cache key."""
+        return str(self._bm25().get("version") or "")
 
     def sparse_search(self, query: str, k: int, sources: Optional[Sequence[str]] = None) -> List[Dict]:
         store = self._bm25()

@@ -8,7 +8,9 @@ import accounts
 import chat_engine
 import satya_ui as ui
 from src import db
-from src.config import llm_status
+from src.cache import redis_layer
+from src.config import llm_status, qdrant_describe, qdrant_is_remote
+from src.storage import object_store
 
 st.title("Plugins", anchor=False)
 st.caption("Choose which tools the Assistant uses by default. Every plugin here is free; none needs a paid API.")
@@ -65,6 +67,19 @@ rows = [
      "Accounts, sessions, projects, teammates, automations, artifacts, usage and photos are kept in "
      f"{db.describe()} and survive restarts.", db.is_postgres(),
      "Add DATABASE_URL (for example a free Supabase Postgres) to the app's secrets"),
+    (":material/hub:", "Cloud vector database",
+     f"Document search runs on {qdrant_describe()}, shared by every server and kept across restarts."
+     if qdrant_is_remote() else "Document search runs on an embedded Qdrant on this server's disk.",
+     qdrant_is_remote(), "Add QDRANT_URL and QDRANT_API_KEY (a free Qdrant Cloud cluster) to the app's secrets"),
+    (":material/cloud_upload:", "Document backup",
+     f"Uploaded PDFs are copied to {object_store.describe()} and restored automatically after a restart."
+     if object_store.configured() else "Uploaded PDFs are kept on this server's disk only.",
+     object_store.configured(), "Add SUPABASE_URL and SUPABASE_SERVICE_KEY (free Supabase Storage) to the app's secrets"),
+    (":material/bolt:", "Instant answers and fair use",
+     f"Verified answers to repeated questions are reused for everyone via {redis_layer.describe()}, and "
+     "question limits per minute keep the free models available for all.",
+     redis_layer.configured(), "Add REDIS_URL (a free Upstash Redis database) to share the cache and limits "
+                               "across servers; without it they work per server"),
 ]
 for icon, name, description, ready, needs in rows:
     with st.container(border=True):

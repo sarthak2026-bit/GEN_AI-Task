@@ -374,11 +374,28 @@ class VectorStoreLockedError(RuntimeError):
     """The embedded Qdrant folder is locked by another process."""
 
 
+def qdrant_is_remote() -> bool:
+    """True when QDRANT_URL points at a Qdrant server (e.g. a free Qdrant Cloud cluster) shared by every replica."""
+    return bool(get_settings().qdrant_url)
+
+
+def qdrant_describe() -> str:
+    """Where the vectors live, without the API key: 'Qdrant Cloud (host)', 'Qdrant server (host)' or the local path."""
+    s = get_settings()
+    if not s.qdrant_url:
+        return f"embedded Qdrant ({s.qdrant_path.name}/ on this server's disk)"
+    from urllib.parse import urlparse
+
+    host = urlparse(s.qdrant_url if "://" in s.qdrant_url else f"https://{s.qdrant_url}").hostname or s.qdrant_url
+    return f"{'Qdrant Cloud' if host.endswith('cloud.qdrant.io') else 'Qdrant server'} ({host})"
+
+
 def get_qdrant_client():
     """Process-wide Qdrant client.
 
-    Local mode (`QDRANT_PATH`) holds a file lock, so exactly one client per
-    process is created and shared between the indexer and the retriever.
+    Remote mode (`QDRANT_URL` + `QDRANT_API_KEY`, e.g. a free Qdrant Cloud cluster): every app replica shares the
+    same vectors, and they survive restarts. Local mode (`QDRANT_PATH`, the default) holds a file lock, so exactly
+    one client per process is created and shared between the indexer and the retriever.
     """
     global _qdrant_client
     with _qdrant_lock:
@@ -387,8 +404,9 @@ def get_qdrant_client():
 
             s = get_settings()
             if s.qdrant_url:
-                logger.info("Connecting to Qdrant server at %s", s.qdrant_url)
-                _qdrant_client = QdrantClient(url=s.qdrant_url, api_key=s.qdrant_api_key or None)
+                logger.info("Connecting to %s", qdrant_describe())
+                _qdrant_client = QdrantClient(url=s.qdrant_url, api_key=s.qdrant_api_key or None,
+                                              timeout=int(os.getenv("QDRANT_TIMEOUT", "30")), prefer_grpc=False)
             else:
                 s.qdrant_path.mkdir(parents=True, exist_ok=True)
                 logger.info("Opening embedded Qdrant at %s", s.qdrant_path)
@@ -403,3 +421,15 @@ def get_qdrant_client():
                         ) from exc
                     raise
         return _qdrant_client
+
+
+def reset_qdrant_client() -> None:
+    """Close and forget the process-wide client (tests, or after changing QDRANT_URL)."""
+    global _qdrant_client
+    with _qdrant_lock:
+        if _qdrant_client is not None:
+            try:
+                _qdrant_client.close()
+            except Exception:  # noqa: BLE001 - closing is best effort
+                pass
+        _qdrant_client = None

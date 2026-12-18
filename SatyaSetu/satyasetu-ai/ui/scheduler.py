@@ -2,7 +2,9 @@
 
 A single daemon thread per server process checks every minute for due
 automations. They run only while the console server is running; a run that
-was missed while it was stopped happens once at the next start.
+was missed while it was stopped happens once at the next start. With several
+servers on one database, each due run is claimed once (see `claim`), so it
+runs on exactly one of them.
 Set SATYASETU_SCHEDULER=0 to disable the background thread.
 """
 
@@ -18,6 +20,8 @@ from typing import Any, Dict, Optional
 import accounts
 import chat_engine
 import library
+import sqlalchemy as sa
+from src import db
 
 logger = logging.getLogger("satyasetu.scheduler")
 
@@ -119,19 +123,45 @@ def run_automation(user_id: Optional[str], automation: Dict[str, Any], *, lib: O
     return lib.save_automation(automation)
 
 
+def claim(automation: Dict[str, Any]) -> bool:
+    """Claim this automation's current due time, once across every server sharing the database.
+
+    The claim is a row in app_meta whose key names the automation and its due time: the first server to insert
+    it runs the automation, every other replica (and this one, if saving the result failed and the old due time
+    is still stored) gets a duplicate-key error and skips it. So a run is never repeated and never billed twice.
+    """
+    key = f"run:{automation['id']}:{automation['next_run']}"[:64]
+    try:
+        with db.db_conn() as conn:
+            conn.execute(sa.insert(db.app_meta).values(key=key, value=library.now()))
+        return True
+    except sa.exc.IntegrityError:
+        return False
+
+
 def run_due(now: Optional[datetime] = None) -> int:
-    """Run every enabled automation whose time has come. Returns how many ran."""
+    """Run every enabled automation whose time has come. Returns how many ran.
+
+    One user's broken automation (or a database blip while loading one user) never stops the others."""
     now = now or datetime.now()
     ran = 0
     with _run_lock:
         for user_id in library.all_user_ids():
-            lib = library.UserLibrary(user_id)
-            for automation in lib.automations.all():
-                if not automation.get("enabled", True) or not automation.get("next_run"):
-                    continue
-                if datetime.fromisoformat(automation["next_run"]) <= now:
-                    run_automation(user_id, automation)
-                    ran += 1
+            try:
+                lib = library.UserLibrary(user_id)
+                automations = lib.automations.all()
+            except Exception:
+                logger.exception("Could not load the automations of %s", user_id)
+                continue
+            for automation in automations:
+                try:
+                    if not automation.get("enabled", True) or not automation.get("next_run"):
+                        continue
+                    if datetime.fromisoformat(automation["next_run"]) <= now and claim(automation):
+                        run_automation(user_id, automation, lib=lib)
+                        ran += 1
+                except Exception:
+                    logger.exception("Automation %s could not run", automation.get("id"))
     return ran
 
 

@@ -207,11 +207,12 @@ with talk_tab:
             ui.warm_models()
         with live_turn, st.spinner(f"{persona['name']} is thinking..."):
             try:
+                ui.enforce_rate_limit()  # fair use: same per-minute limits as Ask
                 answer, docs = ve.talk_reply(
                     paired_turns(talk), question, model=talk_model, usage=usage, plugins=talk_plugins,
                     instructions=(chat_engine.personalization(prof) + "\n\n" + ve.persona_instructions(persona)).strip())
             except Exception as exc:
-                message = str(exc) if isinstance(exc, ve.VoiceError) else f"{exc.__class__.__name__}: {exc}"
+                message = str(exc) if isinstance(exc, (ve.VoiceError, ui.RateLimited)) else f"{exc.__class__.__name__}: {exc}"
                 st.error(f"{message}  \nYour question is saved: use **Answer again** to retry.",
                          icon=":material/error:", title=f"{persona['name']} could not answer")
                 if not pending:  # first failure: offer the retry right here
@@ -243,11 +244,12 @@ def ai_turn(session: Dict[str, Any], final: bool = False) -> None:
     started = time.perf_counter()
     with st.spinner(f"{session['ai_name']} is speaking..."):
         try:
+            ui.enforce_rate_limit()
             text = ve.session_turn(session["topic"], session["transcript"], ai_name=session["ai_name"],
                                    style=session["style"], role=session["role"], model=session["model"],
                                    final=final, usage=usage)
         except Exception as exc:
-            message = str(exc) if isinstance(exc, ve.VoiceError) else f"{exc.__class__.__name__}: {exc}"
+            message = str(exc) if isinstance(exc, (ve.VoiceError, ui.RateLimited)) else f"{exc.__class__.__name__}: {exc}"
             st.error(message, icon=":material/error:", title=f"{session['ai_name']} could not answer")
             st.stop()
         audio, tts_error = synthesize(text, session["voice"], session["rate"])

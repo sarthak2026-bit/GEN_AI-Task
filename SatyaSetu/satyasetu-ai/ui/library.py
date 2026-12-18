@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -34,6 +35,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:  # `src` lives at the repo root
     sys.path.insert(0, str(ROOT))
+
+import logging  # noqa: E402
 
 import sqlalchemy as sa  # noqa: E402
 
@@ -43,6 +46,7 @@ Thread = Dict[str, Any]
 Space = Dict[str, Any]
 Record = Dict[str, Any]
 
+log = logging.getLogger("satyasetu.library")
 _ID_RE = re.compile(r"^[a-f0-9]{6,32}$")
 _write_lock = threading.RLock()
 CACHE_SECONDS = 30.0  # changes made outside this process (another replica, SQL editor) show up within this
@@ -126,12 +130,20 @@ def _ref(value: Any) -> Optional[str]:
 # --- process cache ---------------------------------------------------------------------------------------
 
 _cache: Dict[Tuple[str, str, str], Tuple[float, int, Any]] = {}
+_stale: "OrderedDict[Tuple[str, str, str], Any]" = OrderedDict()  # last good copy, served only while the DB is down
+STALE_MAX = 1000  # most recently used lists kept as stale copies (bounded memory with many users)
+CACHE_MAX = 4000  # above this many entries, expired cache entries are pruned
 _generation: Dict[Tuple[str, str], int] = {}
 _cache_lock = threading.Lock()
 
 
 def cached(owner: str, kind: str, loader: Callable[[], Any]) -> Any:
-    """`loader()` result, reused for CACHE_SECONDS unless `owner`'s data changes. Callers get a private copy."""
+    """`loader()` result, reused for CACHE_SECONDS unless `owner`'s data changes. Callers get a private copy.
+
+    A transient database error is retried once; if the database is still unreachable and this list was loaded
+    before, the last good copy is returned (pages keep working while Supabase blips). Otherwise the error
+    propagates to the UI's "connection lost" screen.
+    """
     url = db.resolved_url()
     key = (url, owner, kind)
     with _cache_lock:
@@ -139,11 +151,45 @@ def cached(owner: str, kind: str, loader: Callable[[], Any]) -> Any:
         hit = _cache.get(key)
         if hit and hit[0] > time.monotonic() and hit[1] == gen:
             return copy.deepcopy(hit[2])
-    value = loader()
+    try:
+        value = db.retry_once(loader)
+    except Exception as exc:
+        with _cache_lock:
+            stale = _stale.get(key, _MISSING)
+        if stale is _MISSING or not db.is_transient(exc):
+            raise
+        log.warning("Database unreachable; showing the last loaded %s for %s.", kind, owner)
+        return copy.deepcopy(stale)
     with _cache_lock:
+        _stale[key] = value
+        _stale.move_to_end(key)
+        while len(_stale) > STALE_MAX:
+            _stale.popitem(last=False)
         if _generation.get((url, owner), 0) == gen:  # nothing was written while loading
             _cache[key] = (time.monotonic() + CACHE_SECONDS, gen, value)
+            if len(_cache) > CACHE_MAX:
+                now = time.monotonic()
+                for old in [k for k, v in _cache.items() if v[0] <= now]:
+                    del _cache[old]
     return copy.deepcopy(value)
+
+
+_MISSING = object()
+
+
+def _write(work: Callable[[sa.Connection], Any]) -> None:
+    """Run an idempotent write (upsert / delete) in one transaction; retried once on a transient database error."""
+    def unit() -> None:
+        with db.db_conn() as conn:
+            work(conn)
+
+    if db.is_postgres():
+        # Postgres runs concurrent transactions itself: no process-wide lock, so one user's slow write (or a
+        # retry during a database blip) never holds up everyone else's.
+        db.retry_once(unit)
+        return
+    with _write_lock:  # SQLite: one writer at a time avoids "database is locked"
+        db.retry_once(unit)
 
 
 def invalidate(owner: str) -> None:
@@ -162,6 +208,7 @@ def generation(owner: str) -> int:
 def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
+        _stale.clear()
         _generation.clear()
 
 
@@ -206,12 +253,13 @@ class _Collection:
         record["id"] = check_id(record.get("id") or new_id())
         record.setdefault("created", now())
         record["updated"] = now()
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             _owned_upsert(conn, self.table, self.user_id, {
                 "id": record["id"], "name": text(record.get("name") or record.get("title"), 200),
                 "created": record["created"], "updated": record["updated"], "saved_ns": db.now_ns(),
                 "record": db.dumps(record)})
             self._after_save(conn, record)
+        _write(_work)
         invalidate(self.user_id)
         return record
 
@@ -219,10 +267,11 @@ class _Collection:
         pass
 
     def delete(self, record_id: str) -> None:
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             conn.execute(sa.delete(self.table).where(self.table.c.id == record_id,
                                                      self.table.c.user_id == self.user_id))
             self._after_delete(conn, record_id)
+        _write(_work)
         invalidate(self.user_id)
 
     def _after_delete(self, conn: sa.Connection, record_id: str) -> None:
@@ -263,12 +312,22 @@ def _message_rows(session_id: str, messages: List[Record]) -> List[Dict[str, Any
 
 
 def write_thread(conn: sa.Connection, user_id: str, thread: Thread) -> None:
-    """Store a session and replace its messages (one transaction)."""
+    """Store a session and bring its messages up to date (one transaction).
+
+    Messages never change after they are created, so a row whose position still holds the same message id is
+    kept, and only new or replaced messages are written: an answer at the end of a long session writes two rows,
+    not the whole history again (less database traffic and size on free tiers). Safe to retry."""
+    m = db.chat_messages
     _owned_upsert(conn, db.chat_sessions, user_id, _session_values(thread))
-    conn.execute(sa.delete(db.chat_messages).where(db.chat_messages.c.session_id == thread["id"]))
     rows = _message_rows(thread["id"], thread.get("messages") or [])
-    if rows:
-        conn.execute(sa.insert(db.chat_messages), rows)
+    stored = dict(conn.execute(sa.select(m.c.position, m.c.message_id).where(m.c.session_id == thread["id"])).all())
+    keep = {r["position"] for r in rows if r["message_id"] and stored.get(r["position"]) == r["message_id"]}
+    stale = [p for p in stored if p not in keep]
+    if stale:
+        conn.execute(sa.delete(m).where(m.c.session_id == thread["id"], m.c.position.in_(stale)))
+    fresh = [r for r in rows if r["position"] not in keep]
+    if fresh:
+        conn.execute(sa.insert(m), fresh)
 
 
 class UserLibrary:
@@ -302,11 +361,24 @@ class UserLibrary:
             threads = [_with_result(t) for t in sessions.values() if isinstance(t, dict) and t.get("id")]
             return sorted(threads, key=lambda t: t.get("updated", ""))
 
-        return cached(self.user_id, "threads", load)
+        # Keyed by the stamp, so a change saved elsewhere (another server, an automation) is loaded fresh.
+        return cached(self.user_id, f"threads:{self._threads_stamp()}", load)
 
-    def threads_version(self) -> Tuple[int, int]:
-        """Changes when this user's sessions may have changed (a save here, or the cache running out)."""
-        return generation(self.user_id), int(time.monotonic() // CACHE_SECONDS)
+    def _threads_stamp(self) -> str:
+        """A tiny query (session count and newest save time): the full history is only reloaded when it moves."""
+        def load() -> str:
+            s = db.chat_sessions
+            with db.db_conn() as conn:
+                count, newest = conn.execute(sa.select(sa.func.count(), sa.func.max(s.c.saved_ns))
+                                             .where(s.c.user_id == self.user_id)).one()
+            return f"{int(count or 0)}-{int(newest or 0)}"
+
+        return cached(self.user_id, "threads_stamp", load)
+
+    def threads_version(self) -> Tuple[int, str]:
+        """Changes when this user's sessions changed: a save here, or (checked every CACHE_SECONDS with one small
+        query) a save on another server or by an automation."""
+        return generation(self.user_id), self._threads_stamp()
 
     def save_thread(self, thread: Thread) -> None:
         if not thread.get("messages"):
@@ -314,15 +386,17 @@ class UserLibrary:
         check_id(thread["id"])
         thread["updated"] = now()
         thread["title"] = thread_title(thread)
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             write_thread(conn, self.user_id, json.loads(db.dumps(thread)))
+        _write(_work)
         invalidate(self.user_id)
 
     def delete_thread(self, thread_id: str) -> None:
         s = db.chat_sessions
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             if conn.execute(sa.delete(s).where(s.c.id == thread_id, s.c.user_id == self.user_id)).rowcount:
                 conn.execute(sa.delete(db.chat_messages).where(db.chat_messages.c.session_id == thread_id))
+        _write(_work)
         invalidate(self.user_id)
 
     # --- projects -------------------------------------------------------------
@@ -338,13 +412,14 @@ class UserLibrary:
         """Delete a project. Its sessions are kept and move to 'No project'."""
         self.projects.delete(project_id)
         s = db.chat_sessions
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             rows = conn.execute(sa.select(s.c.id, s.c.record).where(s.c.user_id == self.user_id,
                                                                     s.c.project_id == project_id)).all()
             for row in rows:
                 meta = db.loads(row.record, {})
                 meta["space_id"] = None
                 conn.execute(sa.update(s).where(s.c.id == row.id).values(project_id=None, record=db.dumps(meta)))
+        _write(_work)
         invalidate(self.user_id)
 
     # --- teammates ------------------------------------------------------------
@@ -387,17 +462,19 @@ class UserLibrary:
         artifact.setdefault("created", now())
         artifact["updated"] = now()
         artifact["title"] = str(artifact.get("title", "")).strip()[:120] or "Untitled artifact"
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             _owned_upsert(conn, db.artifacts, self.user_id, {
                 "id": artifact["id"], "name": text(artifact["title"], 200), "created": artifact["created"],
                 "updated": artifact["updated"], "saved_ns": db.now_ns(), "record": db.dumps(artifact)})
+        _write(_work)
         invalidate(self.user_id)
         return artifact
 
     def delete_artifact(self, artifact_id: str) -> None:
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             conn.execute(sa.delete(db.artifacts).where(db.artifacts.c.id == artifact_id,
                                                        db.artifacts.c.user_id == self.user_id))
+        _write(_work)
         invalidate(self.user_id)
 
     # --- usage ----------------------------------------------------------------
@@ -424,8 +501,9 @@ class UserLibrary:
 
     def erase(self) -> None:
         """Delete everything this user created (the account row itself is removed by accounts.delete_user)."""
-        with _write_lock, db.db_conn() as conn:
+        def _work(conn: sa.Connection) -> None:
             erase_user_rows(conn, self.user_id)
+        _write(_work)
         shutil.rmtree(self.base, ignore_errors=True)  # so an old JSON copy can't be imported back later
         for cached_photo in (library_dir() / ".cache" / "avatars").glob(f"{self.user_id}-*.png"):
             cached_photo.unlink(missing_ok=True)
@@ -560,7 +638,7 @@ def migrate_legacy(user_id: str) -> None:
     if not old_threads.is_dir() and not old_spaces.is_file():
         return
     lib = UserLibrary(user_id)
-    with _write_lock, db.db_conn() as conn:
+    def _work(conn: sa.Connection) -> None:
         if old_threads.is_dir():
             for path in sorted(old_threads.glob("*.json")):
                 thread = read_json(path, None)
@@ -579,6 +657,7 @@ def migrate_legacy(user_id: str) -> None:
                             "created": text(project.get("created"), 32), "updated": text(project.get("updated"), 32),
                             "saved_ns": db.now_ns(), "record": db.dumps(project)})
                         lib.projects._after_save(conn, project)
+    _write(_work)
     for path in (old_threads, old_spaces):
         if path.exists():
             target = path.with_name(path.name + ".imported")

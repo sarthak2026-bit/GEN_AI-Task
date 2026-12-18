@@ -10,7 +10,10 @@ import streamlit as st
 import accounts
 import satya_ui as ui
 from src import db
-from src.config import APP_TAGLINE, APP_VERSION, VectorStoreLockedError, get_qdrant_client, get_settings, llm_status
+from src.cache import redis_layer
+from src.config import (APP_TAGLINE, APP_VERSION, VectorStoreLockedError, get_qdrant_client, get_settings, llm_status,
+                        qdrant_describe)
+from src.storage import object_store
 
 if not ui.is_admin():  # the page is only registered for admins; this guards direct imports too
     st.error("Only workspace admins can open System.", icon=":material/lock:")
@@ -58,8 +61,8 @@ with health_col.container(border=True, height="stretch"):
     st.markdown("**Health checks**")
     chunks = ui.chunks_frame()
     try:
-        get_qdrant_client()
-        store_ok, store_detail = True, (f"Qdrant server at {settings.qdrant_url}" if settings.qdrant_url else "Embedded Qdrant (local disk)")
+        get_qdrant_client().get_collections()
+        store_ok, store_detail = True, qdrant_describe()
     except VectorStoreLockedError:
         store_ok, store_detail = False, "Locked by another process: stop it or set QDRANT_URL"
     except Exception as exc:
@@ -69,8 +72,18 @@ with health_col.container(border=True, height="stretch"):
         ("Knowledge base", not chunks.empty, f"{len(chunks):,} chunks indexed" if len(chunks) else "Index is empty"),
         ("Vector store", store_ok, store_detail),
         ("BM25 index", settings.bm25_path.exists(), "Sparse index file present" if settings.bm25_path.exists() else "Missing: rebuild the index"),
-        ("Evaluation set", settings.eval_dataset_path.exists(), "15 ground-truth questions" if settings.eval_dataset_path.exists() else "Missing"),
+        ("Evaluation set", settings.eval_dataset_path.exists(), "Ground-truth questions present" if settings.eval_dataset_path.exists() else "Missing"),
     ]
+    files = object_store.status()
+    if files["configured"]:
+        checks.append(("Document backup", bool(files["ok"]),
+                       f"{files['target']}: {ui.plural(files['files'] or 0, 'PDF')} stored" if files["ok"]
+                       else f"{files['target']}: {files['error']}"))
+    cache = redis_layer.status()
+    if cache["configured"]:
+        checks.append(("Shared cache", cache["backend"] == "redis",
+                       f"{cache['description']}: connected" if cache["backend"] == "redis"
+                       else f"Using memory instead: {cache['error'] or 'unreachable'}"))
     with st.container(gap="small"):
         for name, ok, detail in checks:
             with st.container(horizontal=True, vertical_alignment="center"):

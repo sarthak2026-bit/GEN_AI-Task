@@ -7,9 +7,11 @@ query log in one place so every page presents them the same way.
 from __future__ import annotations
 
 import importlib.util
+import logging
 import re
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
@@ -18,11 +20,38 @@ import pandas as pd
 import streamlit as st
 
 import library
+from src import db
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = Path(__file__).resolve().parent / "assets"
+log = logging.getLogger("satyasetu.ui")
 
 Message = Dict[str, Any]
+
+
+@contextmanager
+def database_guard() -> Iterator[None]:
+    """Turn a lost database connection (Supabase paused, pooler restart, network) into a friendly screen.
+
+    Wraps the sign-in screen, the sidebar and every page in app.py. Only connection problems are caught (after the
+    data layer's own retry); real bugs still show as errors. Nothing typed is lost: the open session stays in
+    memory and is saved on the next successful run.
+    """
+    try:
+        yield
+    except Exception as exc:
+        if not db.is_transient(exc):
+            raise
+        log.warning("Database unavailable mid-session: %s", db.mask(exc))
+        with st.container(horizontal_alignment="center"):
+            with st.container(width=520, gap="medium"):
+                st.error("SatyaSetu AI lost its connection to the workspace database for a moment, so this page "
+                         "could not load. Nothing you saved was lost. If the database was asleep it is waking up "
+                         "now; this usually takes under a minute.", title="Connection lost",
+                         icon=":material/cloud_off:")
+                st.caption(db.mask(exc))
+                st.button("Try again", icon=":material/refresh:", type="primary", key="db_retry")
+        st.stop()
 
 # Search modes: key -> (label, Material icon, description)
 MODES: Dict[str, tuple[str, str, str]] = {
@@ -131,8 +160,12 @@ def llm_ready() -> bool:
 # ---------------------------------------------------------------------------
 
 def _bm25_mtime() -> float:
-    from src.config import get_settings
+    from src.config import get_settings, qdrant_is_remote
 
+    if qdrant_is_remote():  # pick up documents another replica indexed (throttled, never blocks on indexing)
+        from src.ingestion.indexer import sync_bm25_with_qdrant
+
+        sync_bm25_with_qdrant()
     path = get_settings().bm25_path
     return path.stat().st_mtime if path.exists() else 0.0
 
@@ -418,9 +451,55 @@ def query_log() -> List[Dict[str, Any]]:
 
 def log_usage(kind: str, *, mode: str, model: str, latency_ms: int, usage: Dict[str, int],
               grounded: Optional[bool] = None) -> None:
-    """Persist one question to the user's usage log (Usage page)."""
-    lib().log_usage({"kind": kind, "mode": mode, "model": model or "default", "latency_ms": int(latency_ms),
-                     "grounded": grounded, **{k: int(v) for k, v in (usage or {}).items()}})
+    """Persist one question to the user's usage log (Usage page).
+
+    Best effort: if the database is unreachable at this moment the answer is still shown and kept, only this one
+    usage row is skipped (an insert is not retried, so it can never be counted twice).
+    """
+    try:
+        lib().log_usage({"kind": kind, "mode": mode, "model": model or "default", "latency_ms": int(latency_ms),
+                         "grounded": grounded, **{k: int(v) for k, v in (usage or {}).items()}})
+    except Exception as exc:
+        if not db.is_transient(exc):
+            raise
+        log.warning("Usage row skipped, database unavailable: %s", db.mask(exc))
+
+
+class RateLimited(Exception):
+    """Raised before a costly model call when this user (or all guests together) asked too much this minute."""
+
+    def __init__(self, retry_after: int) -> None:
+        self.retry_after = int(retry_after)
+        super().__init__(f"Too many questions right now. Please wait about {self.retry_after} seconds and "
+                         "ask again.")
+
+
+def _limit(name: str, default: int) -> int:
+    import os
+
+    raw = os.getenv(name, "")
+    try:
+        return int(raw) if raw.strip() else default
+    except ValueError:
+        return default
+
+
+def enforce_rate_limit() -> None:
+    """Fair use, shared across replicas through Redis (memory without it): per account, per guest session and a
+    ceiling for all guests together (a guest can open a new session to reset its own counter). 0 disables a limit.
+    Raises RateLimited."""
+    from src.cache import redis_layer
+
+    user = current_user()
+    if is_guest():
+        checks = [(f"guest:{user['id']}", _limit("RATE_LIMIT_GUEST_PER_MINUTE", 4)),
+                  ("guests:all", _limit("RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE", 30))]
+    else:
+        checks = [(f"user:{user['id']}", _limit("RATE_LIMIT_PER_MINUTE", 10))]
+    for bucket, limit in checks:
+        allowed, retry_after = redis_layer.hit(bucket, limit, 60)
+        if not allowed:
+            raise RateLimited(retry_after)
 
 
 def log_query(result: Dict[str, Any], steps: List[Dict[str, Any]]) -> None:
@@ -814,6 +893,10 @@ def render_trust_badges(message: Message) -> None:
             st.badge(plural(result["retry_count"], "self-correction"), icon=":material/autorenew:", color="orange")
         if result["web_searched"]:
             st.badge("Includes web sources", icon=":material/travel_explore:", color="gray")
+        if result.get("cached"):
+            st.badge("Instant answer (cached)", icon=":material/bolt:", color="green",
+                     help="Someone asked this same question about the same documents recently, so the verified "
+                          "answer was reused instead of running the search again.")
         st.badge(f"{result['latency_ms'] / 1000:.1f}s", icon=":material/timer:", color="gray")
 
 

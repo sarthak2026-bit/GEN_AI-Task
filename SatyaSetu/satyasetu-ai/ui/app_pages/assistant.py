@@ -18,6 +18,8 @@ import glass_theme
 import library
 import satya_ui as ui
 from src.agents.nodes import extract_citations
+from src import db
+from src.cache import answer_cache
 from src.config import APP_VERSION, VectorStoreLockedError, available_models, llm_status
 
 st.set_page_config(layout="centered")
@@ -286,7 +288,9 @@ elif queued := st.session_state.pop("queued", None):
 if prompt and home is not None:
     home.empty()  # the fresh-chat screen gives way to the conversation
 
+replaced: List[Dict[str, Any]] = []
 if rewrite and len(history) >= 2:
+    replaced = history[-2:]  # put back if the new answer fails (rate limit, error), so nothing is lost
     del history[-2:]  # the new answer replaces the latest turn
 
 
@@ -404,25 +408,52 @@ def index_attachments(pdfs: List[Any]) -> List[str]:
     return names
 
 
+def cached_search(key: Optional[str], question: str) -> Optional[tuple]:
+    """A verified answer to the same first question about the same documents, reused instantly (0 tokens)."""
+    started = time.perf_counter()
+    entry = answer_cache.get(key)
+    if entry is None:
+        return None
+    result = dict(entry["result"], question=question, cached=True, usage={},
+                  latency_ms=int((time.perf_counter() - started) * 1000))
+    return result, entry.get("steps") or [], float(entry.get("seconds") or 0.0)
+
+
 def run_search(question: str, turns: List[Dict[str, str]], attached: List[str]) -> Dict[str, Any]:
-    ui.warm_models()
-    result, steps, seconds = ui.run_pipeline(
-        question, mode=mode, history=turns, model=model,
-        space_instructions=chat_engine.personalization(prof, project),
-        source_filter=attached or (project or {}).get("sources") or None,
-    )
+    instructions = chat_engine.personalization(prof, project)
+    source_filter = attached or (project or {}).get("sources") or None
+    key = None if turns else answer_cache.make_key(question, mode=mode, model=model, instructions=instructions,
+                                                    sources=source_filter)
+    hit = None if rewrite else cached_search(key, question)  # Rewrite asks for a fresh answer
+    if hit:
+        result, steps, seconds = hit
+    else:
+        ui.enforce_rate_limit()
+        ui.warm_models()
+        result, steps, seconds = ui.run_pipeline(
+            question, mode=mode, history=turns, model=model,
+            space_instructions=instructions, source_filter=source_filter,
+        )
+        answer_cache.put(key, result, steps, seconds, turns)
     answer = {"id": ui.new_id(), "role": "assistant", "kind": "search", "content": result["answer"],
               "result": result, "steps": steps, "seconds": seconds}
     ui.render_source_cards(answer)
     st.write_stream(ui.reveal(ui.answer_markdown(answer)))
     ui.log_query(result, steps)
-    if mode == "deep" and result["is_grounded"]:
-        save_artifact(question, answer, kind="report")
-        st.toast("Deep Research report saved to Artifacts.", icon=":material/inventory_2:")
+    if mode == "deep" and result["is_grounded"] and not result.get("cached"):
+        try:  # the answer is already shown: a database blip must not throw it away
+            save_artifact(question, answer, kind="report")
+            st.toast("Deep Research report saved to Artifacts.", icon=":material/inventory_2:")
+        except Exception as exc:
+            if not db.is_transient(exc):
+                raise
+            st.toast("The report could not be saved to Artifacts right now; use Save to try again.",
+                     icon=":material/cloud_off:")
     return answer
 
 
 def run_assistant(question: str, turns: List[Dict[str, str]], attachments: Dict[str, str]) -> Dict[str, Any]:
+    ui.enforce_rate_limit()
     started = time.perf_counter()
     docs: List[Dict[str, Any]] = []
     if any(plugins.values()):
@@ -477,8 +508,14 @@ if prompt:
     render_question(user_message)
     try:
         answer = run_search(prompt, turns, attached) if kind == "search" else run_assistant(prompt, turns, attachments)
+    except ui.RateLimited as exc:
+        history.pop()
+        history.extend(replaced)
+        st.warning(str(exc), icon=":material/hourglass_top:", title="Slow down a little")
+        st.stop()
     except Exception as exc:
         history.pop()
+        history.extend(replaced)
         st.error(f"{exc.__class__.__name__}: {exc}", icon=":material/error:", title="The request failed")
         st.stop()
     history.append(answer)

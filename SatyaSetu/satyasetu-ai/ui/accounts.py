@@ -85,8 +85,13 @@ def _snapshot() -> Dict[str, Any]:
     return library.cached("users", "all", _load_rows)
 
 
+_baseline = threading.local()  # the records this thread's last _load() returned, as stored JSON
+
+
 def _load() -> List[User]:
-    return _snapshot()["users"]
+    users = _snapshot()["users"]
+    _baseline.records = {u["id"]: db.dumps(u) for u in users}
+    return users
 
 
 def user_columns(user: User) -> Dict[str, Any]:
@@ -99,21 +104,36 @@ def user_columns(user: User) -> Dict[str, Any]:
 
 
 def _save(users: List[User]) -> None:
-    """Make the users table match `users`: changed accounts are updated, new ones added, missing ones removed."""
-    with library._write_lock, db.db_conn() as conn:
+    """Write what the caller changed in the list it got from `_load()` (same thread, under `_lock`).
+
+    Only accounts the caller added, edited or removed are written. Rows this process has not seen (created on
+    another replica, or after this process cached the list) and rows it did not touch (perhaps newer elsewhere)
+    are left alone, so several app servers sharing one database never undo each other's changes.
+    Safe to retry (inserts check what is stored), so a dropped connection is retried once.
+    """
+    base: Dict[str, str] = dict(getattr(_baseline, "records", None) or {})
+    mine = {u["id"]: u for u in users}
+    changed = [u for uid, u in mine.items() if base.get(uid) != db.dumps(u)]
+    removed = [uid for uid in base if uid not in mine]
+    if not changed and not removed:
+        return
+
+    def _work(conn: sa.Connection) -> None:
         t = db.users
-        stored = {r.id: r.record for r in conn.execute(sa.select(t.c.id, t.c.record))}
-        keep = {u["id"] for u in users}
-        gone = [uid for uid in stored if uid not in keep]
-        if gone:
-            conn.execute(sa.delete(t).where(t.c.id.in_(gone)))
-        for user in users:
+        if removed:
+            conn.execute(sa.delete(t).where(t.c.id.in_(removed)))
+        ids = [u["id"] for u in changed]
+        stored = set(conn.execute(sa.select(t.c.id).where(t.c.id.in_(ids))).scalars()) if ids else set()
+        for user in changed:
             values = user_columns(user)
-            if user["id"] not in stored:
-                conn.execute(sa.insert(t).values(**values, seq=db.now_ns()))
-            elif values["record"] != stored[user["id"]]:
+            if user["id"] in stored:
                 conn.execute(sa.update(t).where(t.c.id == user["id"]).values(**values))
+            else:
+                conn.execute(sa.insert(t).values(**values, seq=db.now_ns()))
+
+    library._write(_work)
     library.invalidate("users")
+    _baseline.records = {uid: db.dumps(u) for uid, u in mine.items()}
 
 
 def public(user: User) -> User:
@@ -603,9 +623,17 @@ def avatar_path(user_id: str):
     path = _avatar_cache(user_id, version)
     if path.is_file():
         return path
-    with db.db_conn() as conn:
-        data = conn.execute(sa.select(db.users.c.avatar).where(db.users.c.id == user_id,
-                                                                db.users.c.avatar_version == version)).scalar()
+    def _read() -> Optional[bytes]:
+        with db.db_conn() as conn:
+            return conn.execute(sa.select(db.users.c.avatar).where(db.users.c.id == user_id,
+                                                                   db.users.c.avatar_version == version)).scalar()
+
+    try:
+        data = db.retry_once(_read)
+    except Exception as exc:
+        if db.is_transient(exc):
+            return None  # show the initials badge until the database answers again
+        raise
     if not data:
         return None
     _write_avatar_file(user_id, version, bytes(data))
@@ -655,8 +683,8 @@ def save_avatar(user_id: str, data: bytes) -> None:
 
 def _set_avatar(user_id: str, data: Optional[bytes]) -> None:
     version = db.now_ns() if data else None
-    with db.db_conn() as conn:
-        conn.execute(sa.update(db.users).where(db.users.c.id == user_id).values(avatar=data, avatar_version=version))
+    library._write(lambda conn: conn.execute(
+        sa.update(db.users).where(db.users.c.id == user_id).values(avatar=data, avatar_version=version)))
     library.invalidate("users")
     if data:
         _write_avatar_file(user_id, version, data)
