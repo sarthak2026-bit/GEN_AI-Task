@@ -6,14 +6,22 @@
                    hallucination checker)
 
 Usage (from the project root):
-    python -m src.evaluation.benchmark                    # all 15 questions, all systems
+    python -m src.evaluation.benchmark                    # all 33 questions, all systems
     python -m src.evaluation.benchmark --limit 5          # quick run
+    python -m src.evaluation.benchmark --category grounded_fact   # the original 15 single-fact questions
+    python -m src.evaluation.benchmark --category false_premise,ambiguous
+
+Question categories (data/eval_dataset.json, written by scripts/generate_sample_data.py):
+    grounded_fact  one fact on one page          cross_doc      needs both documents
+    web_fallback   needs public web facts        ambiguous      vague wording, several readings
+    false_premise  hallucination traps: the question assumes something the documents contradict or never say
     python -m src.evaluation.benchmark --skip-ragas       # only cheap lexical/retrieval metrics
 
 Outputs (in ./results):
     benchmark_results.csv   per-question answers, contexts and scores
     benchmark_summary.csv   mean score per system
     benchmark_summary.md    markdown table (paste into README)
+    benchmark_by_category.csv / .md   mean score per system and question category
     benchmark_runs.jsonl    raw runs as a Hugging Face `datasets` export
 """
 
@@ -109,13 +117,24 @@ def answer_token_recall(answer: str, ground_truth: str) -> float:
     return round(len(gt & ans) / len(gt), 4)
 
 
-def source_hit(docs: List[Dict], source: str, page: int) -> float:
-    """1.0 if the gold (source, page) is among the contexts used for the answer."""
-    for d in docs:
-        meta = d.get("metadata", {})
-        if meta.get("source") == source and int(meta.get("page") or 0) == int(page):
-            return 1.0
-    return 0.0
+def gold_refs(item: Dict) -> List[Dict]:
+    """The pages a good answer should draw on: `gold_refs`, else the single `source`/`page` of older datasets."""
+    refs = item.get("gold_refs")
+    if refs is None:
+        refs = [{"source": item.get("source"), "page": item.get("page")}]
+    return [r for r in refs if r.get("source") and r.get("page") is not None]
+
+
+def source_hit(docs: List[Dict], refs: List[Dict]) -> float:
+    """Share of the gold (source, page) pairs found among the contexts used for the answer.
+
+    NaN when the question has no gold page (web-only or "not in the documents" questions), so it is left out of
+    the averages instead of counting as a miss.
+    """
+    if not refs:
+        return float("nan")
+    seen = {(d.get("metadata", {}).get("source"), int(d.get("metadata", {}).get("page") or 0)) for d in docs}
+    return round(sum((r["source"], int(r["page"])) in seen for r in refs) / len(refs), 4)
 
 
 # Accept numbered citations ([1], [1, 3]) and the legacy "[file.pdf, Page N]" form.
@@ -194,13 +213,14 @@ def to_markdown(summary: pd.DataFrame) -> str:
     cols = list(summary.columns)
     lines = ["| " + " | ".join(cols) + " |", "|" + "|".join(["---"] * len(cols)) + "|"]
     for _, row in summary.iterrows():
-        lines.append("| " + " | ".join(row[c] if c == "system" else _fmt(row[c]) for c in cols) + " |")
+        lines.append("| " + " | ".join(str(row[c]) if c in ("system", "category") else _fmt(row[c]) for c in cols) + " |")
     return "\n".join(lines)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="SatyaSetu AI RAGAS benchmark")
     parser.add_argument("--limit", type=int, default=0, help="Evaluate only the first N questions")
+    parser.add_argument("--category", default="", help="Comma-separated categories to run, e.g. grounded_fact")
     parser.add_argument("--systems", default="naive,hybrid,satyasetu", help="Comma-separated: naive,hybrid,satyasetu")
     parser.add_argument("--skip-ragas", action="store_true", help="Skip RAGAS (no judge-LLM calls)")
     parser.add_argument("--sleep", type=float, default=1.5, help="Seconds to pause between questions (free-tier rate limits)")
@@ -211,6 +231,11 @@ def main() -> int:
         print("Eval dataset missing. Run: python scripts/generate_sample_data.py", file=sys.stderr)
         return 1
     items = json.loads(settings.eval_dataset_path.read_text(encoding="utf-8"))
+    for item in items:
+        item.setdefault("category", "grounded_fact")
+    if args.category:
+        wanted = {c.strip() for c in args.category.split(",") if c.strip()}
+        items = [i for i in items if i["category"] in wanted]
     if args.limit:
         items = items[: args.limit]
     systems = [s.strip() for s in args.systems.split(",") if s.strip() in RUNNERS]
@@ -231,20 +256,21 @@ def main() -> int:
                 {
                     "system": SYSTEMS[key],
                     "id": item["id"],
+                    "category": item["category"],
                     "question": item["question"],
                     "ground_truth": item["ground_truth"],
                     "answer": out["answer"],
                     "contexts": [d["content"] for d in out["docs"]],
                     "answer_token_recall": answer_token_recall(out["answer"], item["ground_truth"]),
-                    "gold_source_hit": source_hit(out["docs"], item["source"], item["page"]),
+                    "gold_source_hit": source_hit(out["docs"], gold_refs(item)),
                     "has_citation": has_citation(out["answer"]),
                     "self_corrections": out["retry_count"],
                     "latency_s": latency,
                     "error": error,
                 }
             )
-            print(f"  [{item['id']}] {latency:>5}s  recall={rows[-1]['answer_token_recall']:.2f}  "
-                  f"hit={rows[-1]['gold_source_hit']:.0f}  {error}")
+            print(f"  [{item['id']}] {item['category']:<13} {latency:>5}s  "
+                  f"recall={rows[-1]['answer_token_recall']:.2f}  hit={_fmt(rows[-1]['gold_source_hit'])}  {error}")
             time.sleep(args.sleep)
 
     df = pd.DataFrame(rows)
@@ -282,6 +308,9 @@ def main() -> int:
     summary.to_csv(out_dir / "benchmark_summary.csv", index=False)
     md = to_markdown(summary)
     (out_dir / "benchmark_summary.md").write_text(md + "\n", encoding="utf-8")
+    by_category = df.groupby(["system", "category"], sort=False)[metric_cols].mean(numeric_only=True).reset_index()
+    by_category.to_csv(out_dir / "benchmark_by_category.csv", index=False)
+    (out_dir / "benchmark_by_category.md").write_text(to_markdown(by_category) + "\n", encoding="utf-8")
 
     print("\n=== SatyaSetu AI Benchmark Summary ===")
     print(md)

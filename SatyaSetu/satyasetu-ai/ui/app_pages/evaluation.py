@@ -160,12 +160,17 @@ if settings.eval_dataset_path.exists():
         st.dataframe(
             load_eval_dataset(settings.eval_dataset_path.stat().st_mtime),
             hide_index=True,
+            column_order=["id", "category", "question", "ground_truth", "expected_behavior", "source", "page"],
             column_config={
                 "id": st.column_config.TextColumn("ID", width="small"),
+                "category": st.column_config.TextColumn("Category", help="grounded_fact: one fact on one page · "
+                                                        "cross_doc: needs both documents · web_fallback: needs the web · "
+                                                        "ambiguous: vague wording · false_premise: hallucination trap"),
+                "expected_behavior": st.column_config.TextColumn("Expected behaviour"),
                 "question": st.column_config.TextColumn("Question", width="large"),
                 "ground_truth": st.column_config.TextColumn("Ground truth", width="large"),
                 "source": st.column_config.TextColumn("Source"),
                 "page": st.column_config.NumberColumn("Page", width="small"),
             },
-            alt="The 15 evaluation questions with ground-truth answers and gold source pages",
+            alt="Evaluation questions by category, with ground-truth answers and gold source pages",
         )

@@ -10,7 +10,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/app/.cache/huggingface \
     QDRANT_PATH=/app/storage/qdrant_db \
-    BM25_PATH=/app/storage/bm25_index.pkl
+    BM25_PATH=/app/storage/bm25_index.pkl \
+    SATYASETU_LIBRARY_DIR=/app/storage/library
 
 WORKDIR /app
 

@@ -7,6 +7,7 @@ import streamlit as st
 import accounts
 import chat_engine
 import satya_ui as ui
+from src import db
 from src.config import llm_status
 
 st.title("Plugins", anchor=False)
@@ -60,6 +61,10 @@ rows = [
      if sso_ready else "Company sign-in with Google, Microsoft or any OpenID Connect provider.",
      sso_ready, sso_issue or "Add an [auth] section with your OpenID Connect client to the app's secrets "
                            "(.streamlit/secrets.toml, or App settings → Secrets on Streamlit Cloud)"),
+    (":material/database:", "Durable storage",
+     "Accounts, sessions, projects, teammates, automations, artifacts, usage and photos are kept in "
+     f"{db.describe()} and survive restarts.", db.is_postgres(),
+     "Add DATABASE_URL (for example a free Supabase Postgres) to the app's secrets"),
 ]
 for icon, name, description, ready, needs in rows:
     with st.container(border=True):

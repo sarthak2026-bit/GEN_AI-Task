@@ -7,7 +7,7 @@ Two ways to sign in:
   the console then offers "Continue with ..." via `st.login`. Identity comes
   from the provider and is kept in a signed cookie.
 * Local accounts (works offline, no setup): username + password stored in
-  `library/users.json`. Passwords are hashed with scrypt and a per-user salt,
+  the `users` table of the app database (src/db.py). Passwords are hashed with scrypt and a per-user salt,
   compared in constant time, and an account locks for 5 minutes after 5
   failed attempts.
 
@@ -42,7 +42,9 @@ import threading
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-import library
+import library  # also puts the repo root on sys.path for `src`
+import sqlalchemy as sa
+from src import db
 
 User = Dict[str, Any]
 
@@ -70,17 +72,48 @@ DEFAULT_PROFILE: Dict[str, Any] = {
 ROLES = ("admin", "member")
 
 
-def _users_file():
-    return library.library_dir() / "users.json"
+def _load_rows() -> Dict[str, Any]:
+    """{"users": [full records, sign-up order], "avatars": {user id: photo version}} from the users table."""
+    t = db.users
+    with db.db_conn() as conn:
+        rows = conn.execute(sa.select(t.c.id, t.c.record, t.c.avatar_version).order_by(t.c.seq, t.c.id)).all()
+    users = [u for u in (db.loads(r.record) for r in rows) if isinstance(u, dict) and u.get("id")]
+    return {"users": users, "avatars": {r.id: r.avatar_version for r in rows if r.avatar_version}}
+
+
+def _snapshot() -> Dict[str, Any]:
+    return library.cached("users", "all", _load_rows)
 
 
 def _load() -> List[User]:
-    users = library.read_json(_users_file(), [])
-    return [u for u in users if isinstance(u, dict) and u.get("id")] if isinstance(users, list) else []
+    return _snapshot()["users"]
+
+
+def user_columns(user: User) -> Dict[str, Any]:
+    """The users-table columns for an account record (the full record goes into `record`)."""
+    return {"id": user["id"], "username": library.text(user.get("username"), 64) or user["id"],
+            "email": library.text((user.get("email") or "").lower(), 255), "role": user.get("role") or "member",
+            "auth": library.text(user.get("auth"), 16) or "local", "sso_sub": library.text(user.get("sso_sub"), 255),
+            "created": library.text(user.get("created"), 32), "last_login": library.text(user.get("last_login"), 32),
+            "record": db.dumps(user)}
 
 
 def _save(users: List[User]) -> None:
-    library.write_json(_users_file(), users)
+    """Make the users table match `users`: changed accounts are updated, new ones added, missing ones removed."""
+    with library._write_lock, db.db_conn() as conn:
+        t = db.users
+        stored = {r.id: r.record for r in conn.execute(sa.select(t.c.id, t.c.record))}
+        keep = {u["id"] for u in users}
+        gone = [uid for uid in stored if uid not in keep]
+        if gone:
+            conn.execute(sa.delete(t).where(t.c.id.in_(gone)))
+        for user in users:
+            values = user_columns(user)
+            if user["id"] not in stored:
+                conn.execute(sa.insert(t).values(**values, seq=db.now_ns()))
+            elif values["record"] != stored[user["id"]]:
+                conn.execute(sa.update(t).where(t.c.id == user["id"]).values(**values))
+    library.invalidate("users")
 
 
 def public(user: User) -> User:
@@ -531,7 +564,7 @@ GUEST_PREFIX = "guest-"  # never matches library's id pattern, so a guest id can
 
 
 def guest_user() -> User:
-    """A fresh in-memory guest profile. It is never saved to users.json."""
+    """A fresh in-memory guest profile. It is never saved to the database."""
     stamp = library.now()
     return {"id": GUEST_PREFIX + library.new_id(), "username": "guest", "display_name": "Guest", "email": "",
             "role": "member", "auth": "guest", "is_guest": True, "created": stamp, "last_login": stamp,
@@ -542,12 +575,50 @@ def is_guest(user: Optional[User]) -> bool:
     return bool(user) and (bool(user.get("is_guest")) or str(user.get("id", "")).startswith(GUEST_PREFIX))
 
 
+def _avatar_dir():
+    return library.library_dir() / ".cache" / "avatars"  # local copies only; the photo itself is in the database
+
+
+def _avatar_cache(user_id: str, version: int):
+    return _avatar_dir() / f"{library.check_id(user_id)}-{version}.png"
+
+
+def _drop_avatar_cache(user_id: str, keep=None) -> None:
+    for old in _avatar_dir().glob(f"{library.check_id(user_id)}-*.png"):
+        if old != keep:
+            old.unlink(missing_ok=True)
+
+
 def avatar_path(user_id: str):
-    """Path of the user's profile photo, or None when they have not added one (guests never have one)."""
+    """Path of the user's profile photo, or None when they have not added one (guests never have one).
+
+    The photo lives in the database (users.avatar); this is a local copy, fetched again after a reboot.
+    """
     if str(user_id).startswith(GUEST_PREFIX):
         return None
-    path = library.library_dir() / "users" / library.check_id(user_id) / "avatar.png"
-    return path if path.is_file() else None
+    library.check_id(user_id)
+    version = _snapshot()["avatars"].get(user_id)
+    if not version:
+        return None
+    path = _avatar_cache(user_id, version)
+    if path.is_file():
+        return path
+    with db.db_conn() as conn:
+        data = conn.execute(sa.select(db.users.c.avatar).where(db.users.c.id == user_id,
+                                                                db.users.c.avatar_version == version)).scalar()
+    if not data:
+        return None
+    _write_avatar_file(user_id, version, bytes(data))
+    return path
+
+
+def _write_avatar_file(user_id: str, version: int, data: bytes) -> None:
+    path = _avatar_cache(user_id, version)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _drop_avatar_cache(user_id, keep=path)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
 
 
 def save_avatar(user_id: str, data: bytes) -> None:
@@ -577,17 +648,25 @@ def save_avatar(user_id: str, data: bytes) -> None:
     mask = Image.new("L", (AVATAR_PX * scale, AVATAR_PX * scale), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, AVATAR_PX * scale - 1, AVATAR_PX * scale - 1), fill=255)
     image.putalpha(mask.resize((AVATAR_PX, AVATAR_PX), Image.Resampling.LANCZOS))
-    folder = library.library_dir() / "users" / library.check_id(user_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / "avatar.tmp.png"
-    image.save(tmp, format="PNG", optimize=True)
-    tmp.replace(folder / "avatar.png")
+    out = io.BytesIO()
+    image.save(out, format="PNG", optimize=True)
+    _set_avatar(library.check_id(user_id), out.getvalue())
+
+
+def _set_avatar(user_id: str, data: Optional[bytes]) -> None:
+    version = db.now_ns() if data else None
+    with db.db_conn() as conn:
+        conn.execute(sa.update(db.users).where(db.users.c.id == user_id).values(avatar=data, avatar_version=version))
+    library.invalidate("users")
+    if data:
+        _write_avatar_file(user_id, version, data)
+    else:
+        _drop_avatar_cache(user_id)
 
 
 def remove_avatar(user_id: str) -> None:
-    path = avatar_path(user_id)
-    if path:
-        path.unlink(missing_ok=True)
+    if not str(user_id).startswith(GUEST_PREFIX):
+        _set_avatar(library.check_id(user_id), None)
 
 
 def initials(user: User) -> str:

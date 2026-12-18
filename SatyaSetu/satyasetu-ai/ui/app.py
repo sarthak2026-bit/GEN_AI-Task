@@ -30,6 +30,7 @@ try:
 except Exception:  # no secrets.toml locally - .env is used instead
     pass
 
+from src import db  # noqa: E402
 from src.config import APP_VERSION, llm_status  # noqa: E402
 
 import accounts  # noqa: E402
@@ -47,6 +48,31 @@ st.set_page_config(page_title="SatyaSetu AI", page_icon=str(ui.ASSETS / "icon.sv
 logo = "logo_dark.svg" if st.context.theme.type == "dark" else "logo_light.svg"
 st.logo(str(ui.ASSETS / logo), size="large", icon_image=str(ui.ASSETS / "icon.svg"))
 glass_theme.inject()
+
+
+@st.cache_resource(show_spinner="Opening your workspace...")
+def start_database(url: str) -> str:
+    """Once per server process: create any missing tables (src/db.py). Raises on failure, so nothing is cached
+    and the next run tries again."""
+    return db.init_db(url)
+
+
+# The workspace database (DATABASE_URL, else local SQLite) must be ready BEFORE anything reads or writes it -
+# sign-in, the scheduler, pages. If it can't be reached, stop here instead of starting with no accounts.
+try:
+    start_database(db.resolved_url())
+except db.DatabaseError as exc:
+    st.html("<style>[data-testid='stSidebar'] { display: none; }</style>")
+    with st.container(horizontal_alignment="center"):
+        st.space("large")
+        with st.container(width=480, gap="medium"):
+            st.markdown("## :material/cloud_off: SatyaSetu AI")
+            st.error("The workspace database can't be reached right now, so the app is waiting instead of "
+                     "starting empty. Nothing has been changed.", title="Database unavailable",
+                     icon=":material/database:")
+            st.caption(str(exc))
+            st.button("Try again", icon=":material/refresh:", type="primary", width="stretch")
+    st.stop()
 
 
 @st.cache_resource(show_spinner=False)

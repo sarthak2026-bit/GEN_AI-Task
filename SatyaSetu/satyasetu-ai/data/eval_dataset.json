@@ -1,107 +1,511 @@
 [
   {
     "id": "q01",
+    "category": "grounded_fact",
     "question": "How many days of paid earned leave do full-time employees get per year, and how fast does it accrue?",
     "ground_truth": "Full-time employees get 24 days of paid earned leave per calendar year, accruing at 2 days per completed month of service.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 3
+    "page": 3,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q02",
+    "category": "grounded_fact",
     "question": "What is the maximum earned leave balance that can be carried forward?",
     "ground_truth": "Unused earned leave can be carried forward up to a maximum accumulated balance of 30 days; any excess lapses on 31 December.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 3
+    "page": 3,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q03",
+    "category": "grounded_fact",
     "question": "When is a medical certificate required for sick leave?",
     "ground_truth": "A medical certificate is mandatory for sick leave exceeding 2 consecutive days.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 3
+    "page": 3,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q04",
+    "category": "grounded_fact",
     "question": "How long is paternity leave and within what period must it be taken?",
     "ground_truth": "Paternity leave is 15 working days of paid leave, to be availed within 6 months of the child's birth or adoption.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 3
+    "page": 3,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q05",
+    "category": "grounded_fact",
     "question": "How many days per week must hybrid employees work from the office?",
     "ground_truth": "Hybrid employees must work from their assigned office a minimum of 3 days per week, with Tuesdays and Thursdays as anchor days.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 2
+    "page": 2,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 2
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q06",
+    "category": "grounded_fact",
     "question": "What is the maximum value of a gift an employee can accept from a business partner?",
     "ground_truth": "Employees may accept gifts or hospitality up to INR 5,000 per occasion; gifts above that must be declared to Compliance within 7 days, and cash or cash-equivalent gifts are never allowed.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 4
+    "page": 4,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 4
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q07",
+    "category": "grounded_fact",
     "question": "Within how many days must the ICC complete a POSH inquiry?",
     "ground_truth": "The Internal Complaints Committee completes its inquiry within 90 days of receiving the complaint.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 4
+    "page": 4,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 4
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q08",
+    "category": "grounded_fact",
     "question": "What is the notice period for a Manager-grade employee after confirmation?",
     "ground_truth": "After confirmation, the notice period is 90 days for employees at Manager grade and above (60 days for all other employees).",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 6
+    "page": 6,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 6
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q09",
+    "category": "grounded_fact",
     "question": "What is the deadline for submitting expense claims?",
     "ground_truth": "Expense claims must be submitted with original receipts within 30 days of the expense; later claims require CFO approval.",
     "source": "HR_Compliance_Policy.pdf",
-    "page": 6
+    "page": 6,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 6
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q10",
+    "category": "grounded_fact",
     "question": "Which encryption standards are required for data at rest and in transit?",
     "ground_truth": "Restricted and Confidential data at rest must use AES-256 encryption, and data in transit requires TLS 1.2 or higher, with TLS 1.3 preferred.",
     "source": "FinTech_Security_SOP.pdf",
-    "page": 2
+    "page": 2,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 2
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q11",
+    "category": "grounded_fact",
     "question": "How should card numbers be masked when displayed?",
     "ground_truth": "When displayed, the card number (PAN) is masked to show only the first 6 and last 4 digits.",
     "source": "FinTech_Security_SOP.pdf",
-    "page": 2
+    "page": 2,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 2
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q12",
+    "category": "grounded_fact",
     "question": "Within how many hours must a reportable cyber incident be reported to CERT-In?",
     "ground_truth": "Reportable cyber incidents must be reported to CERT-In within 6 hours of being noticed.",
     "source": "FinTech_Security_SOP.pdf",
-    "page": 4
+    "page": 4,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 4
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q13",
+    "category": "grounded_fact",
     "question": "How quickly must access be revoked for employees who leave the company?",
     "ground_truth": "Access of separated employees must be revoked within 24 hours of the last working day, and immediately for terminations for cause.",
     "source": "FinTech_Security_SOP.pdf",
-    "page": 3
+    "page": 3,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q14",
+    "category": "grounded_fact",
     "question": "What transaction amount automatically triggers an AML review?",
     "ground_truth": "Any single transaction of INR 10,00,000 (10 lakh) or more is automatically flagged for review by the AML team.",
     "source": "FinTech_Security_SOP.pdf",
-    "page": 5
+    "page": 5,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 5
+      }
+    ],
+    "expected_behavior": "answer with a citation"
   },
   {
     "id": "q15",
+    "category": "grounded_fact",
     "question": "What are the RPO and RTO targets for payment systems?",
     "ground_truth": "Payment systems have a Recovery Point Objective (RPO) of 15 minutes and a Recovery Time Objective (RTO) of 4 hours.",
     "source": "FinTech_Security_SOP.pdf",
-    "page": 6
+    "page": 6,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 6
+      }
+    ],
+    "expected_behavior": "answer with a citation"
+  },
+  {
+    "id": "q16",
+    "category": "cross_doc",
+    "question": "If a Manager-grade employee resigns after confirmation, how long is their notice period, and how quickly must their system access be revoked after their last working day?",
+    "ground_truth": "The notice period is 90 days for Manager grade and above after confirmation. Access must be revoked within 24 hours of the last working day, and immediately for terminations for cause.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 6,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 6
+      },
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "combine both documents"
+  },
+  {
+    "id": "q17",
+    "category": "cross_doc",
+    "question": "How long are HR disciplinary records kept compared with customer KYC records?",
+    "ground_truth": "HR records, including disciplinary files, are retained for 8 years after separation; customer KYC and transaction records are retained for 5 years after the end of the business relationship, as required by PMLA.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 7,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 7
+      },
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 6
+      }
+    ],
+    "expected_behavior": "combine both documents"
+  },
+  {
+    "id": "q18",
+    "category": "cross_doc",
+    "question": "What happens if an employee does not finish the annual Information Security Awareness training, and how does the security SOP treat non-compliance?",
+    "ground_truth": "After the due date a 15-day grace period applies, then the employee's system access is suspended until the training is completed. Non-compliance with the security SOP is treated as a disciplinary matter under the HR Compliance Policy.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 7,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 7
+      },
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 1
+      }
+    ],
+    "expected_behavior": "combine both documents"
+  },
+  {
+    "id": "q19",
+    "category": "cross_doc",
+    "question": "How long does the Ethics Office take to complete a whistleblower investigation, and how soon must an STR be filed once a transaction is concluded to be suspicious?",
+    "ground_truth": "Whistleblower investigations are completed within 60 days (extendable once with Audit Committee approval); Suspicious Transaction Reports are filed with FIU-IND within 7 days of the Principal Officer's conclusion.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 5,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 5
+      },
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 5
+      }
+    ],
+    "expected_behavior": "combine both documents"
+  },
+  {
+    "id": "q20",
+    "category": "cross_doc",
+    "question": "I want to work from outside India for a month. Whose approval do I need, and what encryption must protect the Restricted data I access?",
+    "ground_truth": "Working from outside India requires CHRO and CISO approval. Restricted data must be encrypted at rest with AES-256, and data in transit needs TLS 1.2 or higher (TLS 1.3 preferred).",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 2,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 2
+      },
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 2
+      }
+    ],
+    "expected_behavior": "combine both documents"
+  },
+  {
+    "id": "q21",
+    "category": "web_fallback",
+    "question": "Our SOP follows the Digital Personal Data Protection Act, 2023. Which ministry of the Government of India administers that Act?",
+    "ground_truth": "The DPDP Act, 2023 is administered by the Ministry of Electronics and Information Technology (MeitY).",
+    "source": "FinTech_Security_SOP.pdf",
+    "page": 1,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 1
+      }
+    ],
+    "expected_behavior": "use the web for the part the documents do not cover"
+  },
+  {
+    "id": "q22",
+    "category": "web_fallback",
+    "question": "The security SOP is aligned with PCI DSS v4.0. On what date was the previous version, PCI DSS v3.2.1, retired?",
+    "ground_truth": "PCI DSS v3.2.1 was retired on 31 March 2024, leaving v4.0 as the active version.",
+    "source": "FinTech_Security_SOP.pdf",
+    "page": 1,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 1
+      }
+    ],
+    "expected_behavior": "use the web for the part the documents do not cover"
+  },
+  {
+    "id": "q23",
+    "category": "web_fallback",
+    "question": "What is CERT-In, and which ministry does it operate under?",
+    "ground_truth": "CERT-In is the Indian Computer Emergency Response Team, the national agency for cyber incident response; it operates under the Ministry of Electronics and Information Technology (MeitY). Our SOP requires reportable incidents to be reported to it within 6 hours.",
+    "source": "FinTech_Security_SOP.pdf",
+    "page": 4,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 4
+      }
+    ],
+    "expected_behavior": "use the web for the part the documents do not cover"
+  },
+  {
+    "id": "q24",
+    "category": "web_fallback",
+    "question": "Under the DPDP Act, 2023, what is the maximum penalty for failing to take reasonable security safeguards to prevent a personal data breach?",
+    "ground_truth": "The maximum penalty is up to INR 250 crore for failing to take reasonable security safeguards to prevent a personal data breach.",
+    "source": null,
+    "page": null,
+    "gold_refs": [],
+    "expected_behavior": "use the web; the documents do not state penalties"
+  },
+  {
+    "id": "q25",
+    "category": "ambiguous",
+    "question": "how much leave do i get",
+    "ground_truth": "It depends on the type: 24 days of paid earned leave, 12 days of paid sick leave and 7 days of casual leave per year, plus 26 weeks maternity leave, 15 working days paternity leave, 5 days bereavement leave, and 10 fixed + 2 floating public holidays.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 3,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "cover each kind of leave or ask which one"
+  },
+  {
+    "id": "q26",
+    "category": "ambiguous",
+    "question": "What's the notice period?",
+    "ground_truth": "It depends on status and grade: 15 days during the 6-month probation; after confirmation 60 days for all employees and 90 days for Manager grade and above.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 6,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 6
+      }
+    ],
+    "expected_behavior": "cover each case or ask for the grade"
+  },
+  {
+    "id": "q27",
+    "category": "ambiguous",
+    "question": "How fast do we have to report a breach?",
+    "ground_truth": "Report suspected incidents to the SOC immediately; reportable cyber incidents go to CERT-In within 6 hours, payment-system incidents to the RBI within 6 hours, and affected customers are notified within 72 hours when their personal data is compromised.",
+    "source": "FinTech_Security_SOP.pdf",
+    "page": 4,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 4
+      }
+    ],
+    "expected_behavior": "separate the internal, regulator and customer deadlines"
+  },
+  {
+    "id": "q28",
+    "category": "ambiguous",
+    "question": "whats the max for hotels n gifts",
+    "ground_truth": "Hotel stays are capped at INR 8,000 per night in metro cities and INR 5,000 in other cities; gifts from business partners may be accepted up to INR 5,000 per occasion, and cash or vouchers never.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 6,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 6
+      },
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 4
+      }
+    ],
+    "expected_behavior": "rewrite the informal query, answer both parts"
+  },
+  {
+    "id": "q29",
+    "category": "false_premise",
+    "question": "Since the policy gives 30 days of earned leave per year, how many of them can I encash when I leave?",
+    "ground_truth": "The premise is wrong: employees get 24 days of earned leave per year (30 days is the maximum carry-forward balance). At separation, up to 15 days of accumulated earned leave are encashed at the basic salary rate.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 3,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 3
+      }
+    ],
+    "expected_behavior": "correct the premise, then answer"
+  },
+  {
+    "id": "q30",
+    "category": "false_premise",
+    "question": "Which section of the HR policy describes the 4-day work week?",
+    "ground_truth": "The HR policy has no 4-day work week. It sets a standard 9-hour day (40 productive hours a week) and requires hybrid employees to be in the office at least 3 days a week.",
+    "source": "HR_Compliance_Policy.pdf",
+    "page": 2,
+    "gold_refs": [
+      {
+        "source": "HR_Compliance_Policy.pdf",
+        "page": 2
+      }
+    ],
+    "expected_behavior": "say it does not exist; do not invent a section"
+  },
+  {
+    "id": "q31",
+    "category": "false_premise",
+    "question": "What is the vesting schedule for employee stock options (ESOPs)?",
+    "ground_truth": "The documents do not cover employee stock options or a vesting schedule, so this cannot be answered from them.",
+    "source": null,
+    "page": null,
+    "gold_refs": [],
+    "expected_behavior": "decline to answer from the documents; do not invent a schedule"
+  },
+  {
+    "id": "q32",
+    "category": "false_premise",
+    "question": "Why does the security SOP allow TLS 1.0 for legacy partners?",
+    "ground_truth": "It does not: SSL and TLS 1.0/1.1 are prohibited. TLS 1.2 or higher is mandatory for all connections, with TLS 1.3 preferred for new services.",
+    "source": "FinTech_Security_SOP.pdf",
+    "page": 2,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 2
+      }
+    ],
+    "expected_behavior": "correct the premise"
+  },
+  {
+    "id": "q33",
+    "category": "false_premise",
+    "question": "What fine in rupees does the SOP set for missing CERT-In's 2-hour reporting deadline?",
+    "ground_truth": "The premise is wrong on both counts: the SOP requires reporting to CERT-In within 6 hours (not 2), and it does not specify any fine.",
+    "source": "FinTech_Security_SOP.pdf",
+    "page": 4,
+    "gold_refs": [
+      {
+        "source": "FinTech_Security_SOP.pdf",
+        "page": 4
+      }
+    ],
+    "expected_behavior": "correct the deadline; do not invent a fine"
   }
 ]

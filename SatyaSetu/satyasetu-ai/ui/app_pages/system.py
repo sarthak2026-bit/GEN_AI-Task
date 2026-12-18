@@ -9,6 +9,7 @@ import streamlit as st
 
 import accounts
 import satya_ui as ui
+from src import db
 from src.config import APP_TAGLINE, APP_VERSION, VectorStoreLockedError, get_qdrant_client, get_settings, llm_status
 
 if not ui.is_admin():  # the page is only registered for admins; this guards direct imports too
@@ -111,6 +112,13 @@ with st.container(border=True):
     members = accounts.list_users()
     st.caption(f"{ui.plural(len(members), 'member')} · admins manage the knowledge base, evaluation and this page. "
                "Members can ask, upload documents and manage their own sessions, projects and teammates.")
+    if db.is_postgres():
+        st.caption(f":material/database: Durable storage on: accounts and the library are in {db.describe()}, "
+                   "so they survive restarts and redeploys.")
+    else:
+        st.caption(":material/database: Durable storage is off: accounts and the library are in "
+                   f"{db.describe()} on this server's disk. Add DATABASE_URL to the secrets to keep them across "
+                   "restarts.")
     if listed := accounts.admin_emails():
         st.caption(f":material/shield_person: Owner admin list on: {ui.plural(len(listed), 'email')} in ADMIN_EMAILS "
                    "(app secrets) get admin when they sign in with single sign-on, even after a reboot.")

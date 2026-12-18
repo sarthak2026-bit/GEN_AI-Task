@@ -296,7 +296,7 @@ def refresh_user() -> None:
 
 def update_profile(*, display_name: Optional[str] = None, email: Optional[str] = None,
                    profile_fields: Optional[Dict[str, Any]] = None) -> None:
-    """Save account fields: to users.json for members, to the session only for guests."""
+    """Save account fields: to the database for members, to the session only for guests."""
     import accounts
 
     fields: Dict[str, Any] = {}
@@ -322,12 +322,10 @@ def update_profile(*, display_name: Optional[str] = None, email: Optional[str] =
 def threads() -> Dict[str, library.Thread]:
     """Session id -> session, most recently active last.
 
-    Reloaded when the sessions folder changes on disk (e.g. an automation ran in the background).
+    Reloaded when the saved sessions may have changed (e.g. an automation ran in the background).
     """
-    base = lib().base
-    folder = base / "threads" if base is not None else None  # guests: nothing on disk
-    mtime = folder.stat().st_mtime if folder is not None and folder.exists() else 0.0
-    if "threads" not in st.session_state or st.session_state.get("threads_mtime") != mtime:
+    version = lib().threads_version()
+    if "threads" not in st.session_state or st.session_state.get("threads_version") != version:
         loaded = {t["id"]: t for t in lib().list_threads()}
         previous = st.session_state.get("threads") or {}
         for tid, t in previous.items():
@@ -337,7 +335,7 @@ def threads() -> Dict[str, library.Thread]:
         if open_id in previous:
             loaded[open_id] = previous[open_id]  # the open session's in-memory copy is the newest
         st.session_state.threads = loaded
-        st.session_state.threads_mtime = mtime
+        st.session_state.threads_version = version
     return st.session_state.threads
 
 

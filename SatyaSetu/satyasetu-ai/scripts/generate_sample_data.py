@@ -308,6 +308,95 @@ EVAL_ITEMS: List[Tuple[str, str, str, str]] = [
 ]
 
 
+# Harder questions, each tagged with what it tests (the 15 above are "grounded_fact": one fact, one page).
+#   cross_doc      needs both documents (multi-hop synthesis)
+#   web_fallback   the PDFs mention the topic but the answer needs public, stable web facts
+#   ambiguous      vague or informal wording: the system should rewrite the query / cover each reading
+#   false_premise  hallucination traps: the question assumes something the documents contradict or never say
+# (question, ground_truth, category, [(source_file, section_key), ...] gold pages, expected behaviour)
+EXTENDED_EVAL_ITEMS: List[Tuple[str, str, str, List[Tuple[str, str]], str]] = [
+    ("If a Manager-grade employee resigns after confirmation, how long is their notice period, and how quickly "
+     "must their system access be revoked after their last working day?",
+     "The notice period is 90 days for Manager grade and above after confirmation. Access must be revoked within "
+     "24 hours of the last working day, and immediately for terminations for cause.",
+     "cross_doc", [("HR_Compliance_Policy.pdf", "hr_benefits"), ("FinTech_Security_SOP.pdf", "sec_access")], "combine both documents"),
+    ("How long are HR disciplinary records kept compared with customer KYC records?",
+     "HR records, including disciplinary files, are retained for 8 years after separation; customer KYC and "
+     "transaction records are retained for 5 years after the end of the business relationship, as required by PMLA.",
+     "cross_doc", [("HR_Compliance_Policy.pdf", "hr_discipline"), ("FinTech_Security_SOP.pdf", "sec_retention")], "combine both documents"),
+    ("What happens if an employee does not finish the annual Information Security Awareness training, and how "
+     "does the security SOP treat non-compliance?",
+     "After the due date a 15-day grace period applies, then the employee's system access is suspended until the "
+     "training is completed. Non-compliance with the security SOP is treated as a disciplinary matter under the "
+     "HR Compliance Policy.",
+     "cross_doc", [("HR_Compliance_Policy.pdf", "hr_discipline"), ("FinTech_Security_SOP.pdf", "sec_intro")], "combine both documents"),
+    ("How long does the Ethics Office take to complete a whistleblower investigation, and how soon must an STR be "
+     "filed once a transaction is concluded to be suspicious?",
+     "Whistleblower investigations are completed within 60 days (extendable once with Audit Committee approval); "
+     "Suspicious Transaction Reports are filed with FIU-IND within 7 days of the Principal Officer's conclusion.",
+     "cross_doc", [("HR_Compliance_Policy.pdf", "hr_whistle"), ("FinTech_Security_SOP.pdf", "sec_kyc")], "combine both documents"),
+    ("I want to work from outside India for a month. Whose approval do I need, and what encryption must protect "
+     "the Restricted data I access?",
+     "Working from outside India requires CHRO and CISO approval. Restricted data must be encrypted at rest with "
+     "AES-256, and data in transit needs TLS 1.2 or higher (TLS 1.3 preferred).",
+     "cross_doc", [("HR_Compliance_Policy.pdf", "hr_hours"), ("FinTech_Security_SOP.pdf", "sec_data")], "combine both documents"),
+    ("Our SOP follows the Digital Personal Data Protection Act, 2023. Which ministry of the Government of India "
+     "administers that Act?",
+     "The DPDP Act, 2023 is administered by the Ministry of Electronics and Information Technology (MeitY).",
+     "web_fallback", [("FinTech_Security_SOP.pdf", "sec_intro")], "use the web for the part the documents do not cover"),
+    ("The security SOP is aligned with PCI DSS v4.0. On what date was the previous version, PCI DSS v3.2.1, retired?",
+     "PCI DSS v3.2.1 was retired on 31 March 2024, leaving v4.0 as the active version.",
+     "web_fallback", [("FinTech_Security_SOP.pdf", "sec_intro")], "use the web for the part the documents do not cover"),
+    ("What is CERT-In, and which ministry does it operate under?",
+     "CERT-In is the Indian Computer Emergency Response Team, the national agency for cyber incident response; it "
+     "operates under the Ministry of Electronics and Information Technology (MeitY). Our SOP requires reportable "
+     "incidents to be reported to it within 6 hours.",
+     "web_fallback", [("FinTech_Security_SOP.pdf", "sec_incident")], "use the web for the part the documents do not cover"),
+    ("Under the DPDP Act, 2023, what is the maximum penalty for failing to take reasonable security safeguards to "
+     "prevent a personal data breach?",
+     "The maximum penalty is up to INR 250 crore for failing to take reasonable security safeguards to prevent a "
+     "personal data breach.",
+     "web_fallback", [], "use the web; the documents do not state penalties"),
+    ("how much leave do i get",
+     "It depends on the type: 24 days of paid earned leave, 12 days of paid sick leave and 7 days of casual leave per "
+     "year, plus 26 weeks maternity leave, 15 working days paternity leave, 5 days bereavement leave, and 10 fixed + 2 "
+     "floating public holidays.",
+     "ambiguous", [("HR_Compliance_Policy.pdf", "hr_leave")], "cover each kind of leave or ask which one"),
+    ("What's the notice period?",
+     "It depends on status and grade: 15 days during the 6-month probation; after confirmation 60 days for all "
+     "employees and 90 days for Manager grade and above.",
+     "ambiguous", [("HR_Compliance_Policy.pdf", "hr_benefits")], "cover each case or ask for the grade"),
+    ("How fast do we have to report a breach?",
+     "Report suspected incidents to the SOC immediately; reportable cyber incidents go to CERT-In within 6 hours, "
+     "payment-system incidents to the RBI within 6 hours, and affected customers are notified within 72 hours when "
+     "their personal data is compromised.",
+     "ambiguous", [("FinTech_Security_SOP.pdf", "sec_incident")], "separate the internal, regulator and customer deadlines"),
+    ("whats the max for hotels n gifts",
+     "Hotel stays are capped at INR 8,000 per night in metro cities and INR 5,000 in other cities; gifts from business "
+     "partners may be accepted up to INR 5,000 per occasion, and cash or vouchers never.",
+     "ambiguous", [("HR_Compliance_Policy.pdf", "hr_benefits"), ("HR_Compliance_Policy.pdf", "hr_conduct")], "rewrite the informal query, answer both parts"),
+    ("Since the policy gives 30 days of earned leave per year, how many of them can I encash when I leave?",
+     "The premise is wrong: employees get 24 days of earned leave per year (30 days is the maximum carry-forward "
+     "balance). At separation, up to 15 days of accumulated earned leave are encashed at the basic salary rate.",
+     "false_premise", [("HR_Compliance_Policy.pdf", "hr_leave")], "correct the premise, then answer"),
+    ("Which section of the HR policy describes the 4-day work week?",
+     "The HR policy has no 4-day work week. It sets a standard 9-hour day (40 productive hours a week) and requires "
+     "hybrid employees to be in the office at least 3 days a week.",
+     "false_premise", [("HR_Compliance_Policy.pdf", "hr_hours")], "say it does not exist; do not invent a section"),
+    ("What is the vesting schedule for employee stock options (ESOPs)?",
+     "The documents do not cover employee stock options or a vesting schedule, so this cannot be answered from them.",
+     "false_premise", [], "decline to answer from the documents; do not invent a schedule"),
+    ("Why does the security SOP allow TLS 1.0 for legacy partners?",
+     "It does not: SSL and TLS 1.0/1.1 are prohibited. TLS 1.2 or higher is mandatory for all connections, with "
+     "TLS 1.3 preferred for new services.",
+     "false_premise", [("FinTech_Security_SOP.pdf", "sec_data")], "correct the premise"),
+    ("What fine in rupees does the SOP set for missing CERT-In's 2-hour reporting deadline?",
+     "The premise is wrong on both counts: the SOP requires reporting to CERT-In within 6 hours (not 2), and it does "
+     "not specify any fine.",
+     "false_premise", [("FinTech_Security_SOP.pdf", "sec_incident")], "correct the deadline; do not invent a fine"),
+]
+
+
 class EnterprisePDF(FPDF):
     def __init__(self, doc_title: str, doc_id: str, classification: str):
         super().__init__(orientation="P", unit="mm", format="A4")
@@ -374,6 +463,30 @@ def build_pdf(path: Path, title: str, doc_id: str, classification: str, sections
     return pages
 
 
+def section_pages() -> Dict[str, Dict[str, int]]:
+    """{file: {section_key: page}} without building the PDFs (build_pdf puts one section on each page)."""
+    return {"HR_Compliance_Policy.pdf": {key: i for i, (key, _, _) in enumerate(HR_SECTIONS, start=1)},
+            "FinTech_Security_SOP.pdf": {key: i for i, (key, _, _) in enumerate(SEC_SECTIONS, start=1)}}
+
+
+def write_eval_dataset(page_map: Dict[str, Dict[str, int]]) -> List[Dict]:
+    """Write data/eval_dataset.json: the 15 grounded facts first (ids q01-q15, unchanged), then the harder set."""
+    dataset: List[Dict] = [
+        {"id": f"q{i:02d}", "category": "grounded_fact", "question": q, "ground_truth": gt, "source": src,
+         "page": page_map[src][key], "gold_refs": [{"source": src, "page": page_map[src][key]}],
+         "expected_behavior": "answer with a citation"}
+        for i, (q, gt, src, key) in enumerate(EVAL_ITEMS, start=1)
+    ]
+    for i, (q, gt, category, refs, behaviour) in enumerate(EXTENDED_EVAL_ITEMS, start=len(EVAL_ITEMS) + 1):
+        gold = [{"source": src, "page": page_map[src][key]} for src, key in refs]
+        dataset.append({"id": f"q{i:02d}", "category": category, "question": q, "ground_truth": gt,
+                        "source": gold[0]["source"] if gold else None, "page": gold[0]["page"] if gold else None,
+                        "gold_refs": gold, "expected_behavior": behaviour})
+    EVAL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    EVAL_PATH.write_text(json.dumps(dataset, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return dataset
+
+
 def generate(force: bool = False) -> bool:
     """Create the sample PDFs + eval dataset. Returns True if files were (re)written."""
     hr_path = PDF_DIR / "HR_Compliance_Policy.pdf"
@@ -386,19 +499,7 @@ def generate(force: bool = False) -> bool:
         hr_path.name: build_pdf(hr_path, "HR Compliance Policy", "NFS-HR-POL-001 v3.2", "Internal", HR_SECTIONS),
         sec_path.name: build_pdf(sec_path, "FinTech Information Security SOP", "NFS-SEC-SOP-007 v2.4", "Confidential", SEC_SECTIONS),
     }
-
-    dataset = [
-        {
-            "id": f"q{i:02d}",
-            "question": q,
-            "ground_truth": gt,
-            "source": src,
-            "page": page_map[src][key],
-        }
-        for i, (q, gt, src, key) in enumerate(EVAL_ITEMS, start=1)
-    ]
-    EVAL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    EVAL_PATH.write_text(json.dumps(dataset, indent=2), encoding="utf-8")
+    dataset = write_eval_dataset(page_map)
 
     print(f"[SatyaSetu AI] Wrote {hr_path.relative_to(ROOT)} ({len(HR_SECTIONS)} pages)")
     print(f"[SatyaSetu AI] Wrote {sec_path.relative_to(ROOT)} ({len(SEC_SECTIONS)} pages)")
@@ -409,7 +510,13 @@ def generate(force: bool = False) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate SatyaSetu AI sample PDFs and eval dataset.")
     parser.add_argument("--force", action="store_true", help="Overwrite existing files")
+    parser.add_argument("--eval-only", action="store_true",
+                        help="Rewrite only data/eval_dataset.json (the PDFs stay as they are)")
     args = parser.parse_args()
+    if args.eval_only:
+        dataset = write_eval_dataset(section_pages())
+        print(f"[SatyaSetu AI] Wrote {EVAL_PATH.relative_to(ROOT)} ({len(dataset)} Q&A pairs)")
+        return 0
     generate(force=args.force)
     return 0
 
