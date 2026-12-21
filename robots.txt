@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://sarthak2026-bit.github.io/GEN_AI-Task/sitemap.xml
