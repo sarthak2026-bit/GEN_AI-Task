@@ -35,10 +35,18 @@ def leave_guest(create_account: bool = False) -> None:
 def _guest_entry() -> None:
     with st.container(key="guest_entry", gap="xsmall"):
         if st.button("Continue as Guest", icon=":material/rocket_launch:", type="secondary", width="stretch",
-                     key="guest_go", help="Opens the app without an account."):
+                     key="guest_go", help="Opens the app without an account. Nothing is saved after you leave."):
             enter_guest()
-        st.caption(":material/bolt: Try all features instantly — no sign-up required. "
-                   "Guest activity is temporary for this session.")
+        st.caption(":material/bolt: No sign-up required · temporary session", text_alignment="center")
+
+
+def _sso_unavailable(label: str) -> None:
+    """An [auth] section exists but cannot work yet: say so quietly instead of silently dropping the button.
+    The exact problem is shown to admins on the Plugins page, not to every visitor."""
+    what = f"{label} sign-in" if label in ("Google", "Microsoft") else "Single sign-on"
+    with st.container(key="sso_unavailable"):
+        st.caption(f":material/info: {what} isn't available right now: its setup is incomplete. "
+                   "A workspace admin can see what to fix on the Plugins page.", text_alignment="center")
 
 
 def _sso_entry(provider: str) -> None:
@@ -61,10 +69,9 @@ def _sso_entry(provider: str) -> None:
 
 def sso_problem(message: str) -> None:
     """Signed in at the provider, but no SatyaSetu account could be opened: explain, and offer a way back."""
-    with st.container(horizontal_alignment="center"):
-        st.space("large")
-        with st.container(width=440, gap="medium"):
-            st.markdown("## :material/verified_user: SatyaSetu AI")
+    with st.container(horizontal_alignment="center", key="auth_page"):
+        with st.container(key="auth_card", width=460, gap="medium"):
+            _brand()
             st.error(message, icon=":material/error:")
             # st.logout ends the SatyaSetu session only; the browser may stay signed in to the provider, and its
             # account chooser (prompt=select_account) lets the user pick another account next time.
@@ -126,84 +133,112 @@ def forgot_password() -> None:
                "**System** page (Members).")
 
 
+SIGN_IN_TAB = ":material/login: Sign in"
+SIGN_UP_TAB = ":material/person_add: Create account"
+
+
+def _brand() -> None:
+    with st.container(key="auth_brand", gap="xxsmall", horizontal_alignment="center"):
+        st.markdown("## :material/verified_user: SatyaSetu AI", text_alignment="center", anchors=False)
+        st.caption("Bridge of Truth · verified answers from your enterprise knowledge", text_alignment="center")
+
+
+def _divider(text: str) -> None:
+    with st.container(key="auth_or", horizontal=True, vertical_alignment="center", gap="small"):
+        st.html('<div class="auth-or-line"></div>')
+        st.caption(text, width="content")
+        st.html('<div class="auth-or-line"></div>')
+
+
+def _sign_in_form(first_run: bool, provider_label: str) -> None:
+    if first_run:
+        # Never hide Sign in: on a fresh database (e.g. a Cloud reboot without DATABASE_URL) returning users
+        # still look for it, so explain instead.
+        alt = f", or continue with {provider_label}" if provider_label else ""
+        st.caption(f":material/info: No accounts exist on this workspace yet. Create one in the **Create account** "
+                   f"tab{alt}.")
+    with st.form("sign_in", border=False):
+        username = st.text_input("Username", autocomplete="username", max_chars=32, key="signin_username")
+        password = st.text_input("Password", type="password", autocomplete="current-password", max_chars=128,
+                                 key="signin_password")
+        if st.form_submit_button("Sign in", type="primary", icon=":material/login:", width="stretch"):
+            user, error = accounts.authenticate(username, password)
+            if user:
+                _signed_in(user)
+            time.sleep(FAIL_DELAY_S)
+            st.error(error, icon=":material/error:")
+    if st.button("Forgot password?", type="tertiary", icon=":material/help:", key="forgot_password"):
+        forgot_password()
+
+
+def _sign_up_form(first_run: bool, admin_listed: bool) -> None:
+    if first_run and not admin_listed:
+        # Classic rule without ADMIN_EMAILS: the first account becomes the admin. Said once, quietly.
+        st.caption(":material/shield_person: The first account on this workspace becomes its admin.")
+    with st.form("sign_up", border=False):
+        name_col, user_col = st.columns(2, gap="small")
+        display = name_col.text_input("Full name", max_chars=60, autocomplete="name", key="signup_name")
+        username = user_col.text_input("Username", max_chars=32, autocomplete="username", key="signup_username",
+                                       help="3-32 characters: lowercase letters, numbers, '.', '_' or '-'.")
+        email = st.text_input("Work email (optional)", max_chars=120, autocomplete="email", key="signup_email")
+        pass_col, confirm_col = st.columns(2, gap="small")
+        password = pass_col.text_input("Password", type="password", max_chars=128, autocomplete="new-password",
+                                       key="signup_password",
+                                       help=f"At least {accounts.MIN_PASSWORD} characters with a letter and a number.")
+        confirm = confirm_col.text_input("Confirm password", type="password", max_chars=128,
+                                         autocomplete="new-password", key="signup_confirm")
+        if st.form_submit_button("Create account", type="primary", icon=":material/person_add:", width="stretch"):
+            if password != confirm:
+                st.error("The passwords do not match.", icon=":material/error:")
+            else:
+                try:
+                    user = accounts.create_user(username, password, display, email)
+                except ValueError as exc:
+                    st.error(str(exc), icon=":material/error:")
+                else:
+                    _show_recovery_code(user, accounts.new_recovery_code(user["id"]),
+                                        "Your account is ready. If you ever forget your password, this "
+                                        "code lets you reset it from the sign-in screen.")
+
+
 def render() -> None:
+    """The sign-in screen: one centered glass card with the brand, quick access (Google, Guest), then the
+    Sign in | Create account tabs, which are always both shown."""
     pending = st.session_state.get("pending_recovery")
-    with st.container(horizontal_alignment="center"):
-        st.space("large")
-        with st.container(width=440, gap="medium"):
-            st.markdown("## :material/verified_user: SatyaSetu AI")
-            st.caption("Bridge of Truth · verified answers from your enterprise knowledge")
+    with st.container(horizontal_alignment="center", key="auth_page"):
+        with st.container(key="auth_card", width=460, gap="small"):
+            _brand()
             if pending:
                 _recovery_screen(pending)
                 return
 
             provider = accounts.sso_provider()
+            sso_state, _ = accounts.sso_status()
+            provider_label = accounts.sso_label() if provider else ""
             if provider:
                 _sso_entry(provider)
+            elif sso_state == "incomplete":
+                _sso_unavailable(accounts.sso_intended_label())
             _guest_entry()
-            st.caption("or use a SatyaSetu account")
+            _divider("or use a SatyaSetu account")
 
             first_run = not accounts.has_users()
             admin_listed = bool(accounts.admin_emails())
-            if first_run and admin_listed:
-                # Admins come from ADMIN_EMAILS (verified single sign-on only), so being first earns nothing.
-                st.info("Admin access is reserved for the workspace owner"
-                        f"{f', who signs in with {accounts.sso_label()}' if provider else ''}. "
-                        "New accounts join as members.", icon=":material/shield_person:")
-                tabs = st.tabs([":material/person_add: Create account"])
-                sign_up_tab, sign_in_tab = tabs[0], None
-            elif first_run:
-                st.info(f"Create the first account{f' or continue with {accounts.sso_label()}' if provider else ''}. "
-                        "It becomes the workspace **admin**.", icon=":material/shield_person:")
-                tabs = st.tabs(["Create admin account"])
-                sign_up_tab, sign_in_tab = tabs[0], None
-            else:
-                labels = [":material/login: Sign in", ":material/person_add: Create account"]
-                wants_signup = st.session_state.get("auth_tab") == "signup"  # from "Create free account"; kept stable
-                sign_in_tab, sign_up_tab = st.tabs(labels, default=labels[1] if wants_signup else labels[0])
-
-            if sign_in_tab is not None:
-                with sign_in_tab, st.form("sign_in", border=False):
-                    username = st.text_input("Username", autocomplete="username", max_chars=32)
-                    password = st.text_input("Password", type="password", autocomplete="current-password", max_chars=128)
-                    if st.form_submit_button("Sign in", type="primary", icon=":material/login:", width="stretch"):
-                        user, error = accounts.authenticate(username, password)
-                        if user:
-                            _signed_in(user)
-                        time.sleep(FAIL_DELAY_S)
-                        st.error(error, icon=":material/error:")
-                with sign_in_tab:
-                    if st.button("Forgot password?", type="tertiary", icon=":material/help:"):
-                        forgot_password()
-
-            with sign_up_tab, st.form("sign_up", border=False):
-                display = st.text_input("Full name", max_chars=60, autocomplete="name")
-                username = st.text_input("Username", max_chars=32, autocomplete="username",
-                                         help="3-32 characters: lowercase letters, numbers, '.', '_' or '-'.")
-                email = st.text_input("Work email (optional)", max_chars=120, autocomplete="email")
-                password = st.text_input("Password", type="password", max_chars=128, autocomplete="new-password",
-                                         help=f"At least {accounts.MIN_PASSWORD} characters with a letter and a number.")
-                confirm = st.text_input("Confirm password", type="password", max_chars=128, autocomplete="new-password")
-                if st.form_submit_button("Create account", type="primary", icon=":material/person_add:", width="stretch"):
-                    if password != confirm:
-                        st.error("The passwords do not match.", icon=":material/error:")
-                    else:
-                        try:
-                            user = accounts.create_user(username, password, display, email)
-                        except ValueError as exc:
-                            st.error(str(exc), icon=":material/error:")
-                        else:
-                            _show_recovery_code(user, accounts.new_recovery_code(user["id"]),
-                                                "Your account is ready. If you ever forget your password, this "
-                                                "code lets you reset it from the sign-in screen.")
+            wants_signup = st.session_state.get("auth_tab") == "signup"  # from "Create free account"; kept stable
+            sign_in_tab, sign_up_tab = st.tabs([SIGN_IN_TAB, SIGN_UP_TAB],
+                                               default=SIGN_UP_TAB if wants_signup else SIGN_IN_TAB)
+            with sign_in_tab:
+                _sign_in_form(first_run, provider_label)
+            with sign_up_tab:
+                _sign_up_form(first_run, admin_listed)
 
             if provider:
-                st.caption(f":material/lock: {accounts.sso_label()} sign-in happens at the provider; SatyaSetu "
-                           "never sees that password. SatyaSetu account passwords are stored only as salted "
-                           "scrypt hashes.")
+                where = provider_label if provider_label in ("Google", "Microsoft") else "your identity provider"
+                st.caption(f":material/lock: Single sign-on happens at {where}; SatyaSetu never sees that password. "
+                           "SatyaSetu passwords are stored only as salted scrypt hashes.", text_alignment="center")
             else:
-                st.caption(":material/lock: Passwords are stored only as salted scrypt hashes on this server. "
-                           "For company-wide sign-in, configure single sign-on (see README).")
+                st.caption(":material/lock: Passwords are stored only as salted scrypt hashes.",
+                           text_alignment="center")
 
 
 def sign_out() -> None:

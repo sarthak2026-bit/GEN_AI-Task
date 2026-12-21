@@ -10,7 +10,7 @@ panel and its resize handle have no key, so they target Streamlit's `stSidebar` 
 plain look; both themes get the visible resize grip (`_resize_css`).
 
 Keys used: home_hero, top_bar, home_controls, ask_box, nav_new_chat_on, user_card, guest_entry, sso_entry,
-sso_google.
+sso_google, auth_page, auth_card, auth_brand, auth_or.
 """
 
 from __future__ import annotations
@@ -408,11 +408,86 @@ SSO_CSS = _sso_css(dark=True)
 LIGHT_SSO_CSS = _sso_css(dark=False)
 
 
+def _auth_css(*, dark: bool) -> str:
+    """The sign-in screen: a centered frosted-glass card (auth_card) on a soft prism glow, with the brand header,
+    the "or use a SatyaSetu account" divider (auth_or) and evenly split Sign in | Create account tabs. Sized to fit
+    a laptop screen without scrolling on the Sign in tab; tighter padding on phones."""
+    if dark:
+        card = (f"background: linear-gradient(160deg, rgba(30, 34, 62, 0.74), rgba(13, 15, 29, 0.82)); "
+                f"border: 1px solid rgba(255, 255, 255, 0.07); "
+                f"box-shadow: 0 28px 64px -28px rgba(0, 0, 0, 0.8), 0 0 56px -20px rgba({LAVENDER}, 0.42), "
+                f"0 0 52px -24px rgba({SKY}, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.07);")
+        edge = f".st-key-auth_card::before {{ {_EDGE.format(w='1px', grad=PRISM)} opacity: .55; }}"
+        glow = (f"radial-gradient(closest-side at 50% 38%, rgba({SKY}, 0.16), transparent 72%), "
+                f"radial-gradient(closest-side at 34% 62%, rgba({LAVENDER}, 0.18), transparent 74%), "
+                f"radial-gradient(closest-side at 68% 58%, rgba({AQUA}, 0.10), transparent 74%)")
+        title, line, icon = "#FFFFFF", "rgba(255, 255, 255, 0.16)", "#C084FC"
+        # The theme's violet (#8B5CF6) is 4.3:1 on the card: the selected tab's text gets a lighter violet
+        # (about 6:1, WCAG AA); its underline keeps the theme colour.
+        extra = ('.st-key-auth_card [data-testid="stTab"][aria-selected="true"], '
+                 '.st-key-auth_card [data-testid="stTab"][aria-selected="true"] * { color: #A78BFA !important; }')
+    else:
+        card = ("background: rgba(255, 255, 255, 0.80); border: 1px solid rgba(15, 23, 42, 0.08); "
+                "box-shadow: 0 24px 56px -28px rgba(79, 70, 229, 0.38), 0 2px 8px rgba(15, 23, 42, 0.06), "
+                "inset 0 1px 0 rgba(255, 255, 255, 0.9);")
+        edge = ""
+        glow = (f"radial-gradient(closest-side at 50% 38%, rgba({SKY}, 0.14), transparent 72%), "
+                f"radial-gradient(closest-side at 34% 62%, rgba({LAVENDER}, 0.16), transparent 74%), "
+                f"radial-gradient(closest-side at 68% 58%, rgba({AQUA}, 0.12), transparent 74%)")
+        title, line, icon = "#0F172A", "rgba(15, 23, 42, 0.12)", "#4F46E5"
+        extra = f"""
+.st-key-guest_entry button {{
+  min-height: 2.75rem; border-radius: 999px !important; font-weight: 650; color: #312E81 !important;
+  background: linear-gradient(135deg, rgba({LAVENDER}, 0.18), rgba({SKY}, 0.12) 55%, rgba({AQUA}, 0.14)) !important;
+  border: 1px solid rgba(79, 70, 229, 0.28) !important; transition: box-shadow .18s ease;
+}}
+.st-key-guest_entry button:hover {{ box-shadow: 0 4px 16px -6px rgba(79, 70, 229, 0.45); }}
+.st-key-guest_entry button:focus-visible {{ outline: 2px solid #4F46E5; outline-offset: 2px; }}
+.st-key-guest_entry [data-testid="stIconMaterial"] {{ color: #4F46E5 !important; }}"""
+    return f"""
+<style>
+/* Only on the sign-in screen: the card starts just below Streamlit's fixed header bar (about 3.3rem), with
+   less empty space than the default page padding */
+body:has(.st-key-auth_card) [data-testid="stMainBlockContainer"] {{
+  padding-top: calc(3.5rem + clamp(0.5rem, 3vh, 1.75rem)); padding-bottom: 2rem; }}
+.st-key-auth_page {{ position: relative; isolation: isolate; }}
+.st-key-auth_page::before {{
+  content: ""; position: absolute; z-index: -1; left: 50%; top: 0; width: min(900px, 100vw); height: 100%;
+  transform: translateX(-50%); pointer-events: none; background: {glow};
+}}
+.st-key-auth_card {{
+  position: relative; max-width: 100%; padding: 1.6rem 1.75rem 1.15rem; border-radius: 22px;
+  backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); {card}
+}}
+{edge}
+.st-key-auth_brand h2 {{ color: {title}; font-size: 1.7rem; font-weight: 700; letter-spacing: -0.015em;
+  padding: 0.1rem 0 0.15rem; margin: 0; line-height: 1.3; }}
+.st-key-auth_brand [data-testid="stMarkdownContainer"], .st-key-auth_brand [data-testid="stHeading"],
+.st-key-auth_brand [data-testid="stHeadingWithActionElements"] {{ margin: 0 !important; }}
+.st-key-auth_brand [data-testid="stIconMaterial"] {{ color: {icon}; }}
+.st-key-auth_or .auth-or-line {{ height: 1px; background: linear-gradient(90deg, transparent, {line} 30%, {line} 70%, transparent); }}
+.st-key-auth_or [data-testid="stCaptionContainer"] {{ white-space: nowrap; }}
+.st-key-auth_card [role="tablist"] {{ gap: 0; }}
+.st-key-auth_card [role="tablist"] [data-testid="stTab"] {{ flex: 1 1 0; justify-content: center; }}
+{extra}
+@media (max-width: 560px) {{
+  .st-key-auth_card {{ padding: 1.15rem 1rem 0.9rem; border-radius: 18px; }}
+  .st-key-auth_brand h2 {{ font-size: 1.45rem; }}
+}}
+</style>
+"""
+
+
+AUTH_CSS = _auth_css(dark=True)
+LIGHT_AUTH_CSS = _auth_css(dark=False)
+
+
 def inject() -> None:
-    """Add the prism styles in dark mode (light mode gets only the status pill shape); both get the resize grip
-    and the "Continue with Google" button."""
+    """Add the prism styles in dark mode (light mode gets only the status pill shape); both get the resize grip,
+    the "Continue with Google" button and the sign-in card."""
     dark = st.context.theme.type == "dark"
-    st.html((CSS + RESIZE_CSS + SSO_CSS) if dark else (LIGHT_CSS + LIGHT_RESIZE_CSS + LIGHT_SSO_CSS))
+    st.html((CSS + RESIZE_CSS + SSO_CSS + AUTH_CSS) if dark
+            else (LIGHT_CSS + LIGHT_RESIZE_CSS + LIGHT_SSO_CSS + LIGHT_AUTH_CSS))
 
 
 def status_pill(online: bool, version: str, model: str, latency: str) -> None:

@@ -558,16 +558,41 @@ def sso_status() -> Tuple[str, str]:
     return ("incomplete", problem) if problem else ("absent", "")
 
 
+def _provider_label(name: str, settings: Any) -> str:
+    url = str((settings.get("server_metadata_url") if hasattr(settings, "get") else "") or "").lower()
+    if name.lower() == "google" or "accounts.google.com" in url:
+        return "Google"
+    if name.lower() == "microsoft" or "login.microsoftonline.com" in url:
+        return "Microsoft"
+    return "single sign-on"
+
+
 def sso_label() -> str:
     """Display name of the configured identity provider: "Google", "Microsoft" or "single sign-on"."""
     name, settings = _sso_settings()
     if name is None:
         return "single sign-on"
-    url = str(settings.get("server_metadata_url") or "").lower()
-    if name.lower() == "google" or "accounts.google.com" in url:
-        return "Google"
-    if name.lower() == "microsoft" or "login.microsoftonline.com" in url:
-        return "Microsoft"
+    return _provider_label(name, settings)
+
+
+def sso_intended_label() -> str:
+    """The provider an [auth] section is meant for, even while it is incomplete (for the sign-in screen's
+    "not available yet" hint): "Google", "Microsoft" or "single sign-on"."""
+    try:
+        from collections.abc import Mapping
+
+        import streamlit as st
+
+        auth = st.secrets["auth"]
+        if not isinstance(auth, Mapping):
+            return "single sign-on"
+        candidates = [("default", auth)] + [(str(k), v) for k, v in auth.items() if isinstance(v, Mapping)]
+        for name, section in candidates:
+            label = _provider_label(name, section)
+            if label != "single sign-on":
+                return label
+    except Exception:  # no secrets, or no [auth]: nothing is intended
+        pass
     return "single sign-on"
 
 

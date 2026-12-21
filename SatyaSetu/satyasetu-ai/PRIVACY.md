@@ -1,0 +1,92 @@
+# SatyaSetu AI — Privacy Policy
+
+**Effective date:** 21 December 2026
+**Contact:** [sarthakkashyap2025@gmail.com](mailto:sarthakkashyap2025@gmail.com)
+
+SatyaSetu AI ("the app", "we") is an educational and portfolio research tool. It answers questions over PDF documents with citations, and offers chat, voice and image features. This page explains, plainly, what data the app handles, where it goes and how you can remove it.
+
+We do not sell your data. We do not show ads. The app contains no analytics or tracking code, and Streamlit's own usage statistics are turned off.
+
+## 1. What we collect
+
+**If you sign in with Google**, we receive your **email address**, your **name**, Google's account ID for you (the `sub` value) and whether your email is verified. The app does **not** read, use or save your Google profile photo, contacts, Drive or any other Google data, and it does not store Google access or refresh tokens. Streamlit keeps a signed sign-in cookie in your browser, which may hold the identity details Google returns, until you sign out.
+
+**If you create a SatyaSetu account**, we store a username, a display name, an optional email address and your password. The password is stored only as a salted scrypt hash, never as plain text. Recovery codes are hashed the same way.
+
+**When you use the app while signed in**, we store:
+
+- **Chats.** Your prompts and the AI's answers, with their sources, are saved in full so you can reopen them. The names of attached files are saved too.
+- **Your saved items.** Projects, custom assistants ("teammates"), automations, saved artifacts and profile settings (including the optional "About you" and "Department" text).
+- **A profile photo**, only if you upload one. Other members can see it.
+- **Usage records.** For each request we record the feature, the model, response time and token counts. These records contain **no prompt or answer text**.
+- **Uploaded PDFs.** See section 4: they are shared with every user.
+
+Voice recordings, generated images and Image Studio prompts are kept only for your current session. They are not saved to the database. A voice practice transcript is saved only if you choose **Save to Artifacts**.
+
+**Automations** you create run on a schedule on our server, even while you are signed out. Each run sends its saved prompt to the AI services in section 3 and saves the result to your chats.
+
+## 2. Guest Mode
+
+"Continue as Guest" needs no sign-up. A guest's chats, settings and other items are held **in the server's memory for that session only**. They are never written to the database or to disk, and they disappear when you close the tab, click "Exit Guest Mode" or the server restarts. Guests cannot upload documents to the shared knowledge base: a PDF a guest attaches is read for that answer only.
+
+Two honest caveats apply to guests:
+
+- A guest's prompts are still sent to the third-party AI services listed in section 3, just like a signed-in user's.
+- The first question of a conversation, if answered from the knowledge base, may be kept in the shared answer cache (section 5).
+
+## 3. Third-party services that process your prompts
+
+The app runs on free tiers of outside services. To answer you, it sends data to them. Each provider handles that data under its own privacy policy.
+
+| Service | What it receives | When |
+|---|---|---|
+| **Groq** | Your question and recent chat turns, the text of files you attach, passages from documents and web results, and your profile, project and teammate instructions. Also your **voice recordings**, for speech-to-text (Whisper). | Every chat or search answer, every voice turn and every automation run |
+| **Google Gemini** (Google AI) | The same prompt content as Groq | When it is selected, or as a backup when Groq is unavailable |
+| **DuckDuckGo** | A search query based on your question, sent from our server (not from your device) | In Assistant and Voice, web search is on by default and can be switched off under Plugins. In Search mode the app decides automatically, and this cannot be switched off: it uses the web for questions about outside information, when your documents don't cover the question, and in Deep mode. Automations use it the same way. |
+| **Hugging Face** (and its partner inference providers) | Your Image Studio prompt, or its AI-enhanced version | When you generate an image |
+| **Pollinations.ai** | Your Image Studio prompt (or its enhanced version), placed in a web address | When Hugging Face is not set up or fails |
+| **Microsoft Edge text-to-speech** | The text of the AI's spoken reply | When the Voice page reads an answer aloud |
+| **Google Fonts** | Your IP address and browser details (your browser loads the app's fonts) | Each page load |
+
+Your name and email address are **not** sent to these AI services. Image Studio's "Enhance prompt" option is on by default. While it is on, your image idea is first sent to Groq or Gemini to be rewritten. The Discover page fetches public headlines from DuckDuckGo News (falling back to Google News) and from arXiv, using fixed topics only; nothing you type is sent. Your browser loads article thumbnails directly from the publishers' servers, and the links you open take you to those sites.
+
+Please do not enter passwords, financial data, health data or other sensitive personal information in prompts.
+
+## 4. Uploaded documents are shared
+
+There is **one shared knowledge base** for all users. A PDF uploaded by a signed-in user, either on the Knowledge base page or by attaching it to a search, is added to that shared base. Its text can appear in **other users' answers** and is visible on the Knowledge base page. Documents are not linked to the person who uploaded them. A new upload with the same file name replaces the earlier file. **Do not upload confidential or personal documents.**
+
+## 5. Where data is stored
+
+- **Hosting:** the app runs on Streamlit Community Cloud.
+- **Accounts and chats:** stored in **Supabase Postgres**, over an encrypted connection, when a database is configured. Otherwise they sit in a local file that is wiped whenever the server restarts.
+- **Uploaded PDFs:** stored on the server and, when enabled, backed up to a private **Supabase Storage** bucket. Their text and search vectors are stored in the search index (**Qdrant**, local or Qdrant Cloud).
+- **Answer cache and rate limits:** when a conversation's first question is answered from the knowledge base, the question text and the full answer are cached for up to **6 hours**. That answer can be shown to anyone who asks the same question. Rate-limit counters hold only a count and an internal ID: no IP address and no text. Both live in server memory or, when enabled, in **Upstash Redis**.
+
+Data is not encrypted end to end. The operator, who holds the database credentials, can technically access stored data. The app does not let admins read other members' chats. An admin can see the member list: display name, username, sign-in type, last sign-in, role and profile photo.
+
+## 6. How long we keep data, and your choices
+
+We keep account data and chats until you delete them. There is no automatic expiry. In the app you can:
+
+- delete any chat, project, artifact, automation or teammate. Deleting a project keeps its chats.
+- **download your data** as a ZIP file (Profile → Data);
+- **delete your account** (Profile → Data). This erases your account, chats, saved items, usage records and profile photo.
+
+Deleting your account does **not** remove PDFs you added to the shared knowledge base, and the app has no button to delete a single document. To have a document removed, or for any other privacy request, email **sarthakkashyap2025@gmail.com**. We will act on it manually.
+
+## 7. Google user data
+
+We use the information received from Google Sign-In (email, name, account ID, verification status) **only** to create your account, sign you in and show your name in the app. It is not sold, not used for advertising, not shared with the AI providers listed above and not used to train AI models. SatyaSetu AI's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
+
+## 8. Children
+
+SatyaSetu AI is not directed at children under 13 and should not be used by them.
+
+## 9. Changes
+
+We may update this policy as the app changes. The effective date above shows the latest version. The version history of this file is public on GitHub.
+
+## 10. Contact
+
+Questions or requests: **[sarthakkashyap2025@gmail.com](mailto:sarthakkashyap2025@gmail.com)**
