@@ -15,6 +15,7 @@ on Streamlit Community Cloud. States follow the real session:
 
 from __future__ import annotations
 
+import base64
 import html
 import math
 
@@ -33,24 +34,26 @@ LABELS = {
 }
 _BUSY = {"transcribing", "searching", "thinking"}
 
-_ROCKET = """
-<svg viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-  <defs>
-    <linearGradient id="ss-rocket-body" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#C084FC"/><stop offset=".55" stop-color="#38BDF8"/><stop offset="1" stop-color="#5EEAD4"/>
-    </linearGradient>
-    <linearGradient id="ss-rocket-flame" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF"/><stop offset=".45" stop-color="#5EEAD4"/><stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
-    </linearGradient>
-  </defs>
-  <path class="ss-flame" d="M26.5 45 Q32 63 37.5 45 Q32 50 26.5 45 Z" fill="url(#ss-rocket-flame)"/>
-  <path d="M24.5 33 L15 45 L25 42.5 Z" fill="#C084FC" opacity=".9"/>
-  <path d="M39.5 33 L49 45 L39 42.5 Z" fill="#C084FC" opacity=".9"/>
-  <path d="M32 5 C42.5 13 45 28 40.5 45 H23.5 C19 28 21.5 13 32 5 Z" fill="url(#ss-rocket-body)"/>
-  <path d="M32 5 C36 8.5 38.6 13 39.6 18 H24.4 C25.4 13 28 8.5 32 5 Z" fill="#FFFFFF" opacity=".25"/>
-  <circle cx="32" cy="25" r="5.2" fill="#0B0D17" stroke="#FFFFFF" stroke-width="2"/>
-  <circle cx="30.4" cy="23.6" r="1.4" fill="#FFFFFF" opacity=".85"/>
-</svg>"""
+# The rocket is drawn as CSS background images: st.html sanitizes its markup and removes inline <svg>, but keeps
+# the <style> block, so SVG data URIs there render everywhere. Body and flame are separate so the flame can flicker.
+_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">{}</svg>'
+_ROCKET_BODY = _SVG.format(
+    '<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#C084FC"/>'
+    '<stop offset=".55" stop-color="#38BDF8"/><stop offset="1" stop-color="#5EEAD4"/></linearGradient></defs>'
+    '<path d="M24.5 33 L15 45 L25 42.5 Z" fill="#C084FC" opacity=".9"/>'
+    '<path d="M39.5 33 L49 45 L39 42.5 Z" fill="#C084FC" opacity=".9"/>'
+    '<path d="M32 5 C42.5 13 45 28 40.5 45 H23.5 C19 28 21.5 13 32 5 Z" fill="url(#b)"/>'
+    '<path d="M32 5 C36 8.5 38.6 13 39.6 18 H24.4 C25.4 13 28 8.5 32 5 Z" fill="#FFFFFF" opacity=".25"/>'
+    '<circle cx="32" cy="25" r="5.2" fill="#0B0D17" stroke="#FFFFFF" stroke-width="2"/>'
+    '<circle cx="30.4" cy="23.6" r="1.4" fill="#FFFFFF" opacity=".85"/>')
+_ROCKET_FLAME = _SVG.format(
+    '<defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/>'
+    '<stop offset=".45" stop-color="#5EEAD4"/><stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>'
+    '</linearGradient></defs><path d="M26.5 45 Q32 63 37.5 45 Q32 50 26.5 45 Z" fill="url(#f)"/>')
+
+
+def _data_uri(svg: str) -> str:
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 
 
 def _css(speak_seconds: float) -> str:
@@ -61,6 +64,7 @@ def _css(speak_seconds: float) -> str:
     bars = max(1, math.ceil(speak_seconds / 0.9))
     after = f"{max(speak_seconds, 0.5):.1f}s"
     mic_on = f'body:has(.st-key-{MIC_KEY} [aria-label="Stop recording"])'
+    body_uri, flame_uri = _data_uri(_ROCKET_BODY), _data_uri(_ROCKET_FLAME)
     return f"""
 <style>
 .ss-voice {{ display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 6px 0 2px; }}
@@ -80,8 +84,12 @@ def _css(speak_seconds: float) -> str:
   background: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, .20), rgba(18, 21, 38, .92) 62%);
   border: 1px solid rgba(255, 255, 255, .16); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   box-shadow: 0 0 30px -6px rgba({sky}, .80), 0 0 46px -10px rgba({lav}, .70), inset 0 1px 0 rgba(255, 255, 255, .12); }}
-.ss-core svg {{ width: 58%; height: 58%; filter: drop-shadow(0 0 6px rgba({sky}, .85)); }}
-.ss-flame {{ transform-origin: 32px 46px; animation: ss-flicker .32s ease-in-out infinite alternate; }}
+.ss-ship {{ position: relative; width: 58%; height: 58%; filter: drop-shadow(0 0 6px rgba({sky}, .85)); }}
+.ss-ship > span {{ position: absolute; inset: 0; background-position: center; background-size: contain;
+  background-repeat: no-repeat; }}
+.ss-body {{ background-image: url("{body_uri}"); }}
+.ss-flame {{ background-image: url("{flame_uri}"); transform-origin: 50% 72%;
+  animation: ss-flicker .32s ease-in-out infinite alternate; }}
 .ss-wave {{ left: 50% !important; bottom: 14px; transform: translateX(-50%); display: flex; gap: 4px; height: 22px;
   align-items: flex-end; opacity: 0; border-radius: 0 !important; }}
 .ss-wave i {{ display: block; width: 4px; height: 25%; border-radius: 2px;
@@ -103,7 +111,7 @@ def _css(speak_seconds: float) -> str:
 /* transcribing / searching / thinking: the rocket boosts, a trail circles the orb */
 .ss-voice[data-busy="1"] .ss-trail {{ opacity: 1; animation: ss-spin 1.15s linear infinite; }}
 .ss-voice[data-state="searching"] .ss-trail {{ animation-duration: .75s; }}
-.ss-voice[data-busy="1"] .ss-core svg {{ animation: ss-boost .5s ease-in-out infinite alternate; }}
+.ss-voice[data-busy="1"] .ss-ship {{ animation: ss-boost .5s ease-in-out infinite alternate; }}
 .ss-voice[data-busy="1"] .ss-flame {{ animation-duration: .16s; }}
 .ss-voice[data-busy="1"] .ss-dot {{ background: #C084FC; box-shadow: 0 0 8px rgba({lav}, .9);
   animation: ss-blink .9s ease-in-out infinite; }}
@@ -172,7 +180,8 @@ def orb_html(state: str, *, hint: str = "", speak_seconds: float = 0.0, live: bo
           f'data-live="{1 if live else 0}" role="img" aria-label="Voice assistant status: {html.escape(label)}">'
           '<div class="ss-orb"><span class="ss-halo"></span><span class="ss-ring ss-r1"></span>'
           '<span class="ss-ring ss-r2"></span><span class="ss-ring ss-r3"></span><span class="ss-trail"></span>'
-          f'<span class="ss-core">{_ROCKET}</span>'
+          '<span class="ss-core"><span class="ss-ship"><span class="ss-flame"></span><span class="ss-body"></span>'
+          '</span></span>'
           '<span class="ss-wave"><i></i><i></i><i></i><i></i><i></i></span></div>'
           '<div class="ss-status" aria-live="polite"><span class="ss-dot"></span><span class="ss-labels">'
           f'<span class="ss-label ss-main">{html.escape(label)}</span>'
