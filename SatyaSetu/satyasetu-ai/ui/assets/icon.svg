@@ -1,6 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img" aria-label="SatyaSetu AI">
-  <rect x="4" y="4" width="40" height="40" rx="10" fill="#4F46E5"/>
-  <path d="M11 32 Q24 13 37 32" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
-  <path d="M10 32 H38" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
-  <path d="M17.5 32 V24.5 M24 32 V20.5 M30.5 32 V24.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 512 512" role="img" aria-label="SatyaSetu AI">
+  <!-- SatyaSetu mark: a human (left half) and an AI (right half, sparkle) joined by a golden bridge of truth. -->
+  <defs>
+    <linearGradient id="ss-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4F46E5"/><stop offset="1" stop-color="#0B0D17"/></linearGradient>
+    <linearGradient id="ss-ai" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#A78BFA"/><stop offset="1" stop-color="#6D4BEF"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#ss-bg)"/>
+  <path d="M240 83.7A175 175 0 0 0 240 428.3Z" fill="#DDD6FE"/>
+  <path d="M272 83.7A175 175 0 0 1 272 428.3Z" fill="url(#ss-ai)"/>
+  <g fill="#4F46E5"><circle cx="150" cy="262" r="34"/><path d="M104 392C104 328 126 308 150 308S196 328 196 392Z"/></g>
+  <path d="M364 256C369 302 384 318 428 326C384 334 369 350 364 396C359 350 344 334 300 326C344 318 359 302 364 256Z" fill="#fff"/>
+  <path d="M150 204Q256 56 362 204" fill="none" stroke="#F5B942" stroke-width="26" stroke-linecap="round"/>
+  <circle cx="256" cy="130" r="26" fill="#fff" stroke="#0B0D17" stroke-width="12"/>
 </svg>

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import streamlit as st
 
 import accounts
 
 FAIL_DELAY_S = 0.8  # slows down scripted guessing from one browser session
+BRAND_MARK = Path(__file__).resolve().parent / "assets" / "icon.svg"  # a human and an AI joined by a golden bridge
 
 
 def _signed_in(user: dict) -> None:
@@ -139,7 +141,10 @@ SIGN_UP_TAB = ":material/person_add: Create account"
 
 def _brand() -> None:
     with st.container(key="auth_brand", gap="xxsmall", horizontal_alignment="center"):
-        st.markdown("## :material/verified_user: SatyaSetu AI", text_alignment="center", anchors=False)
+        # Mark and name share one row, so the card keeps its height and still fits a 768 px laptop screen.
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="center", gap="small"):
+            st.image(str(BRAND_MARK), width=46)
+            st.markdown("## SatyaSetu AI", width="content", anchors=False)
         st.caption("Bridge of Truth · verified answers from your enterprise knowledge", text_alignment="center")
 
 
