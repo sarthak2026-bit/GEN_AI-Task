@@ -86,8 +86,31 @@ def read_attachment(name: str, data: bytes) -> str:
     return text
 
 
-def transcribe(audio: bytes, filename: str = "speech.wav", language: Optional[str] = None) -> str:
-    """Speech to text with Groq's free Whisper endpoint."""
+# Groq's free Whisper models, most accurate first. On real Hindi, Bhojpuri and Hinglish speech large-v3 wrote the
+# right words and script more often than turbo; turbo is the fallback when large-v3 errors or hits its rate limit
+# (each model has its own free quota, so switching beats waiting).
+WHISPER_MODELS = ("whisper-large-v3", "whisper-large-v3-turbo")
+
+
+def _auth_failure(exc: Exception) -> bool:
+    low = str(exc).lower()
+    return "401" in low or "invalid api key" in low or "authentication" in low
+
+
+def _segment(seg: Any) -> Dict[str, Any]:
+    get = seg.get if isinstance(seg, dict) else lambda k, d=None: getattr(seg, k, d)
+    return {"text": str(get("text", "") or ""), "no_speech_prob": float(get("no_speech_prob", 0.0) or 0.0),
+            "avg_logprob": float(get("avg_logprob", 0.0) or 0.0)}
+
+
+def transcribe(audio: bytes, filename: str = "speech.wav", language: Optional[str] = None, *,
+               prompt: Optional[str] = None, detail: bool = False, models: Optional[List[str]] = None) -> Any:
+    """Speech to text with Groq's free Whisper endpoint.
+
+    `language` is an ISO code that pins the recognizer ("hi", "en"); `prompt` is a short sample of the expected
+    words and script (Whisper continues in the style of its prompt). Tries each model in turn and returns the text,
+    or with `detail` a dict {text, segments [{text, no_speech_prob, avg_logprob}], model}.
+    """
     from src.config import get_settings
 
     key = get_settings().groq_api_key
@@ -95,11 +118,29 @@ def transcribe(audio: bytes, filename: str = "speech.wav", language: Optional[st
         raise RuntimeError("Voice input needs GROQ_API_KEY (Groq hosts the free Whisper model).")
     from groq import Groq
 
-    result = Groq(api_key=key).audio.transcriptions.create(
-        file=(filename, io.BytesIO(audio).getvalue()), model="whisper-large-v3-turbo",
-        **({"language": language} if language else {}),
-    )
-    return (getattr(result, "text", "") or "").strip()
+    client = Groq(api_key=key, max_retries=0, timeout=60)
+    options: Dict[str, Any] = {"temperature": 0.0, "response_format": "verbose_json"}
+    if language:
+        options["language"] = language
+    if prompt:
+        options["prompt"] = prompt
+    last: Optional[Exception] = None
+    for model in models or WHISPER_MODELS:
+        try:
+            result = client.audio.transcriptions.create(file=(filename, io.BytesIO(audio).getvalue()), model=model,
+                                                        **options)
+        except Exception as exc:
+            if _auth_failure(exc):
+                raise
+            logger.warning("Whisper %s failed (%s); trying the next model.", model, exc.__class__.__name__)
+            last = exc
+            continue
+        text = (getattr(result, "text", "") or "").strip()
+        if not detail:
+            return text
+        return {"text": text, "model": model,
+                "segments": [_segment(s) for s in (getattr(result, "segments", None) or [])]}
+    raise last or RuntimeError("No speech recognition model is available.")
 
 
 # ---------------------------------------------------------------------------

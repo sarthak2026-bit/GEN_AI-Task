@@ -1,7 +1,10 @@
 """Voice mode: speech in (Groq Whisper), speech out (free Microsoft Edge neural voices via edge-tts).
 
-* LANGUAGES / PERSONAS - six languages, each with female and male AI assistants on different models.
-* talk_reply   - one spoken turn of a voice conversation with the chosen assistant.
+* LANGUAGES / PERSONAS - seven languages (Hindi, Hinglish, English, Bhojpuri, Maithili, Bengali, Marathi), each
+                 with female and male AI assistants on different models.
+* listen       - recording -> transcript in the chosen language and script (quiet audio boosted, silence and
+                 Whisper hallucinations rejected).
+* talk_reply   - one spoken turn of a voice conversation with the chosen assistant, in the chosen language.
 * session_turn - the AI's next line in a practice session with the user: interview, debate, or a
                  lesson where the AI teaches and the user learns.
 * speak        - text to MP3 bytes in the chosen voice.
@@ -9,16 +12,14 @@
 
 from __future__ import annotations
 
-import array
 import asyncio
 import io
-import math
 import re
-import sys
 import unicodedata
 import wave
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import numpy as np
 from langchain_core.messages import HumanMessage, SystemMessage
 
 import chat_engine
@@ -39,44 +40,65 @@ VOICES: Dict[str, Dict[str, str]] = {
     "mr-IN-ManoharNeural": {"name": "Manohar", "accent": "Marathi", "gender": "male"},
 }
 
-# Languages for Voice mode. `whisper` is the speech-recognition hint; Bhojpuri and Maithili have no
-# dedicated recognizer or voice, so they use Hindi (same Devanagari script, closely related sound).
-# English has no hint: Indian users often speak Hindi or Hinglish to an English assistant, and a forced
-# "en" makes Whisper translate that speech badly instead of transcribing it.
+# Languages for Voice mode. Speech recognition is pinned to the language the user picked:
+#   whisper - Whisper's language code ("hi" for Bhojpuri and Maithili too: no dedicated recognizer, same
+#             Devanagari script, closely related sound)
+#   prompt  - a short sample in the expected words and script; Whisper continues in the style of its prompt, so
+#             Hindi stays in Devanagari (never Urdu script) and Hinglish stays in Roman letters
+#   script  - the script transcripts and replies must use (checked, and corrected if the model drifts)
+# Measured on real speech (Groq, Dec 2026): Hinglish needs "en" + a Roman Hinglish prompt; without "en" Whisper
+# writes the same words in Devanagari.
 LANGUAGES: Dict[str, Dict[str, str]] = {
-    "hi": {"label": "हिन्दी", "english": "Hindi", "whisper": "hi",
-           "rule": "Reply only in simple, natural Hindi written in Devanagari script.",
+    "hi": {"label": "हिन्दी", "english": "Hindi", "whisper": "hi", "script": "Devanagari",
+           "prompt": "नमस्ते। यह हिन्दी में बातचीत है, देवनागरी लिपि में लिखी गई।",
+           "rule": "Reply only in simple, natural Hindi written in Devanagari script (never Urdu script). "
+                   "Common English technical words may stay as they are.",
            "greeting": "नमस्ते! मैं {name} हूँ। बताइए, आज मैं आपकी क्या मदद करूँ?"},
-    "en": {"label": "English", "english": "English", "whisper": "",
+    "hinglish": {"label": "Hinglish", "english": "Hinglish", "whisper": "en", "script": "Latin",
+                 "prompt": "Hinglish conversation written in Roman/Latin script: Haan bhai, mera phone kaam nahi "
+                           "kar raha, kya karun? Thoda simple tareeka batao.",
+                 "rule": "Reply only in natural Hinglish: everyday Hindi mixed with common English words, written "
+                         "entirely in Roman (Latin) letters, for example 'Haan, aap pehle settings kholiye'. "
+                         "Never use Devanagari script.",
+                 "greeting": "Namaste! Main {name} hoon. Bataiye, aaj main aapki kya madad karun?"},
+    "en": {"label": "English", "english": "English", "whisper": "en", "script": "Latin",
+           "prompt": "Hello, this is a conversation in English.",
            "rule": "Reply only in clear, simple English.",
            "greeting": "Hello! I'm {name}. What would you like to talk about today?"},
-    "bho": {"label": "भोजपुरी", "english": "Bhojpuri", "whisper": "hi",
+    "bho": {"label": "भोजपुरी", "english": "Bhojpuri", "whisper": "hi", "script": "Devanagari",
+            "prompt": "प्रणाम। ई भोजपुरी में बातचीत बा, देवनागरी लिपि में। रउआ का हाल बा?",
             "rule": "Reply only in Bhojpuri (भोजपुरी) written in Devanagari script. Use real everyday Bhojpuri "
                     "words and grammar (for example हम, रउआ, बा, बानी, बाटे, का, कइसे, होई), not standard Hindi.",
             "greeting": "प्रणाम! हम {name} बानी। बताईं, रउआ के का मदद करीं?"},
-    "mai": {"label": "मैथिली", "english": "Maithili", "whisper": "hi",
+    "mai": {"label": "मैथिली", "english": "Maithili", "whisper": "hi", "script": "Devanagari",
+            "prompt": "प्रणाम। ई मैथिली मे गप-शप अछि, देवनागरी लिपि मे। अहाँ केहन छी?",
             "rule": "Reply only in Maithili (मैथिली) written in Devanagari script. Use real everyday Maithili "
                     "words and grammar (for example हम, अहाँ, छी, अछि, की, कोना, सकैत छी), not standard Hindi.",
             "greeting": "प्रणाम! हम {name} छी। कहू, हम अहाँक की सहायता करी?"},
-    "bn": {"label": "বাংলা", "english": "Bengali", "whisper": "bn",
+    "bn": {"label": "বাংলা", "english": "Bengali", "whisper": "bn", "script": "Bengali",
+           "prompt": "নমস্কার। এটি বাংলায় একটি কথোপকথন।",
            "rule": "Reply only in simple, natural Bengali written in Bengali script.",
            "greeting": "নমস্কার! আমি {name}। বলুন, আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?"},
-    "mr": {"label": "मराठी", "english": "Marathi", "whisper": "mr",
+    "mr": {"label": "मराठी", "english": "Marathi", "whisper": "mr", "script": "Devanagari",
+           "prompt": "नमस्कार. हे मराठीतील संभाषण आहे, देवनागरी लिपीत.",
            "rule": "Reply only in simple, natural Marathi written in Devanagari script.",
            "greeting": "नमस्कार! मी {name}. सांगा, आज मी तुम्हाला काय मदत करू?"},
 }
 
-# Native voice per language and gender (Bhojpuri and Maithili borrow the Hindi voices).
+# Native voice per language and gender (Bhojpuri and Maithili borrow the Hindi voices; Hinglish, written in Roman
+# letters, is read by the Indian English voices, which pronounce romanized Hindi naturally).
 _NATIVE = {
     "hi": ("hi-IN-SwaraNeural", "hi-IN-MadhurNeural"), "bho": ("hi-IN-SwaraNeural", "hi-IN-MadhurNeural"),
     "mai": ("hi-IN-SwaraNeural", "hi-IN-MadhurNeural"), "bn": ("bn-IN-TanishaaNeural", "bn-IN-BashkarNeural"),
     "mr": ("mr-IN-AarohiNeural", "mr-IN-ManoharNeural"), "en": ("en-IN-NeerjaNeural", "en-IN-PrabhatNeural"),
+    "hinglish": ("en-IN-NeerjaNeural", "en-IN-PrabhatNeural"),
 }
 # A second, distinct voice per gender: another accent for English, a pitch-shifted native voice otherwise.
 _SECOND = {"en": ("en-US-AvaNeural", "en-GB-OliverNeural")}
 
 _NAMES = {
     "hi": ("Swara", "Madhur", "Kavya", "Arjun"), "en": ("Neerja", "Prabhat", "Ava", "Oliver"),
+    "hinglish": ("Riya", "Kabir", "Anaya", "Vihaan"),
     "bho": ("Sona", "Ramu", "Phoolmati", "Bhola"), "mai": ("Maithili", "Vidyapati", "Janaki", "Mithilesh"),
     "bn": ("Tanishaa", "Bashkar", "Rupa", "Sourav"), "mr": ("Aarohi", "Manohar", "Sayali", "Omkar"),
 }
@@ -109,6 +131,16 @@ def _personas() -> Dict[str, List[Dict[str, str]]]:
 
 
 PERSONAS: Dict[str, List[Dict[str, str]]] = _personas()
+
+
+def voice_style(lang_code: str) -> str:
+    """The spoken-reply instruction, pinned to the language the user picked."""
+    lang = LANGUAGES[lang_code]
+    return (f"This is a live spoken conversation: your reply is read aloud. Reply concisely, naturally for voice "
+            f"playback, directly answering the user's exact question in {lang['english']}. Use 1 to 4 short, "
+            "natural sentences. No markdown, lists, headings, emojis, URLs or citation numbers. If numbered "
+            "sources are given, use them for facts but do not read numbers like [1] aloud. "
+            f"{lang['rule']} Even if the user mixes languages, answer only in {lang['english']}.")
 
 
 def persona_instructions(persona: Dict[str, str]) -> str:
@@ -195,13 +227,17 @@ SPOKEN_STYLE = (
 )
 
 _MD = [
-    (re.compile(r"<think>.*?(</think>|$)", re.S | re.I), " "),  # reasoning models: never read the thinking aloud
+    # reasoning models: never read the thinking aloud (closed or cut-off <think>, <thinking>, <reasoning> blocks)
+    (re.compile(r"<(think|thinking|reasoning)>.*?(</\1>|$)", re.S | re.I), " "),
+    (re.compile(r"</?(think|thinking|reasoning)>", re.I), " "),
     (re.compile(r"```.*?```", re.S), " "),
+    (re.compile(r"^\s*(sources?|references?)\s*:.*$", re.M | re.I), ""),
     (re.compile(r"\s*\[(\d+)\]"), ""),
     (re.compile(r"\[([^\]]+)\]\([^)]+\)"), r"\1"),
     (re.compile(r"https?://\S+"), ""),
     (re.compile(r"[*_#>`|~]+"), ""),
-    (re.compile(r"^\s*[-•]\s+", re.M), ""),
+    (re.compile(r"^\s*([-•]|\d+[.)])\s+", re.M), ""),
+    (re.compile("[\U0001F300-\U0001FAFF☀-➿️‍]"), ""),  # emoji: TTS reads their names
     (re.compile(r"\s+"), " "),
 ]
 
@@ -257,16 +293,33 @@ class VoiceError(RuntimeError):
     """A voice step failed; the message is written for the user and says what to do next."""
 
 
-MIN_SECONDS = 0.4      # shorter than this is a mis-tap, not a question
-SPEECH_RMS = 300       # 16-bit frame loudness that counts as voice (about -40 dBFS)
-MIN_SPEECH_SECONDS = 0.25
+MIN_SECONDS = 0.4          # shorter than this is a mis-tap, not a question
+MIN_SPEECH_SECONDS = 0.25  # at least this much voiced audio
+FRAME_SECONDS = 0.03
+# Voiced-frame gate (16-bit RMS). The old fixed gate (300, about -40 dBFS) rejected soft speech: real Hindi and
+# English speech at -31 dBFS peak counted as silence. Now a frame is voiced when it stands out from the clip's own
+# noise floor and is above the faintest level speech can have, so a quiet voice on a quiet microphone passes,
+# while a muted microphone or dead silence does not.
+SILENCE_RMS = 12           # every frame below this (about -69 dBFS): muted mic or dead silence
+MIN_SPEECH_RMS = 40        # faintest frame that can be speech (about -58 dBFS)
+FLOOR_FACTOR = 2.5         # voiced = at least 8 dB above the noise floor ...
+FLOOR_CAP = 600            # ... but a frame this loud always counts (continuous speech raises the "floor")
+# Gain: quiet recordings are raised so their peak reaches about -3 dBFS before Whisper hears them.
+TARGET_PEAK = 0.7 * 32767
+MAX_GAIN = 30.0            # at most +29.5 dB
 
 # What Whisper writes for silence, breathing or hum (checked on our own recordings): the assistant
 # would otherwise answer a question nobody asked. _JUNK is never a real question; _MAYBE_JUNK only
 # counts as noise when the clip has almost no speech in it.
-_JUNK = {"झाल", "झाल झाल", "subtitles by the amara org community", "thanks for watching",
-         "thank you for watching", "please subscribe", "सब्सक्राइब करें", "like and subscribe"}
-_MAYBE_JUNK = {"thank you", "thanks", "you", "bye", "ok", "okay", "धन्यवाद", "शुक्रिया"}
+_JUNK = {"झाल", "झाल झाल", "झाल झाल झाल", "subtitles by the amara org community", "thanks for watching",
+         "thank you for watching", "thank you so much for watching", "please subscribe", "सब्सक्राइब करें",
+         "like and subscribe", "please like and subscribe", "please like share and subscribe",
+         "हमारे चैनल को सब्सक्राइब करें", "देखने के लिए धन्यवाद", "transcribed by", "subtitles by",
+         "ご視聴ありがとうございました", "продолжение следует"}
+_MAYBE_JUNK = {"thank you", "thanks", "you", "bye", "ok", "okay", "धन्यवाद", "शुक्रिया", "hmm", "हम्म"}
+# Whisper's own silence rule, per segment: very likely no speech AND low confidence in the words.
+NO_SPEECH_PROB = 0.6
+LOW_LOGPROB = -1.0
 
 
 def _norm(text: str) -> str:
@@ -275,47 +328,102 @@ def _norm(text: str) -> str:
                             for ch in (text or "").lower()).split())
 
 
-def audio_stats(data: bytes) -> Optional[Dict[str, float]]:
-    """Duration and voiced seconds of a 16-bit PCM WAV (what st.audio_input records). None if not a WAV."""
+def _pcm(data: bytes) -> Optional[Tuple[np.ndarray, int]]:
+    """Mono float samples (16-bit scale) and sample rate of a 16-bit PCM WAV, or None for anything else."""
     try:
         with wave.open(io.BytesIO(data), "rb") as w:
-            width, channels, rate, frames = w.getsampwidth(), w.getnchannels(), w.getframerate(), w.getnframes()
-            raw = w.readframes(frames)
+            width, channels, rate = w.getsampwidth(), w.getnchannels(), w.getframerate()
+            raw = w.readframes(w.getnframes())
     except Exception:
         return None
     if width != 2 or not rate:
-        return {"seconds": frames / rate if rate else 0.0, "voiced": -1.0, "peak": -1.0}
-    samples = array.array("h")
-    samples.frombytes(raw[: len(raw) - len(raw) % 2])
-    if sys.byteorder == "big":
-        samples.byteswap()
+        return None
+    samples = np.frombuffer(raw[: len(raw) - len(raw) % 2], dtype="<i2").astype(np.float64)
     if channels > 1:
-        samples = samples[::channels]
-    step = max(1, int(rate * 0.03))  # 30 ms frames
-    voiced_frames = 0
-    peak = 0
-    for start in range(0, len(samples), step):
-        frame = samples[start:start + step]
-        if not frame:
-            continue
-        peak = max(peak, max(abs(s) for s in frame))
-        if math.sqrt(sum(s * s for s in frame) / len(frame)) >= SPEECH_RMS:
-            voiced_frames += 1
-    return {"seconds": len(samples) / rate, "voiced": voiced_frames * step / rate, "peak": float(peak)}
+        samples = samples[: len(samples) - len(samples) % channels].reshape(-1, channels).mean(axis=1)
+    return samples, rate
+
+
+def _frame_rms(samples: np.ndarray, rate: int) -> np.ndarray:
+    step = max(1, int(rate * FRAME_SECONDS))
+    usable = len(samples) - len(samples) % step
+    if usable <= 0:
+        return np.zeros(0)
+    frames = samples[:usable].reshape(-1, step)
+    return np.sqrt((frames * frames).mean(axis=1))
+
+
+def audio_stats(data: bytes) -> Optional[Dict[str, float]]:
+    """Loudness facts of a 16-bit PCM WAV (what st.audio_input records). None if the bytes are not one.
+
+    seconds, voiced (seconds of speech-like frames), peak, floor (noise level), loudest (loudest frame RMS).
+    """
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            rate, frames, width = w.getframerate(), w.getnframes(), w.getsampwidth()
+    except Exception:
+        return None
+    decoded = _pcm(data)
+    if decoded is None:
+        return {"seconds": frames / rate if rate else 0.0, "voiced": -1.0, "peak": -1.0, "floor": -1.0,
+                "loudest": -1.0}
+    samples, rate = decoded
+    samples = samples - samples.mean() if len(samples) else samples  # remove a DC offset (cheap mics)
+    rms = _frame_rms(samples, rate)
+    if not len(rms):
+        return {"seconds": len(samples) / rate, "voiced": 0.0, "peak": 0.0, "floor": 0.0, "loudest": 0.0}
+    floor = float(np.percentile(rms, 15))
+    gate = max(MIN_SPEECH_RMS, min(floor * FLOOR_FACTOR, FLOOR_CAP))
+    voiced = int((rms >= gate).sum()) * max(1, int(rate * FRAME_SECONDS)) / rate
+    return {"seconds": len(samples) / rate, "voiced": voiced, "peak": float(np.abs(samples).max()),
+            "floor": floor, "loudest": float(rms.max())}
+
+
+def normalize(data: bytes) -> Tuple[bytes, float]:
+    """(WAV bytes, gain) with a quiet recording raised towards -3 dBFS, as mono 16-bit at the same rate.
+
+    The gain is measured on the 99.9th percentile of the waveform, so one click cannot block it, and the result
+    is clipped to the 16-bit range. Loud recordings and non-WAV data come back unchanged with gain 1.0.
+    """
+    decoded = _pcm(data)
+    if decoded is None:
+        return data, 1.0
+    samples, rate = decoded
+    if not len(samples):
+        return data, 1.0
+    samples = samples - samples.mean()
+    level = float(np.percentile(np.abs(samples), 99.9)) or float(np.abs(samples).max())
+    if level <= 0 or level >= TARGET_PEAK:
+        return data, 1.0
+    gain = min(TARGET_PEAK / level, MAX_GAIN)
+    if gain < 1.2:  # within 1.6 dB of the target: leave it alone
+        return data, 1.0
+    boosted = np.clip(samples * gain, -32768, 32767).astype("<i2")
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(boosted.tobytes())
+    return out.getvalue(), gain
 
 
 def check_recording(data: bytes) -> Dict[str, float]:
     """Raise VoiceError for an empty, too short or silent recording; return its stats otherwise."""
     if not data:
         raise VoiceError("The recording is empty. Tap the microphone, speak, then tap it again to stop.")
-    stats = audio_stats(data) or {"seconds": -1.0, "voiced": -1.0, "peak": -1.0}
+    stats = audio_stats(data) or {"seconds": -1.0, "voiced": -1.0, "peak": -1.0, "floor": -1.0, "loudest": -1.0}
     if 0 <= stats["seconds"] < MIN_SECONDS:
         raise VoiceError("The recording is too short. Hold on a moment after tapping the microphone, "
                          "then say your full question.")
-    if 0 <= stats["voiced"] < MIN_SPEECH_SECONDS:
+    if 0 <= stats["loudest"] < SILENCE_RMS or 0 <= stats["voiced"] < MIN_SPEECH_SECONDS:
         raise VoiceError("I couldn't hear any speech. Check that the right microphone is selected and allowed "
                          "in your browser, then speak a little closer to it.")
     return stats
+
+
+_JUNK_KEYS = {_norm(j) for j in _JUNK}
+_MAYBE_JUNK_KEYS = {_norm(j) for j in _MAYBE_JUNK}
 
 
 def clean_transcript(text: str, stats: Optional[Dict[str, float]] = None) -> str:
@@ -324,11 +432,66 @@ def clean_transcript(text: str, stats: Optional[Dict[str, float]] = None) -> str
     if not any(ch.isalpha() for ch in text):
         return ""
     key = _norm(text)
-    if key in {_norm(j) for j in _JUNK}:
+    if key in _JUNK_KEYS:
         return ""
-    if key in {_norm(j) for j in _MAYBE_JUNK} and (stats or {}).get("voiced", -1.0) < 0.35:
+    if key in _MAYBE_JUNK_KEYS and (stats or {}).get("voiced", -1.0) < 0.35:
         return ""
     return text
+
+
+def drop_silent_segments(result: Any) -> str:
+    """Transcript text without the segments Whisper itself marks as silence (high no-speech probability AND low
+    word confidence), and without known silence phrases. A plain string passes through unchanged."""
+    if not isinstance(result, dict):
+        return str(result or "")
+    segments = result.get("segments") or []
+    if not segments:
+        return str(result.get("text") or "")
+    kept = [s["text"] for s in segments
+            if not (s.get("no_speech_prob", 0.0) > NO_SPEECH_PROB and s.get("avg_logprob", 0.0) < LOW_LOGPROB)
+            and _norm(s["text"]) not in _JUNK_KEYS]
+    if len(kept) == len(segments):
+        return str(result.get("text") or "")
+    return " ".join(t.strip() for t in kept if t.strip())
+
+
+def _script_of(ch: str) -> str:
+    name = unicodedata.name(ch, "")
+    for script in ("DEVANAGARI", "BENGALI", "ARABIC", "LATIN", "GURMUKHI", "GUJARATI", "TAMIL", "TELUGU"):
+        if name.startswith(script):
+            return script.capitalize()
+    return "Other"
+
+
+def script_share(text: str, script: str) -> float:
+    """Share of the letters in `text` written in `script` (1.0 when there are no letters)."""
+    letters = [ch for ch in text or "" if ch.isalpha()]
+    if not letters:
+        return 1.0
+    return sum(_script_of(ch) == script for ch in letters) / len(letters)
+
+
+SCRIPT_OK = 0.6  # Hindi may keep a few English words in Latin letters; below this the script has drifted
+
+
+def _rewrite_in_script(text: str, lang_code: str, *, translate: bool) -> str:
+    """Ask the fast model to put `text` into the language's script. '' if it cannot."""
+    lang = LANGUAGES[lang_code]
+    if translate:
+        task = (f"Rewrite the text in {lang['english']}, written in {lang['script']} script, keeping the meaning, "
+                "tone and length. Output only the rewritten text.")
+    else:
+        task = (f"Transliterate the text into {lang['script']} script for {lang['english']}. Keep exactly the same "
+                "words; do not translate, add or remove anything. Output only the transliterated text.")
+    try:
+        from src.config import get_llm
+
+        out = chat_engine._text(get_llm(temperature=0.0, fast=True).invoke(
+            [SystemMessage(content=task), HumanMessage(content=text)])).strip()
+    except Exception:  # offline or quota: keep what we have
+        return ""
+    out = speakable(out, limit=4000) if out else ""
+    return out if out and script_share(out, lang["script"]) >= SCRIPT_OK else ""
 
 
 def _friendly(exc: Exception, stage: str) -> str:
@@ -348,19 +511,48 @@ def _friendly(exc: Exception, stage: str) -> str:
     return f"{exc.__class__.__name__}: {text[:300]}"
 
 
-def listen(audio: bytes, language: str = "", filename: str = "speech.wav") -> str:
-    """Recording -> clean transcript. Raises VoiceError with a user-facing message; never returns noise."""
-    stats = check_recording(audio)
+def _transcribe(audio: bytes, filename: str, language: Optional[str], prompt: Optional[str],
+                models: Optional[List[str]] = None) -> Any:
     try:
-        raw = chat_engine.transcribe(audio, filename, language=language or None)
+        return chat_engine.transcribe(audio, filename, language=language, prompt=prompt, detail=True,
+                                      **({"models": models} if models else {}))
     except VoiceError:
         raise
     except Exception as exc:
         raise VoiceError(_friendly(exc, "listen")) from exc
-    text = clean_transcript(raw, stats)
+
+
+def listen(audio: bytes, lang: str = "", filename: str = "speech.wav") -> str:
+    """Recording -> clean transcript in the chosen language's script. Raises VoiceError with a user-facing
+    message; never returns noise.
+
+    `lang` is a LANGUAGES code ("hi", "hinglish", "en", "bho", ...), a bare Whisper code, or "" to let Whisper
+    detect the language (practice sessions). Steps: reject silence -> raise a quiet recording's volume ->
+    Whisper pinned to the language with a script hint -> drop silence segments and known hallucinations ->
+    if the script drifted (Urdu letters for Hindi, Devanagari for Hinglish), ask the other Whisper model, then
+    transliterate as a last resort.
+    """
+    stats = check_recording(audio)
+    boosted, stats["gain"] = normalize(audio)
+    cfg = LANGUAGES.get(lang)
+    language = (cfg["whisper"] if cfg else lang) or None
+    prompt = cfg["prompt"] if cfg else None
+    raw = _transcribe(boosted, filename, language, prompt)
+    text = clean_transcript(drop_silent_segments(raw), stats)
     if not text:
         raise VoiceError("I didn't catch any words. Speak a little louder or closer to the microphone and "
                          "try again.")
+    if cfg and lang != "en" and script_share(text, cfg["script"]) < SCRIPT_OK:
+        used = raw.get("model") if isinstance(raw, dict) else None
+        others = [m for m in chat_engine.WHISPER_MODELS if m != used]
+        try:
+            second = clean_transcript(drop_silent_segments(_transcribe(boosted, filename, language, prompt, others)),
+                                      stats) if others else ""
+        except VoiceError:
+            second = ""
+        if second and script_share(second, cfg["script"]) >= SCRIPT_OK:
+            return second
+        return _rewrite_in_script(text, lang, translate=False) or text
     return text
 
 
@@ -368,11 +560,12 @@ def listen(audio: bytes, language: str = "", filename: str = "speech.wav") -> st
 # Answer: the same grounding and model path as the text chat (Assistant mode)
 # ---------------------------------------------------------------------------
 
-def english_search_query(turns: List[Dict[str, str]], message: str) -> str:
-    """Standalone English search query. The embedder and reranker are English models, so a Hindi,
-    Hinglish or Maithili question would otherwise match nothing in the knowledge base."""
+def english_search_query(turns: List[Dict[str, str]], message: str, lang: str = "") -> str:
+    """Standalone English search query, used only inside the search step. The embedder and reranker are English
+    models, so a Hindi, Hinglish or Maithili question would otherwise match nothing in the knowledge base.
+    Hinglish is plain ASCII, so the chosen language (not the characters) decides whether to translate."""
     query = chat_engine.search_query(turns, message)
-    if all(ord(ch) < 128 for ch in query):
+    if all(ord(ch) < 128 for ch in query) and lang in ("", "en"):
         return query
     try:
         from src.config import get_llm
@@ -387,20 +580,41 @@ def english_search_query(turns: List[Dict[str, str]], message: str) -> str:
         return query
 
 
+def ensure_language(answer: str, lang: str) -> str:
+    """The answer in the chosen language's script: models sometimes slip into English (for a Hindi user) or into
+    Devanagari (for a Hinglish user). A drifted answer is rewritten once by the fast model; if that fails the
+    original answer is kept, since a reply in the wrong script beats no reply."""
+    cfg = LANGUAGES.get(lang)
+    if not cfg or not answer or script_share(answer, cfg["script"]) >= SCRIPT_OK:
+        return answer
+    # Hinglish in Devanagari is the same words in another script; anything else drifted into another language.
+    fixed = _rewrite_in_script(answer, lang, translate=not (lang == "hinglish"
+                                                             and script_share(answer, "Devanagari") >= SCRIPT_OK))
+    return fixed or answer
+
+
 def talk_reply(turns: List[Dict[str, str]], message: str, *, model: Optional[str], instructions: str = "",
                usage: Optional[Dict[str, int]] = None, plugins: Optional[Dict[str, bool]] = None,
-               scope: Optional[List[str]] = None) -> Tuple[str, List[Dict[str, Any]]]:
+               scope: Optional[List[str]] = None, lang: str = "",
+               progress: Optional[Callable[[str], None]] = None) -> Tuple[str, List[Dict[str, Any]]]:
     """One spoken reply and the sources it used. `turns` are earlier {question, answer} pairs.
 
     Runs exactly what the text chat runs - chat_engine.retrieve -> build_messages -> stream_reply - with a
-    spoken-style instruction on top. An empty answer is retried once on the default model chain.
+    spoken-style instruction on top. Search uses an English query internally; the reply stays in `lang`
+    (a LANGUAGES code). An empty answer is retried once on the default model chain. `progress` is told
+    "searching" and "thinking" as each step starts (the Voice page's orb follows it).
     """
     plugins = plugins or {}
-    query = english_search_query(turns, message) if any(plugins.values()) else None
+    if any(plugins.values()) and progress:
+        progress("searching")
+    query = english_search_query(turns, message, lang) if any(plugins.values()) else None
     docs = chat_engine.retrieve(turns, message, plugins, scope, query=query)
+    if progress:
+        progress("thinking")
+    style = voice_style(lang) if lang in LANGUAGES else SPOKEN_STYLE
     messages = chat_engine.build_messages(turns, message, docs=docs,
-                                          instructions=(SPOKEN_STYLE + "\n\n" + instructions).strip())
-    return _spoken_reply(messages, model, usage), docs
+                                          instructions=(style + "\n\n" + instructions).strip())
+    return ensure_language(_spoken_reply(messages, model, usage), lang), docs
 
 
 def _spoken_reply(messages: list, model: Optional[str], usage: Optional[Dict[str, int]]) -> str:

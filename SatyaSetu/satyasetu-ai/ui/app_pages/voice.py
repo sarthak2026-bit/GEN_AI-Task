@@ -10,6 +10,7 @@ import streamlit as st
 import chat_engine
 import satya_ui as ui
 import voice_engine as ve
+import voice_orb
 from src.config import available_models
 
 st.set_page_config(layout="centered")
@@ -92,141 +93,230 @@ def face(persona: Dict[str, str]) -> str:
     return ":material/face_3:" if persona["gender"] == "female" else ":material/face_6:"
 
 
+def persona_model(persona: Dict[str, str]) -> str:
+    return persona["model"] if persona["model"] in models else preferred(prof.get("default_model", ""))
+
+
+def start_conversation(lang: str, persona: Dict[str, str], model: str, rate: str, plugins: Dict[str, bool]) -> None:
+    """The only place the assistant speaks first: after the user picked a language and a voice and pressed Start."""
+    hello = ve.greeting(persona)
+    audio, tts_error = synthesize(hello, persona["voice"], rate, persona["pitch"])
+    first = {"role": "assistant", "text": hello, "id": ui.new_id(), "audio": audio, "tts_error": tts_error}
+    st.session_state.voice_talk = [first]
+    st.session_state.voice_cfg = {"lang": lang, "persona": persona["id"], "model": model, "rate": rate,
+                                  "plugins": plugins}
+    st.session_state.voice_stage = "live"
+    st.session_state.voice_autoplay = first["id"]
+    st.session_state.voice_rec_n += 1
+
+
+def change_setup() -> None:
+    """Back to the setup screen; the conversation is kept until a new one starts."""
+    st.session_state.voice_stage = "setup"
+    st.session_state.pop("voice_autoplay", None)
+
+
+def end_conversation() -> None:
+    st.session_state.voice_stage = "setup"
+    st.session_state.voice_talk = []
+    st.session_state.pop("voice_cfg", None)
+    st.session_state.pop("voice_autoplay", None)
+
+
+def user_caption(msg: Dict[str, Any], lang: str) -> str:
+    how = ":material/mic:" if msg.get("spoken") else ":material/keyboard:"
+    return f"{how} You · {ve.LANGUAGES[lang]['english']}"
+
+
 st.title(":material/graphic_eq: Voice", anchor=False)
-st.caption("Talk out loud with an AI assistant in your own language. Pick a language, pick a voice, and speak.")
+st.caption("Talk out loud with an AI assistant in your own language. Pick a language, pick a voice, and start.")
 if not ready:
     st.warning("Add a free `GROQ_API_KEY` on the System page to use voice.", icon=":material/key:")
     st.stop()
 
 talk_tab, panel_tab = st.tabs([":material/mic: Talk", ":material/groups: Voice panel"])
 
-# --- Talk: choose a language and an assistant, then speak with it -----------------------------------
+# --- Talk: set up silently, then a live conversation with the orb and a transcript ---------------------------
 with talk_tab:
-    st.markdown("**:violet[1]  Choose a language**")
-    lang = st.segmented_control("Language", list(ve.LANGUAGES), required=True, default="hi", key="voice_lang",
-                                format_func=lang_label, label_visibility="collapsed", width="stretch",
-                                persist_state="session")
-    if lang in ("bho", "mai"):
-        st.caption(f":material/info: {ve.LANGUAGES[lang]['english']} replies use the Hindi voices, which share "
-                   "its Devanagari script and sound.")
+    cfg = st.session_state.get("voice_cfg")
+    if st.session_state.get("voice_stage") != "live" or not cfg or cfg.get("lang") not in ve.LANGUAGES:
+        st.session_state.voice_stage = "setup"
 
-    personas = ve.PERSONAS[lang]
-    if st.session_state.get("voice_persona") not in {p["id"] for p in personas}:
-        st.session_state.voice_persona = personas[0]["id"]
-    persona = next(p for p in personas if p["id"] == st.session_state.voice_persona)
+    if st.session_state.voice_stage == "setup":
+        # Nothing is synthesized or played on this screen: the assistant stays silent until Start.
+        lang = st.session_state.get("voice_lang")
+        lang = lang if lang in ve.LANGUAGES else None
+        personas = ve.PERSONAS[lang] if lang else []
+        if st.session_state.get("voice_persona") not in {p["id"] for p in personas}:
+            st.session_state.voice_persona = None
+        persona = next((p for p in personas if p["id"] == st.session_state.voice_persona), None)
 
-    st.markdown("**:violet[2]  Choose your AI assistant**")
-    for col, p in zip(st.columns(4, gap="small"), personas):
-        chosen = p["id"] == persona["id"]
-        with col.container(border=True, height="stretch", gap="small"):
-            st.markdown(f"### {face(p)}\n**{p['name']}**")
-            st.badge("Female" if p["gender"] == "female" else "Male",
-                     color="violet" if p["gender"] == "female" else "blue")
-            p_model = p["model"] if p["model"] in models else preferred(prof.get("default_model", ""))
-            st.caption(f":material/neurology: {models[p_model]['label']}  \n{p['style'].capitalize()}")
-            st.button("Talking" if chosen else "Talk", key=f"pick_{p['id']}", width="stretch",
-                      type="primary" if chosen else "secondary",
-                      icon=":material/graphic_eq:" if chosen else ":material/mic:",
-                      on_click=pick_persona, args=(p["id"],))
+        hint = ("Choose a language to begin." if not lang else
+                f"Now choose a voice for {ve.LANGUAGES[lang]['english']}." if not persona else
+                f"{persona['name']} is ready. Press Start conversation.")
+        st.html(voice_orb.orb_html("idle", hint=hint))
 
-    # A new assistant (or language) starts a new conversation that opens with its spoken greeting.
-    if st.session_state.get("voice_talk_for") != persona["id"]:
-        hello = ve.greeting(persona)
-        hello_audio, hello_error = synthesize(hello, persona["voice"], "+0%", persona["pitch"])
-        st.session_state.voice_talk = [{"role": "assistant", "text": hello, "id": ui.new_id(),
-                                        "audio": hello_audio, "tts_error": hello_error}]
-        st.session_state.voice_talk_for = persona["id"]
-        st.session_state.voice_autoplay = st.session_state.voice_talk[0]["id"]
+        st.markdown("**:violet[1]  Choose a language**")
+        lang = st.segmented_control("Language", list(ve.LANGUAGES), key="voice_lang", format_func=lang_label,
+                                    label_visibility="collapsed", width="stretch", persist_state="session")
+        if lang == "hinglish":
+            st.caption(":material/info: Speak Hindi and English mixed. Replies come in Roman letters, "
+                       "the way Hinglish is typed.")
+        elif lang in ("bho", "mai"):
+            st.caption(f":material/info: {ve.LANGUAGES[lang]['english']} replies use the Hindi voices, which share "
+                       "its Devanagari script and sound.")
 
-    st.markdown(f"**:violet[3]  Talk with {persona['name']}**")
-    with st.container(horizontal=True, vertical_alignment="bottom"):
-        default_model = persona["model"] if persona["model"] in models else preferred(prof.get("default_model", ""))
-        talk_model = model_select("Model", f"voice_model_{persona['id']}", default_model)
-        talk_rate = st.segmented_control("Speed", list(ve.SPEEDS), format_func=ve.SPEEDS.get, required=True,
-                                         default="+0%", key="voice_rate")
-    # Same grounding plugins as the text chat, starting from the user's profile defaults.
-    st.session_state.setdefault("voice_plugins", [k for k, on in (prof.get("plugins") or {}).items()
-                                                  if on and k in chat_engine.PLUGINS])
-    talk_plugins_sel = st.pills("Answer from", list(chat_engine.PLUGINS), selection_mode="multi",
-                                key="voice_plugins", format_func=lambda k: f"{chat_engine.PLUGINS[k]['icon']} "
-                                f"{chat_engine.PLUGINS[k]['label']}",
-                                help="Ground spoken answers in your documents or the web, exactly like the "
-                                     "text chat's plugins. Leave both off for a plain conversation.")
-    talk_plugins = {k: k in (talk_plugins_sel or []) for k in chat_engine.PLUGINS}
+        st.markdown("**:violet[2]  Choose your AI voice**")
+        if not lang:
+            st.caption("The voices for your language appear here.")
+        else:
+            for col, p in zip(st.columns(4, gap="small"), personas):
+                chosen = persona is not None and p["id"] == persona["id"]
+                with col.container(border=True, height="stretch", gap="small"):
+                    st.markdown(f"### {face(p)}\n**{p['name']}**")
+                    st.badge("Female" if p["gender"] == "female" else "Male",
+                             color="violet" if p["gender"] == "female" else "blue")
+                    st.caption(f":material/neurology: {models[persona_model(p)]['label']}  \n"
+                               f"{p['style'].capitalize()}")
+                    st.button("Selected" if chosen else "Choose", key=f"pick_{p['id']}", width="stretch",
+                              type="primary" if chosen else "secondary",
+                              icon=":material/check_circle:" if chosen else ":material/record_voice_over:",
+                              on_click=pick_persona, args=(p["id"],))
 
-    talk: List[Dict[str, Any]] = st.session_state.voice_talk
-    autoplay_id = st.session_state.pop("voice_autoplay", None)
-    convo = st.container(border=True)
-    with convo:
-        for msg in talk:
-            mine = msg["role"] == "user"
-            with st.chat_message("user" if mine else persona["name"],
-                                 avatar=my_avatar if mine else face(persona)):
-                st.markdown(ui.escape_md(msg["text"]))
-                if msg.get("sources"):
-                    st.caption(":material/database: " + " · ".join(ui.escape_md(n) for n in msg["sources"]))
-                show_audio(msg, autoplay_id)
-        live_turn = st.container()  # the new question appears here while the answer is prepared
+        talk_model, talk_rate = None, "+0%"
+        st.session_state.setdefault("voice_plugins", [k for k, on in (prof.get("plugins") or {}).items()
+                                                      if on and k in chat_engine.PLUGINS])
+        with st.expander("Options", icon=":material/tune:"):
+            with st.container(horizontal=True, vertical_alignment="bottom"):
+                if persona:
+                    talk_model = model_select("Model", f"voice_model_{persona['id']}", persona_model(persona))
+                talk_rate = st.segmented_control("Speed", list(ve.SPEEDS), format_func=ve.SPEEDS.get,
+                                                 required=True, default="+0%", key="voice_rate")
+            # Same grounding plugins as the text chat, starting from the user's profile defaults.
+            talk_plugins_sel = st.pills("Answer from", list(chat_engine.PLUGINS), selection_mode="multi",
+                                        key="voice_plugins",
+                                        format_func=lambda k: f"{chat_engine.PLUGINS[k]['icon']} "
+                                                              f"{chat_engine.PLUGINS[k]['label']}",
+                                        help="Ground spoken answers in your documents or the web, exactly like "
+                                             "the text chat's plugins. Leave both off for a plain conversation.")
 
-        recording = st.audio_input(f"Tap the microphone and speak in {ve.LANGUAGES[lang]['english']}",
-                                   key=f"voice_rec_{st.session_state.voice_rec_n}")
+        if st.button("Start conversation", icon=":material/play_circle:", type="primary", width="stretch",
+                     disabled=not (lang and persona), key="voice_start"):
+            with st.spinner(f"{persona['name']} is getting ready..."):
+                start_conversation(lang, persona, talk_model or persona_model(persona), talk_rate or "+0%",
+                                   {k: k in (talk_plugins_sel or []) for k in chat_engine.PLUGINS})
+            st.rerun()
+
+    else:
+        lang = cfg["lang"]
+        persona = next((p for p in ve.PERSONAS[lang] if p["id"] == cfg["persona"]), ve.PERSONAS[lang][0])
+        talk: List[Dict[str, Any]] = st.session_state.voice_talk
+        autoplay_id = st.session_state.pop("voice_autoplay", None)
+
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            with st.container(horizontal=True, vertical_alignment="center", gap="small", width="content"):
+                st.markdown(f"**{face(persona)} {persona['name']}**")
+                st.badge(ve.LANGUAGES[lang]["english"], icon=":material/translate:", color="violet")
+            with st.container(horizontal=True, gap="small", width="content"):
+                st.button("Change language & voice", icon=":material/tune:", type="tertiary",
+                          on_click=change_setup, key="voice_change")
+                st.button("End conversation", icon=":material/call_end:", type="secondary",
+                          on_click=end_conversation, key="voice_end")
+
+        fresh = next((m for m in talk if m.get("id") == autoplay_id and m.get("audio")), None)
+        orb_slot = st.empty()
+
+        def orb(state: str, seconds: float = 0.0) -> None:
+            orb_slot.html(voice_orb.orb_html(state, live=True, speak_seconds=seconds,
+                                             hint=f"Tap the microphone and speak in {ve.LANGUAGES[lang]['english']}."))
+
+        if fresh:  # a new reply is playing: the orb speaks for as long as its audio lasts
+            orb("speaking", voice_orb.mp3_seconds(fresh["audio"]))
+        else:
+            orb("ready")
+
+        with st.container(height=420, border=True, autoscroll=True, key="voice_transcript"):
+            for msg in talk:
+                mine = msg["role"] == "user"
+                with st.chat_message("user" if mine else persona["name"],
+                                     avatar=my_avatar if mine else face(persona)):
+                    st.caption(user_caption(msg, lang) if mine else f"**{persona['name']}**")
+                    st.markdown(ui.escape_md(msg["text"]))
+                    if msg.get("sources"):
+                        st.caption(":material/database: " + " · ".join(ui.escape_md(n) for n in msg["sources"]))
+                    show_audio(msg, autoplay_id)
+            live_turn = st.container()  # the new question appears here while the answer is prepared
+
+        with st.container(key=voice_orb.MIC_KEY):
+            recording = st.audio_input(f"Tap the microphone and speak in {ve.LANGUAGES[lang]['english']}",
+                                       key=f"voice_rec_{st.session_state.voice_rec_n}", sample_rate=16000)
         with st.form("voice_type", clear_on_submit=True, border=False):
             with st.container(horizontal=True, vertical_alignment="bottom"):
                 typed = st.text_input("Or type", placeholder=f"Or type a message to {persona['name']}",
                                       label_visibility="collapsed")
                 sent = st.form_submit_button("Send", icon=":material/send:")
-    pending = bool(talk) and talk[-1]["role"] == "user"  # asked, but the answer failed last time
-    with st.container(horizontal=True):
-        if pending:
-            retry = st.button("Answer again", icon=":material/refresh:", type="primary", key="voice_retry")
-        else:
-            retry = False
-        if len(talk) > 1:
-            st.button("New conversation", icon=":material/restart_alt:", type="tertiary",
-                      on_click=lambda: st.session_state.pop("voice_talk_for", None))
+        pending = bool(talk) and talk[-1]["role"] == "user"  # asked, but the answer failed last time
+        retry = pending and st.button("Answer again", icon=":material/refresh:", type="primary", key="voice_retry")
 
-    question = ""
-    if recording is not None:
-        question = recording_text(recording, ve.LANGUAGES[lang]["whisper"])
-        st.session_state.voice_rec_n += 1  # a fresh recorder for the next turn
-    elif sent and typed.strip():
-        question = typed.strip()
+        question, spoken = "", False
+        if recording is not None:
+            st.session_state.voice_rec_n += 1  # a fresh recorder for the next turn
+            orb("transcribing")
+            try:
+                question, spoken = ve.listen(recording.getvalue(), lang), True
+            except ve.VoiceError as exc:
+                orb("ready")
+                with live_turn:
+                    st.warning(str(exc), icon=":material/mic_off:", title="Could not understand the recording")
+            except Exception as exc:  # unexpected: still tell the user what happened
+                orb("ready")
+                with live_turn:
+                    st.error(f"{exc.__class__.__name__}: {exc}", icon=":material/mic_off:",
+                             title="Could not understand the recording")
+        elif sent and typed.strip():
+            question = typed.strip()
 
-    if question:
-        # Show and keep what the user said first, so it is never lost if the answer step fails.
-        talk.append({"role": "user", "text": question})
-        with live_turn, st.chat_message("user", avatar=my_avatar):
-            st.markdown(ui.escape_md(question))
-    elif retry:
-        question = talk[-1]["text"]
+        if question:
+            # Show and keep what the user said first, so it is never lost if the answer step fails.
+            talk.append({"role": "user", "text": question, "spoken": spoken})
+            with live_turn, st.chat_message("user", avatar=my_avatar):
+                st.caption(user_caption(talk[-1], lang))
+                st.markdown(ui.escape_md(question))
+        elif retry:
+            question = talk[-1]["text"]
 
-    if question:
-        usage: Dict[str, int] = {}
-        started = time.perf_counter()
-        if talk_plugins.get("knowledge"):
-            ui.warm_models()
-        with live_turn, st.spinner(f"{persona['name']} is thinking..."):
+        if question:
+            usage: Dict[str, int] = {}
+            started = time.perf_counter()
+            plugins = dict(cfg.get("plugins") or {})
+            if plugins.get("knowledge"):
+                ui.warm_models()
+            orb("searching" if any(plugins.values()) else "thinking")
             try:
                 ui.enforce_rate_limit()  # fair use: same per-minute limits as Ask
-                answer, docs = ve.talk_reply(
-                    paired_turns(talk), question, model=talk_model, usage=usage, plugins=talk_plugins,
-                    instructions=(chat_engine.personalization(prof) + "\n\n" + ve.persona_instructions(persona)).strip())
+                # The voice's language wins over the profile's answer language.
+                instructions = (chat_engine.personalization({**prof, "language": "Auto"}) + "\n\n"
+                                + ve.persona_instructions(persona)).strip()
+                answer, docs = ve.talk_reply(paired_turns(talk), question, model=cfg["model"], usage=usage,
+                                             plugins=plugins, instructions=instructions, lang=lang, progress=orb)
             except Exception as exc:
+                orb("ready")
                 message = str(exc) if isinstance(exc, (ve.VoiceError, ui.RateLimited)) else f"{exc.__class__.__name__}: {exc}"
-                st.error(f"{message}  \nYour question is saved: use **Answer again** to retry.",
-                         icon=":material/error:", title=f"{persona['name']} could not answer")
+                with live_turn:
+                    st.error(f"{message}  \nYour question is saved: use **Answer again** to retry.",
+                             icon=":material/error:", title=f"{persona['name']} could not answer")
                 if not pending:  # first failure: offer the retry right here
                     st.button("Answer again", icon=":material/refresh:", type="primary", key="voice_retry")
                 st.stop()
-            audio, tts_error = synthesize(answer, persona["voice"], talk_rate, persona["pitch"])
-        ui.log_usage("voice", mode=f"voice-{lang}", model=talk_model, usage=usage,
-                     latency_ms=int((time.perf_counter() - started) * 1000))
-        reply_id = ui.new_id()
-        talk.append({"role": "assistant", "text": answer, "audio": audio, "tts_error": tts_error, "id": reply_id,
-                     "sources": sorted({str((d.get("metadata") or {}).get("source") or d.get("title") or "")
-                                        for d in docs} - {""})[:4]})
-        st.session_state.voice_autoplay = reply_id
-        st.rerun()
+            audio, tts_error = synthesize(answer, persona["voice"], cfg["rate"], persona["pitch"])
+            ui.log_usage("voice", mode=f"voice-{lang}", model=cfg["model"], usage=usage,
+                         latency_ms=int((time.perf_counter() - started) * 1000))
+            reply_id = ui.new_id()
+            talk.append({"role": "assistant", "text": answer, "audio": audio, "tts_error": tts_error, "id": reply_id,
+                         "sources": sorted({str((d.get("metadata") or {}).get("source") or d.get("title") or "")
+                                            for d in docs} - {""})[:4]})
+            st.session_state.voice_autoplay = reply_id
+            st.rerun()
 
 # --- Practice: an interview, debate or lesson between the user and the AI --------------------------
 def session_script(session: Dict[str, Any]) -> str:
