@@ -34,9 +34,11 @@ if not rows:
 df = pd.DataFrame(rows)
 df["time"] = pd.to_datetime(df["time"], errors="coerce")
 df = df.dropna(subset=["time"])
-for col in ("input_tokens", "output_tokens", "llm_calls", "latency_ms"):
+for col in ("input_tokens", "output_tokens", "llm_calls", "latency_ms", "fallbacks"):
     # Image rows carry no token counts: a missing column becomes zeros (df.get(col, 0) would be a scalar).
     df[col] = pd.to_numeric(df[col] if col in df else pd.Series(0, index=df.index), errors="coerce").fillna(0).astype(int)
+# Model routing notes ("Auto → gpt-oss-120b (standard RAG / Q&A)"); rows from before Auto routing have none.
+df["routing"] = (df["routing"] if "routing" in df else pd.Series("", index=df.index)).fillna("").astype(str)
 df["tokens"] = df["input_tokens"] + df["output_tokens"]
 df["day"] = df["time"].dt.date.astype(str)
 df["what"] = df["kind"].map({"search": "Search", "assistant": "Assistant", "automation": "Automation", "voice": "VaaniSetu", "image": "Image Studio"}).fillna("Other")
@@ -57,6 +59,9 @@ with st.container(horizontal=True, gap="medium"):
     st.metric("LLM calls", f"{int(period['llm_calls'].sum()):,}", border=True)
     st.metric("Median latency", f"{period['latency_ms'].median() / 1000:.1f}s", border=True)
     st.metric("Grounded searches", f"{grounded.astype(bool).mean():.0%}" if len(grounded) else "-", border=True)
+    st.metric("Model fallbacks", f"{int(period['fallbacks'].sum()):,}", border=True,
+              help="Times a model hit a rate or token limit, a quota, a timeout or an outage and the next "
+                   "free model answered instead.")
 
 daily = (period.groupby(["day", "what"]).size().unstack(fill_value=0).reset_index())
 series = [c for c in daily.columns if c != "day"]
@@ -107,7 +112,8 @@ with mix_col.container(border=True, height="stretch"):
 
 with st.expander("Activity log"):
     st.dataframe(
-        period.sort_values("time", ascending=False)[["time", "what", "mode", "model", "llm_calls", "tokens", "latency_ms"]],
+        period.sort_values("time", ascending=False)[["time", "what", "mode", "model", "llm_calls", "tokens", "latency_ms",
+                                                     "fallbacks", "routing"]],
         hide_index=True,
         column_config={
             "time": st.column_config.DatetimeColumn("Time", format="DD MMM HH:mm"),
@@ -116,5 +122,8 @@ with st.expander("Activity log"):
             "llm_calls": st.column_config.NumberColumn("LLM calls"),
             "tokens": st.column_config.NumberColumn("Tokens", format="%d"),
             "latency_ms": st.column_config.NumberColumn("Latency (ms)", format="%d"),
+            "fallbacks": st.column_config.NumberColumn("Fallbacks", format="%d"),
+            "routing": st.column_config.TextColumn("Model routing", width="large"),
         },
+        alt="Activity log: one row per question with its model, model routing, tokens and latency",
     )

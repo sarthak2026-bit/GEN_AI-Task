@@ -449,16 +449,18 @@ def query_log() -> List[Dict[str, Any]]:
     return st.session_state.setdefault("query_log", [])
 
 
-def log_usage(kind: str, *, mode: str, model: str, latency_ms: int, usage: Dict[str, int],
+def log_usage(kind: str, *, mode: str, model: str, latency_ms: int, usage: Dict[str, Any],
               grounded: Optional[bool] = None) -> None:
-    """Persist one question to the user's usage log (Usage page).
+    """Persist one question to the user's usage log (Usage page), with its model routing notes.
 
     Best effort: if the database is unreachable at this moment the answer is still shown and kept, only this one
     usage row is skipped (an insert is not retried, so it can never be counted twice).
     """
+    from src.config import usage_fields
+
     try:
         lib().log_usage({"kind": kind, "mode": mode, "model": model or "default", "latency_ms": int(latency_ms),
-                         "grounded": grounded, **{k: int(v) for k, v in (usage or {}).items()}})
+                         "grounded": grounded, **usage_fields(usage)})
     except Exception as exc:
         if not db.is_transient(exc):
             raise
@@ -634,6 +636,8 @@ def render_step_body(step: Dict[str, Any], key: str) -> None:
     if step.get("elapsed_ms") is not None:
         meta += f" · {step['elapsed_ms']:,} ms"
     st.caption(meta)
+    if d.get("model_routing"):  # which model answered this step, and any automatic fallback
+        st.caption(":material/route: " + " · ".join(escape_md(str(r)) for r in d["model_routing"]))
 
     if node == "contextualize":
         st.markdown(f"Standalone question: *{escape_md(d.get('standalone_question', ''))}*")

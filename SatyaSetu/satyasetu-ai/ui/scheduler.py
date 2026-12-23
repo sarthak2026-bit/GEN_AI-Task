@@ -107,9 +107,11 @@ def run_automation(user_id: Optional[str], automation: Dict[str, Any], *, lib: O
         thread["automation_id"] = automation["id"]
         thread["messages"] = [{"id": library.new_id(), "role": "user", "content": prompt}, answer]
         lib.save_thread(thread)
+        from src.config import usage_fields
+
         lib.log_usage({"kind": "automation", "mode": automation.get("search_mode", "assistant"),
                        "model": automation.get("model") or "default",
-                       "latency_ms": int((time.perf_counter() - started) * 1000), **usage})
+                       "latency_ms": int((time.perf_counter() - started) * 1000), **usage_fields(usage)})
         status, thread_id = "ok", thread["id"]
     except Exception as exc:  # keep the scheduler alive; report on the Automations page
         logger.exception("Automation %s failed", automation.get("id"))

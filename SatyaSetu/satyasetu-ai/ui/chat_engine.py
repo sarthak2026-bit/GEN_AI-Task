@@ -225,12 +225,26 @@ def _text(chunk: Any) -> str:
     return str(content or "")
 
 
-def stream_reply(messages: list, *, model: Optional[str] = None, usage: Optional[Dict[str, int]] = None,
-                 temperature: float = 0.5) -> Iterator[str]:
-    """Stream the assistant's reply token by token. Token usage is added to `usage` at the end."""
+def stream_reply(messages: list, *, model: Optional[str] = None, usage: Optional[Dict[str, Any]] = None,
+                 temperature: float = 0.5, task: Optional[str] = None) -> Iterator[str]:
+    """Stream the assistant's reply token by token. Token usage is added to `usage` at the end, with the
+    model routing notes (`usage["routing"]`, `usage["fallbacks"]`).
+
+    `task` picks the Auto routing chain (src.config.TASKS); by default standard Q&A, which moves to the
+    long-context chain by itself for long, multi-file or coding input."""
     from src.config import get_llm
 
-    llm = get_llm(temperature=temperature, model_override=None if model in (None, "", "default") else model)
+    llm = get_llm(temperature=temperature, model_override=None if model in (None, "", "default") else model,
+                  task=task)
+    try:
+        yield from _stream_counted(llm, messages, usage)
+    finally:
+        if usage is not None and llm.events:
+            usage["routing"] = list(usage.get("routing") or []) + llm.events
+            usage["fallbacks"] = int(usage.get("fallbacks") or 0) + llm.fallbacks
+
+
+def _stream_counted(llm: Any, messages: list, usage: Optional[Dict[str, Any]]) -> Iterator[str]:
     total = None
     produced = []
     for chunk in llm.stream(messages):
@@ -247,6 +261,7 @@ def stream_reply(messages: list, *, model: Optional[str] = None, usage: Optional
         usage["output_tokens"] = usage.get("output_tokens", 0) + int(meta.get("output_tokens") or len("".join(produced)) // 4)
 
 
-def reply(messages: list, *, model: Optional[str] = None, usage: Optional[Dict[str, int]] = None) -> str:
-    """Non-streaming reply (automations)."""
-    return "".join(stream_reply(messages, model=model, usage=usage))
+def reply(messages: list, *, model: Optional[str] = None, usage: Optional[Dict[str, Any]] = None,
+          task: Optional[str] = None) -> str:
+    """Non-streaming reply (automations, voice)."""
+    return "".join(stream_reply(messages, model=model, usage=usage, task=task))

@@ -25,7 +25,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.agents import prompts as P
 from src.agents.state import AgentState
-from src.config import get_llm, get_settings, record_usage
+from src.config import TASK_LONG, drain_route_notes, get_llm, get_settings, record_usage
 from src.retrieval.hybrid_retriever import get_retriever
 
 logger = logging.getLogger("satyasetu.agents")
@@ -40,6 +40,9 @@ SUB_QUERIES_PER_MODE = {"pro": (2, 3), "deep": (3, 5)}
 # ---------------------------------------------------------------------------
 
 def _trace(node: str, message: str, started: Optional[float] = None, **details: Any) -> Dict[str, Any]:
+    routing = drain_route_notes()  # which model answered this step's LLM calls, and any fallback
+    if routing:
+        details["model_routing"] = routing
     entry: Dict[str, Any] = {"node": node, "message": message, "details": details}
     if started is not None:
         entry["elapsed_ms"] = int((time.perf_counter() - started) * 1000)
@@ -100,13 +103,15 @@ def parse_json_response(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def call_llm_json(system: str, user: str, temperature: float = 0.0, fast: bool = False) -> tuple[Optional[Dict[str, Any]], str]:
+def call_llm_json(system: str, user: str, temperature: float = 0.0, fast: bool = False,
+                  task: Optional[str] = None) -> tuple[Optional[Dict[str, Any]], str]:
     """Invoke the LLM and parse JSON. Returns (parsed_or_None, raw_text). Retries once on bad JSON.
 
-    `fast=True` is for helper agents (routing, grading, planning, memory, follow-ups): they run on
-    FAST_MODEL so the main model's free-tier quota is kept for writing and verifying answers.
+    `fast=True` is for helper agents (routing, grading, planning, memory, follow-ups): they run on the
+    fast/control chain so the main model's free-tier quota is kept for writing and verifying answers.
+    `task` picks another routing chain explicitly (see src.config.TASKS).
     """
-    llm = get_llm(temperature=temperature, fast=fast)
+    llm = get_llm(temperature=temperature, fast=fast, task=task)
     messages = [SystemMessage(content=system), HumanMessage(content=user)]
     raw = ""
     for attempt in range(2):
@@ -455,7 +460,9 @@ def generate(state: AgentState) -> Dict[str, Any]:
         system += P.GENERATOR_STRICT_ADDENDUM.format(feedback=json.dumps(feedback or "unsupported claims detected"))
     user = P.GENERATOR_USER.format(context=format_context(docs), question=_question(state))
     try:
-        parsed, raw = call_llm_json(system, user, temperature=0.0)
+        # Deep Research writes a structured report from many sources: the long-context chain.
+        parsed, raw = call_llm_json(system, user, temperature=0.0,
+                                    task=TASK_LONG if state.get("mode") == "deep" else None)
         answer = str((parsed or {}).get("answer", "")).strip() if parsed else raw.strip()
         if not answer:
             answer = raw.strip() or P.FALLBACK_ANSWER

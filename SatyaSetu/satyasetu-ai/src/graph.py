@@ -25,7 +25,7 @@ from langgraph.graph import END, START, StateGraph
 
 from src.agents import nodes as N
 from src.agents.state import AgentState, initial_state
-from src.config import usage_meter, use_model
+from src.config import route_notes, usage_meter, use_model
 
 RECURSION_LIMIT = 50
 
@@ -101,6 +101,7 @@ def _result(state: Dict[str, Any], started: float, usage: Optional[Dict[str, int
         "web_searched": state.get("web_searched", False),
         "documents": state.get("documents", []),
         "trace": state.get("trace", []),
+        "routing": list((usage or {}).get("routing") or []),  # e.g. "Auto → gpt-oss-20b (fast/control task)"
         "latency_ms": int((time.perf_counter() - started) * 1000),
     }
 
@@ -118,7 +119,7 @@ def run_query(
     started = time.perf_counter()
     state = initial_state(question, mode=mode, chat_history=chat_history,
                           space_instructions=space_instructions, source_filter=source_filter)
-    with use_model(model), usage_meter() as meter:
+    with use_model(model), usage_meter() as meter, route_notes():
         final = get_graph().invoke(state, config={"recursion_limit": RECURSION_LIMIT})
     return _result(final, started, meter, model)
 
@@ -141,12 +142,13 @@ def stream_query(
     init = initial_state(question, mode=mode, chat_history=chat_history,
                          space_instructions=space_instructions, source_filter=source_filter)
     state: Dict[str, Any] = dict(init)
-    meter: Dict[str, int] = {"llm_calls": 0, "input_tokens": 0, "output_tokens": 0}
+    meter: Dict[str, Any] = {"llm_calls": 0, "input_tokens": 0, "output_tokens": 0}
+    notes: List[str] = []
     iterator = iter(get_graph().stream(init, config={"recursion_limit": RECURSION_LIMIT}, stream_mode="updates"))
     while True:
         # Set the model choice and meter only around each step: a context variable set
         # in a generator must not stay set while the caller's code runs between yields.
-        with use_model(model), usage_meter(meter):
+        with use_model(model), usage_meter(meter), route_notes(notes):
             try:
                 chunk = next(iterator)
             except StopIteration:

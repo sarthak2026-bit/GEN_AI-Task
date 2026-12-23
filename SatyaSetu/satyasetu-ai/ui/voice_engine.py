@@ -486,9 +486,9 @@ def _rewrite_in_script(text: str, lang_code: str, *, translate: bool) -> str:
         task = (f"Transliterate the text into {lang['script']} script for {lang['english']}. Keep exactly the same "
                 "words; do not translate, add or remove anything. Output only the transliterated text.")
     try:
-        from src.config import get_llm
+        from src.config import TASK_TRANSLATE, get_llm
 
-        out = chat_engine._text(get_llm(temperature=0.0, fast=True).invoke(
+        out = chat_engine._text(get_llm(temperature=0.0, task=TASK_TRANSLATE).invoke(
             [SystemMessage(content=task), HumanMessage(content=text)])).strip()
     except Exception:  # offline or quota: keep what we have
         return ""
@@ -570,9 +570,9 @@ def english_search_query(turns: List[Dict[str, str]], message: str, lang: str = 
     if all(ord(ch) < 128 for ch in query) and lang in ("", "en"):
         return query
     try:
-        from src.config import get_llm
+        from src.config import TASK_TRANSLATE, get_llm
 
-        out = get_llm(temperature=0.0, fast=True).invoke([
+        out = get_llm(temperature=0.0, task=TASK_TRANSLATE).invoke([
             SystemMessage(content="Translate the user's question into a short English search query. "
                                   "Reply with the query only, no quotes or explanation."),
             HumanMessage(content=query)])
@@ -617,16 +617,25 @@ def talk_reply(turns: List[Dict[str, str]], message: str, *, model: Optional[str
     style = voice_style(lang) if lang in LANGUAGES else SPOKEN_STYLE
     messages = chat_engine.build_messages(turns, message, docs=docs,
                                           instructions=(style + "\n\n" + instructions).strip())
-    return ensure_language(_spoken_reply(messages, model, usage), lang), docs
+    return ensure_language(_spoken_reply(messages, model, usage, task=reply_task(lang)), lang), docs
 
 
-def _spoken_reply(messages: list, model: Optional[str], usage: Optional[Dict[str, int]]) -> str:
+def reply_task(lang: str) -> Optional[str]:
+    """Auto routing for a spoken reply: regional languages (Hindi, Hinglish, Bhojpuri, ...) use the translation /
+    regional-language chain; English keeps the default (standard Q&A) chain."""
+    from src.config import TASK_TRANSLATE
+
+    return TASK_TRANSLATE if lang in LANGUAGES and lang != "en" else None
+
+
+def _spoken_reply(messages: list, model: Optional[str], usage: Optional[Dict[str, Any]],
+                  task: Optional[str] = None) -> str:
     """Speakable model reply; an error or empty answer is retried once on the default model chain."""
     tried: List[Optional[str]] = [model] + ([None] if model not in (None, "", "default") else [])
     errors: List[str] = []
     for candidate in tried:
         try:
-            answer = speakable(chat_engine.reply(messages, model=candidate, usage=usage), limit=1500)
+            answer = speakable(chat_engine.reply(messages, model=candidate, usage=usage, task=task), limit=1500)
         except Exception as exc:
             errors.append(_friendly(exc, "answer"))
             continue
@@ -666,8 +675,10 @@ def translate(text: str, src: str, tgt: str, *, model: Optional[str],
     """`text` (spoken in `src`) translated into `tgt`, as speakable plain text in the target's script.
 
     A translation that drifted into another script is rewritten once (ensure_language)."""
+    from src.config import TASK_TRANSLATE
+
     messages = [SystemMessage(content=translation_system(src, tgt)), HumanMessage(content=text)]
-    return ensure_language(_spoken_reply(messages, model, usage), tgt)
+    return ensure_language(_spoken_reply(messages, model, usage, task=TASK_TRANSLATE), tgt)
 
 
 def translate_answer(turns: List[Dict[str, str]], message: str, *, src: str, tgt: str, model: Optional[str],

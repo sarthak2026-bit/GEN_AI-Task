@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+from langchain_core.runnables import Runnable
 
 from dotenv import load_dotenv
 
@@ -74,6 +77,9 @@ class Settings:
     image_model: str
     image_backup: bool = True  # free Pollinations.ai backup when Hugging Face fails
     pollinations_key: str = ""  # optional free key from enter.pollinations.ai: no watermark, fewer waits
+    gemini_long_model: str = "gemini-helium"  # Auto routing: long context, coding and deep analysis
+    qwen_model: str = "qwen/qwen3.8-27b"  # Auto routing: translation backup ("" leaves it out)
+    long_context_chars: int = 12_000  # Auto routing: input above this many characters is "long context"
 
 
 def get_settings() -> Settings:
@@ -106,6 +112,9 @@ def get_settings() -> Settings:
         image_model=os.getenv("IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell").strip(),
         image_backup=os.getenv("IMAGE_BACKUP", "pollinations").strip().lower() not in ("off", "0", "false", "no", ""),
         pollinations_key=os.getenv("POLLINATIONS_API_KEY", "").strip(),
+        gemini_long_model=os.getenv("GEMINI_LONG_MODEL", "gemini-helium").strip(),
+        qwen_model=os.getenv("QWEN_MODEL", "qwen/qwen3.8-27b").strip(),
+        long_context_chars=int(os.getenv("LONG_CONTEXT_CHARS", "12000")),
     )
 
 
@@ -133,19 +142,21 @@ class LLMConfigError(RuntimeError):
     """Raised when no usable LLM provider/key is configured."""
 
 
-@lru_cache(maxsize=16)
+# One quick retry per model: on a lasting 429 / 503 it is faster to move to the next model in the routing
+# chain (see RoutedLLM) than to wait out several back-offs on the same one.
+@lru_cache(maxsize=32)
 def _build_groq(model: str, api_key: str, temperature: float):
     from langchain_groq import ChatGroq
 
-    return ChatGroq(model=model, api_key=api_key, temperature=temperature, max_retries=3, timeout=60)
+    return ChatGroq(model=model, api_key=api_key, temperature=temperature, max_retries=1, timeout=60)
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def _build_gemini(model: str, api_key: str, temperature: float):
     from langchain_google_genai import ChatGoogleGenerativeAI
 
     return ChatGoogleGenerativeAI(
-        model=model, google_api_key=api_key, temperature=temperature, max_retries=3, timeout=60
+        model=model, google_api_key=api_key, temperature=temperature, max_retries=1, timeout=60
     )
 
 
@@ -171,7 +182,7 @@ MODEL_CATALOG: List[dict] = [
     {"id": "openai/gpt-oss-120b", "provider": "groq", "label": "GPT-OSS 120B", "note": "Strongest reasoning (Groq)"},
     {"id": "openai/gpt-oss-20b", "provider": "groq", "label": "GPT-OSS 20B", "note": "Light and fast (Groq)"},
     {"id": "qwen/qwen3.8-27b", "provider": "groq", "label": "Qwen 3.8 27B", "note": "Multilingual, strong at code (Groq)"},
-    {"id": "gemini-3.5-flash", "provider": "gemini", "label": "Gemini 3.5 Flash", "note": "Long context (Google)"},
+    {"id": "gemini-helium", "provider": "gemini", "label": "Gemini Helium", "note": "Long context, free tier (Google)"},
     {"id": "gemini-3.5-flash-lite", "provider": "gemini", "label": "Gemini 3.5 Flash-Lite", "note": "Fast, generous free quota (Google)"},
 ]
 
@@ -248,42 +259,339 @@ def record_usage(response: Any) -> None:
     meter["output_tokens"] += int(usage.get("output_tokens") or 0)
 
 
-def get_llm(temperature: float = 0.0, model_override: Optional[str] = None, fast: bool = False):
-    """Return the configured chat model.
+def usage_fields(usage: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Usage counters ready to store in a usage row: numbers as int, routing notes joined into one line."""
+    out: Dict[str, Any] = {}
+    for key, value in (usage or {}).items():
+        if isinstance(value, (list, tuple)):
+            out[key] = "; ".join(str(v) for v in value)
+        else:
+            try:
+                out[key] = int(value)
+            except (TypeError, ValueError):
+                out[key] = str(value)
+    return out
 
-    `LLM_PROVIDER=groq` (default) uses Groq and, if a Google key is present,
-    falls back to Gemini automatically on errors (rate limits, outages).
-    `LLM_PROVIDER=gemini` does the reverse. A model picked with `use_model()`
-    becomes the primary, with the other provider still as the fallback.
-    `fast=True` (helper agents) uses FAST_MODEL on Groq unless the user picked a model.
+
+# ---------------------------------------------------------------------------
+# Auto model routing and automatic fallback
+#
+# Every LLM call has a task. With the model picker on "Auto" the task picks a chain of free models; the
+# first one whose provider has a key answers, and any error (429 rate or token limit, quota, 503, timeout,
+# outage) moves the call to the next model in the chain. A model picked by hand goes first, and the chain
+# behind it is used only when that model hits a quota / 429 / 503 / timeout (or no longer exists).
+# ---------------------------------------------------------------------------
+
+TASK_FAST = "fast"            # routing, grading, query rewrite, JSON checks, follow-ups
+TASK_TRANSLATE = "translate"  # translation and concise regional-language voice replies
+TASK_RAG = "rag"              # standard RAG and general Q&A (the default)
+TASK_LONG = "long"            # long context, several documents, coding, deep analysis
+TASKS = (TASK_FAST, TASK_TRANSLATE, TASK_RAG, TASK_LONG)
+TASK_REASONS = {
+    TASK_FAST: "fast/control task",
+    TASK_TRANSLATE: "translation / regional-language reply",
+    TASK_RAG: "standard RAG / Q&A",
+    TASK_LONG: "long context / deep analysis",
+}
+
+_ROUTE_NOTES: ContextVar[Optional[list]] = ContextVar("satyasetu_route_notes", default=None)
+_ATTACHMENT_MARK = "--- Attached file:"  # chat_engine.build_messages puts this before every attached file
+_CODE_RE = re.compile(
+    r"```|^\s*(?:def|class|import|from \S+ import)\s|\bfunction\s*\w*\s*\(|Traceback \(most recent call last\)"
+    r"|\bSELECT\b.+\bFROM\b"
+    r"|\b(?:write|debug|fix|refactor|optimi[sz]e|review|explain)\b[^.?!\n]{0,40}\b(?:code|script|function|program"
+    r"|regex|query|bug|class)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+@contextmanager
+def route_notes(notes: Optional[list] = None) -> Iterator[list]:
+    """Collect the routing notes of the LLM calls made in this context, for the agent trace."""
+    notes = notes if notes is not None else []
+    token = _ROUTE_NOTES.set(notes)
+    try:
+        yield notes
+    finally:
+        _ROUTE_NOTES.reset(token)
+
+
+def drain_route_notes() -> List[str]:
+    """Routing notes recorded since the last call (the agent trace attaches them to the step that ran)."""
+    notes = _ROUTE_NOTES.get()
+    if not notes:
+        return []
+    out = list(notes)
+    notes.clear()
+    return out
+
+
+def _model_provider(model_id: str) -> str:
+    info = next((m for m in MODEL_CATALOG if m["id"] == model_id), None)
+    if info and info["provider"] in ("groq", "gemini"):
+        return info["provider"]
+    return "gemini" if model_id.startswith(("gemini", "gemma")) else "groq"
+
+
+def short_model(model_id: str) -> str:
+    """Display name for routing notes: openai/gpt-oss-120b -> gpt-oss-120b."""
+    return model_id.rsplit("/", 1)[-1]
+
+
+def task_chain(task: str, settings: Optional[Settings] = None) -> List[str]:
+    """The ordered fallback chain of model ids for a task (before dropping providers without a key)."""
+    s = settings or get_settings()
+    chains = {
+        TASK_FAST: [s.fast_model, s.gemini_model, s.gemini_long_model],
+        TASK_TRANSLATE: [s.gemini_model, s.qwen_model, s.gemini_long_model, s.groq_model],
+        TASK_RAG: [s.groq_model, s.gemini_long_model, s.gemini_model],
+        TASK_LONG: [s.gemini_long_model, s.groq_model, s.gemini_model],
+    }
+    chain = list(dict.fromkeys(m for m in chains[task] if m))
+    if s.llm_provider == "gemini":  # LLM_PROVIDER=gemini keeps its meaning: Google models are tried first
+        chain.sort(key=lambda m: _model_provider(m) != "gemini")
+    return chain
+
+
+def _messages_text(messages: Any) -> Tuple[str, str]:
+    """(all text, text of the last user message) of a chat input: a string, a prompt value or messages."""
+    if isinstance(messages, str):
+        return messages, messages
+    if hasattr(messages, "to_messages"):
+        messages = messages.to_messages()
+    parts: List[str] = []
+    last_user = ""
+    for m in messages or []:
+        if isinstance(m, dict):  # {"role": "user", "content": "..."}
+            role, content = m.get("role"), m.get("content")
+        elif isinstance(m, (tuple, list)) and len(m) == 2:  # ("human", "text") shorthand
+            role, content = m
+        else:
+            role, content = getattr(m, "type", None), getattr(m, "content", m)
+        if isinstance(content, list):
+            content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+        text = str(content or "")
+        parts.append(text)
+        if role in ("human", "user"):
+            last_user = text
+    return "\n".join(parts), last_user or (parts[-1] if parts else "")
+
+
+def classify_task(messages: Any, task: str, settings: Optional[Settings] = None) -> Tuple[str, str]:
+    """(task, reason) for one call. Standard RAG / Q&A moves to the long-context chain for a big input,
+    several attached documents or a coding request; other tasks keep their own chain."""
+    if task != TASK_RAG:
+        return task, TASK_REASONS[task]
+    s = settings or get_settings()
+    text, last_user = _messages_text(messages)
+    if len(text) > s.long_context_chars:
+        return TASK_LONG, f"long context, {len(text):,} chars"
+    if last_user.count(_ATTACHMENT_MARK) >= 2:
+        return TASK_LONG, "multi-document input"
+    if _CODE_RE.search(last_user):
+        return TASK_LONG, "coding task"
+    return TASK_RAG, TASK_REASONS[TASK_RAG]
+
+
+def _error_chain(exc: BaseException) -> List[BaseException]:
+    seen: List[BaseException] = []
+    while exc is not None and exc not in seen and len(seen) < 6:
+        seen.append(exc)
+        exc = exc.__cause__ or exc.__context__  # type: ignore[assignment]
+    return seen
+
+
+def _status_code(errors: List[BaseException]) -> Optional[int]:
+    for err in errors:
+        for value in (getattr(err, "status_code", None), getattr(err, "code", None),
+                      getattr(getattr(err, "response", None), "status_code", None)):
+            if isinstance(value, int) and 100 <= value < 600:
+                return value
+    return None
+
+
+def failure_kind(exc: BaseException) -> Optional[str]:
+    """Why a model call failed, when another model could succeed: a rate or token limit, a used-up quota,
+    an overloaded or unreachable provider, a timeout, or a model that no longer exists. None otherwise
+    (a bad request, a rejected key, a bug)."""
+    errors = _error_chain(exc)
+    status = _status_code(errors)
+    text = " ".join(f"{type(e).__name__} {e}" for e in errors).lower()
+    if status == 413 or any(k in text for k in ("context_length", "context length", "maximum context",
+                                                 "request too large", "too many tokens", "reduce the length")):
+        return "token limit"
+    if status == 429 or any(k in text for k in ("rate limit", "rate_limit", "ratelimit", "quota", "resource_exhausted",
+                                                 "resource exhausted", "too many requests")):
+        return "token quota used up" if "token" in text else "rate-limited"
+    if status in (500, 502, 503, 504, 529) or any(k in text for k in ("overloaded", "high demand", "unavailable",
+                                                                       "bad gateway", "internal server error")):
+        return "overloaded"
+    if status == 408 or any(isinstance(e, TimeoutError) for e in errors) or any(
+            k in text for k in ("timeout", "timed out", "deadline exceeded")):
+        return "timed out"
+    if "connect" in text or "network" in text:
+        return "unreachable"
+    if status == 404 or any(k in text for k in ("model_not_found", "decommissioned", "does not exist", "not found")):
+        return "model unavailable"
+    return None
+
+
+class RoutedLLM(Runnable):
+    """A chat model that routes each call through a task's chain of free models with automatic fallback.
+
+    Drop-in for the LangChain chat models `get_llm()` used to return: `invoke` and `stream` take the same
+    input and give the same message / chunks. A stream falls back only before its first chunk (after that
+    the user has already seen text from one model). `events` holds the routing notes of the calls made with
+    this instance; they also go to the active usage meter (`usage["routing"]`, `usage["fallbacks"]`) and to
+    the agent trace (`route_notes`).
     """
-    s = get_settings()
-    chosen = model_override or _MODEL_OVERRIDE.get()
-    chosen_provider = model_info(chosen)["provider"] if chosen else None
-    default_groq = s.fast_model if fast and s.fast_model else s.groq_model
-    groq_model = chosen if chosen_provider == "groq" else default_groq
-    gemini_model = chosen if chosen_provider == "gemini" else s.gemini_model
-    builders = []
-    if s.groq_api_key:
-        builders.append(("groq", lambda: _build_groq(groq_model, s.groq_api_key, temperature)))
-    if s.google_api_key:
-        builders.append(("gemini", lambda: _build_gemini(gemini_model, s.google_api_key, temperature)))
 
-    if not builders:
+    def __init__(self, *, task: str, temperature: float = 0.0, chosen: Optional[str] = None, note: str = ""):
+        self.task = task
+        self.temperature = temperature
+        self.chosen = chosen
+        self.note = note  # e.g. why a picked model was ignored
+        self.events: List[str] = []
+        self.fallbacks = 0
+        self.last_model: Optional[str] = None
+
+    def __repr__(self) -> str:
+        return f"RoutedLLM(task={self.task!r}, chosen={self.chosen!r})"
+
+    # -- planning -----------------------------------------------------------------------------------------
+    def plan(self, messages: Any = None) -> Tuple[str, str, List[Tuple[str, str]]]:
+        """(task, reason, [(model id, provider), ...]) for one call, keeping only providers that have a key."""
+        s = get_settings()
+        task, reason = classify_task(messages, self.task, s) if messages is not None else (self.task, TASK_REASONS[self.task])
+        keys = {"groq": s.groq_api_key, "gemini": s.google_api_key}
+        order = ([self.chosen] if self.chosen else []) + task_chain(task, s)
+        models = [(m, _model_provider(m)) for m in dict.fromkeys(order)]
+        usable = [(m, p) for m, p in models if keys[p]]
+        if not usable:
+            raise LLMConfigError(
+                "No LLM API key configured. Add GROQ_API_KEY (free at https://console.groq.com/keys) "
+                "or GOOGLE_API_KEY (free at https://aistudio.google.com/apikey) to your .env file."
+            )
+        if self.chosen and usable[0][0] != self.chosen:
+            reason += f"; picked {short_model(self.chosen)} has no API key"
+        if self.note:
+            reason += f"; {self.note}"
+        return task, reason, usable
+
+    def _model(self, model: str, provider: str):
+        s = get_settings()
+        if provider == "gemini":
+            return _build_gemini(model, s.google_api_key, self.temperature)
+        return _build_groq(model, s.groq_api_key, self.temperature)
+
+    def _can_fall_back(self, index: int, model: str, exc: Exception) -> bool:
+        # The model the user picked falls back only on a quota / limit / outage error; Auto picks on any error.
+        if index == 0 and self.chosen and model == self.chosen:
+            return failure_kind(exc) is not None
+        return True
+
+    # -- recording ----------------------------------------------------------------------------------------
+    def _record(self, model: str, index: int, reason: str, failures: List[Tuple[str, Exception]]) -> None:
+        if failures:
+            why = ", ".join(f"{short_model(m)} {failure_kind(e) or 'error: ' + type(e).__name__}" for m, e in failures)
+            event = f"Fallback → {short_model(model)} ({why})"
+        elif self.chosen and model == self.chosen:
+            event = f"Manual → {short_model(model)}"
+        else:
+            event = f"Auto → {short_model(model)} ({reason})"
+        self._emit(event, len(failures))
+        self.last_model = model
+
+    def _emit(self, event: str, fallbacks: int) -> None:
+        logger.info("LLM routing: %s", event)
+        self.events.append(event)
+        self.fallbacks += fallbacks
+        meter = _USAGE_METER.get()
+        if meter is not None:
+            meter.setdefault("routing", []).append(event)
+            meter["fallbacks"] = int(meter.get("fallbacks") or 0) + fallbacks
+        notes = _ROUTE_NOTES.get()
+        if notes is not None:
+            notes.append(event)
+
+    def _give_up(self, failures: List[Tuple[str, Exception]], exhausted: bool) -> None:
+        why = ", ".join(f"{short_model(m)} {failure_kind(e) or 'error: ' + type(e).__name__}" for m, e in failures)
+        label = "All models failed" if exhausted else "Stopped, not a quota or outage error"
+        self._emit(f"{label} ({why})", max(len(failures) - 1, 0))
+
+    # -- Runnable interface -------------------------------------------------------------------------------
+    def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        task, reason, models = self.plan(input)
+        failures: List[Tuple[str, Exception]] = []
+        for index, (model, provider) in enumerate(models):
+            try:
+                result = self._model(model, provider).invoke(input, config, **kwargs)
+            except Exception as exc:
+                last = index == len(models) - 1
+                if last or not self._can_fall_back(index, model, exc):
+                    failures.append((model, exc))
+                    self._give_up(failures, exhausted=last)
+                    raise
+                logger.warning("LLM %s failed (%s): %s", model, failure_kind(exc) or type(exc).__name__, str(exc)[:200])
+                failures.append((model, exc))
+                continue
+            self._record(model, index, reason, failures)
+            return result
+        raise LLMConfigError("No model was tried.")  # pragma: no cover - plan() never returns an empty list
+
+    def stream(self, input: Any, config: Any = None, **kwargs: Any) -> Iterator[Any]:
+        task, reason, models = self.plan(input)
+        failures: List[Tuple[str, Exception]] = []
+        for index, (model, provider) in enumerate(models):
+            started = False
+            try:
+                for chunk in self._model(model, provider).stream(input, config, **kwargs):
+                    if not started:
+                        started = True
+                        self._record(model, index, reason, failures)
+                    yield chunk
+            except Exception as exc:
+                if started:  # text was already shown: switching models now would mix two answers
+                    raise
+                last = index == len(models) - 1
+                if last or not self._can_fall_back(index, model, exc):
+                    failures.append((model, exc))
+                    self._give_up(failures, exhausted=last)
+                    raise
+                logger.warning("LLM %s failed (%s): %s", model, failure_kind(exc) or type(exc).__name__, str(exc)[:200])
+                failures.append((model, exc))
+                continue
+            if not started:  # an empty stream is still an answer from this model
+                self._record(model, index, reason, failures)
+            return
+
+
+def get_llm(temperature: float = 0.0, model_override: Optional[str] = None, fast: bool = False,
+            task: Optional[str] = None) -> RoutedLLM:
+    """The chat model for one kind of work, with Auto routing and automatic fallback (see RoutedLLM).
+
+    `task` is one of TASKS; without it `fast=True` means TASK_FAST (helper agents) and anything else
+    TASK_RAG, which moves to TASK_LONG by itself for long, multi-document or coding input. A model picked
+    in the UI (`model_override`, or `use_model()` around the call) goes first. A saved pick that is no
+    longer in MODEL_CATALOG is treated as Auto. Raises LLMConfigError when no provider has a key.
+    """
+    task = task or (TASK_FAST if fast else TASK_RAG)
+    if task not in TASKS:
+        raise ValueError(f"Unknown LLM task {task!r}; use one of {TASKS}.")
+    s = get_settings()
+    if not (s.groq_api_key or s.google_api_key):
         raise LLMConfigError(
             "No LLM API key configured. Add GROQ_API_KEY (free at https://console.groq.com/keys) "
             "or GOOGLE_API_KEY (free at https://aistudio.google.com/apikey) to your .env file."
         )
-
-    preferred = chosen_provider if chosen_provider in ("groq", "gemini") else s.llm_provider
-    if preferred == "gemini":
-        builders.sort(key=lambda b: 0 if b[0] == "gemini" else 1)
-    else:
-        builders.sort(key=lambda b: 0 if b[0] == "groq" else 1)
-
-    primary = builders[0][1]()
-    fallbacks = [b[1]() for b in builders[1:]]
-    return primary.with_fallbacks(fallbacks) if fallbacks else primary
+    chosen = model_override or _MODEL_OVERRIDE.get()
+    note = ""
+    if chosen in ("", "default"):
+        chosen = None
+    elif chosen and model_info(chosen)["id"] != chosen:
+        note, chosen = f"saved model {chosen} is no longer offered", None
+    llm = RoutedLLM(task=task, temperature=temperature, chosen=chosen, note=note)
+    return llm
 
 
 def get_eval_llm():

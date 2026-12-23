@@ -26,6 +26,8 @@ streamlit run ui/app.py                   # UI  -> http://localhost:8501
 uvicorn api.main:app --port 8000          # API -> /health, /ingest, /ask
 python -m src.graph "your question"       # run the pipeline once, prints JSON with the trace
 python -m src.evaluation.benchmark --limit 5   # quick RAGAS check (use --skip-ragas to save quota)
+python -m unittest discover -s tests -v   # routing unit tests (no network)
+pytest tests/e2e                          # Playwright real-browser E2E (dev deps, section 6a): MANDATORY for UI changes
 ```
 
 Embedded Qdrant (`./qdrant_db`) allows **one process at a time**: stop Streamlit before running the API,
@@ -35,7 +37,10 @@ the indexer or the benchmark.
 
 | File | What it holds |
 |---|---|
-| `src/config.py` | Settings, **LLM factory `get_llm()`**, provider fallback, model catalog, embedder / reranker / Qdrant singletons |
+| `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
+| `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py` |
+| `requirements-dev.txt` | Dev/test-only deps (pytest, Playwright). Never merged into `requirements.txt` |
 | `src/graph.py` | The compiled LangGraph `StateGraph` (the agent wiring) |
 | `src/agents/nodes.py` | Every agent node + the `decide_*` routing functions |
 | `src/agents/prompts.py` | All agent system/user prompts |
@@ -57,8 +62,11 @@ All defaults live in `src/config.py` → `get_settings()` and can be overridden 
 |---|---|---|---|---|
 | **Main writer / verifier** | `openai/gpt-oss-120b` | Groq | `GROQ_MODEL` | Strongest free reasoning; used where answer quality matters |
 | **Helper agents** (router, grader, planner, …) | `openai/gpt-oss-20b` | Groq | `FAST_MODEL` | Fast, cheap, higher quota; good enough for JSON decisions |
-| **Automatic fallback** | `gemini-3.5-flash-lite` | Google AI Studio | `GEMINI_MODEL`, `GOOGLE_API_KEY` | Generous free quota; kicks in on Groq errors / 429s |
-| **Primary provider switch** | `groq` | – | `LLM_PROVIDER` (`groq`\|`gemini`) | The other provider becomes the fallback |
+| **Translation / regional voice, fallback** | `gemini-3.5-flash-lite` | Google AI Studio | `GEMINI_MODEL`, `GOOGLE_API_KEY` | Generous free quota; first choice for translation, backup everywhere else |
+| **Long context / coding / Deep Research** | `gemini-helium` | Google AI Studio | `GEMINI_LONG_MODEL` | 1M-token context, free tier |
+| **Translation backup** | `qwen/qwen3.8-27b` | Groq | `QWEN_MODEL` (`""` = skip) | Strong multilingual model |
+| **Long-context threshold** | `12000` characters | – | `LONG_CONTEXT_CHARS` | Standard questions above this move to the long-context chain |
+| **Preferred provider** | `groq` | – | `LLM_PROVIDER` (`groq`\|`gemini`) | `gemini` moves Google models to the front of every chain |
 | **RAGAS judge** | `openai/gpt-oss-20b` | Groq | `EVAL_LLM_MODEL` | Many calls per benchmark → needs the high-quota model |
 | **Embeddings** | `BAAI/bge-small-en-v1.5` | Local (sentence-transformers, CPU) | `EMBEDDING_MODEL` | Small, fast, free, good retrieval quality |
 | **Reranker** | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Local (CPU) | `RERANKER_MODEL` | Cheap precision boost on top-12 → top-4 |
@@ -76,7 +84,7 @@ All defaults live in `src/config.py` → `get_settings()` and can be overridden 
 | `openai/gpt-oss-120b` | Groq | Strongest reasoning, final answers, deep research |
 | `openai/gpt-oss-20b` | Groq | Light and fast; helper agents, short replies |
 | `qwen/qwen3.8-27b` | Groq | Multilingual (Hindi/Bengali/Marathi/Bhojpuri/Maithili) and code |
-| `gemini-3.5-flash` | Google | Long context (big attachments, long threads) |
+| `gemini-helium` | Google | Long context (1M input tokens: big attachments, long threads), free tier |
 | `gemini-3.5-flash-lite` | Google | Fast, generous free quota, safe default fallback |
 
 `available_models()` hides Groq models that the account cannot use right now (live list cached 1 hour).
@@ -84,6 +92,71 @@ All defaults live in `src/config.py` → `get_settings()` and can be overridden 
 
 > Note: `README.md` says the RAGAS judge default is `llama-3.1-8b-instant`, but `src/config.py` and
 > `.env.example` use `openai/gpt-oss-20b`. The code is the source of truth; fix the README when you touch it.
+
+---
+
+## 2a. Newer free models (checked online on 2026-12-23)
+
+Checked on the providers' own pages: [Groq models](https://console.groq.com/docs/models),
+[Groq rate limits](https://console.groq.com/docs/rate-limits), [Groq deprecations](https://console.groq.com/docs/deprecations),
+[Gemini pricing](https://aistudio.google.com/docs/pricing), [Gemini rate limits](https://aistudio.google.com/docs/rate-limits),
+[OpenRouter limits](https://openrouter.ai/docs/api-reference/limits).
+**Free tiers change often. Re-check these pages before you depend on any row below.**
+None of these models is wired into the app yet. To add one, follow section 6 and add it to `MODEL_CATALOG`.
+
+### Free and useful for this project
+
+| Model id | Provider | Status | What it could do here |
+|---|---|---|---|
+| `meta-llama/llama-prompt-guard-2-86m` (or the lighter `-22m`) | Groq | Preview | **Prompt-injection guard.** Screen web-search results and uploaded PDF chunks before `generate`, so injected text in a web page or document cannot steer the answer. 512-token input, so check chunk by chunk |
+| `openai/gpt-oss-safeguard-20b` | Groq | Preview, 3 RPM | **Safety / policy classifier.** An optional moderation agent for user questions or Image Studio prompts. Low RPM: use only where needed |
+| `canopylabs/orpheus-v1-english` | Groq | Preview | English text-to-speech. Keep edge-tts as the default (free, covers Hindi/Bengali/Marathi); this is only an alternative English voice |
+| `gemini-4-hydrogen` | Google | Free input, output and caching | Text, image, video, audio and PDF in, text out, 1M input tokens. Spare long-context Gemini model (`gemini-helium`, its twin, is already in `MODEL_CATALOG`). Live API not supported |
+| `gemini-3.5-flash-lite` | Google | Free input and output (confirmed) | Already the fallback. On the free tier: no context caching and no Google Search grounding |
+| `gemini-transcribe-1` | Google | Free, 30 RPM / 100K TPM / 300 RPD | Speech-to-text **fallback** when the Groq Whisper quota runs out (voice mode, Assistant mic) |
+| `gemini-embedding-001`, `gemini-embedding-2` | Google | Free input (batch is paid) | API embeddings. Keep the local `bge-small` unless retrieval quality must improve: switching means a full re-index and per-query API calls |
+| `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts` | Google | Listed as free (not verified word for word) | Possible extra TTS voices. Verify before using |
+
+### Free with low limits (use only as a last fallback)
+
+- **OpenRouter `:free` models** (model ids end in `:free`): 20 requests/min and **50 requests/day** with under 10 credits
+  bought, 1000/day after that; resets 00:00 UTC. The live list changes weekly and could not be read from the API on
+  2026-12-23, so take ids from <https://openrouter.ai/models?max_price=0>. It is OpenAI-compatible, so it would be a new
+  third provider in `get_llm()`. Free hosts differ in data policy (some may train on prompts): do not send private
+  documents through them.
+
+### Not free, or not worth adding
+
+| Model / provider | Why |
+|---|---|
+| `minimaxai/minimax-m2.7`, `meta-models/muse-spark-open` (Groq) | Enterprise pricing only |
+| `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.1-pro-preview`, Nano Banana / Lyria / Genie image, music and world models | Paid only (or no free standard tier) |
+| Cerebras | Recent third-party reports say there is no permanent free tier any more, only a 30-day trial credit. Not verified on Cerebras's own docs |
+
+### Retired: never use these ids
+
+Groq shut these down (see the deprecations page): `llama-3.1-8b-instant` and `llama-3.3-70b-versatile` (2026-08-16),
+`qwen/qwen3.6-27b` (→ `qwen/qwen3.8-27b`), `qwen/qwen3-32b`, `meta-llama/llama-4-scout-17b-16e-instruct`,
+`meta-llama/llama-4-maverick-17b-128e-instruct`, `moonshotai/kimi-k2-instruct*`, `groq/compound`, `groq/compound-mini`,
+`meta-llama/llama-guard-4-12b` (→ `openai/gpt-oss-safeguard-20b`), `gemma2-9b-it`, `deepseek-r1-distill-llama-70b`,
+`mistral-saba-24b`, `qwen-qwq-32b`, `distil-whisper-large-v3-en`, `playai-tts*` (→ Orpheus).
+Google: `gemini-2.5-flash` is deprecated and is routed to `gemini-3.5-flash-lite`.
+
+### Free quota to plan around
+
+Groq's rate-limits page shows **10 RPM, 100 requests/day, 8K tokens/min, 200K tokens/day** each for `gpt-oss-120b`,
+`gpt-oss-20b` and `qwen/qwen3.8-27b` (Whisper: 10 RPM, 100/day). The page does not say clearly whether these are
+Free-plan or Developer-plan numbers; your real limits are at <https://console.groq.com/settings/limits>.
+One Pro or Deep question makes about 5-10 LLM calls, so the daily cap is reached quickly. This is why helper agents
+use the 20B model, why the Gemini fallback matters, and why the answer cache must stay on.
+
+### Resolved: `gemini-3.5-flash` replaced by `gemini-helium` (2026-12-23)
+
+`gemini-3.5-flash` still exists in the API's model list, but it has no entry on Google's pricing page (so its free
+status is unknown), and 3 of 3 test calls returned **HTTP 503 "high demand"**. `gemini-helium` is listed as free and
+answered every test call, so it took its place in `MODEL_CATALOG`. A profile, teammate or automation that saved
+`gemini-3.5-flash` now falls back to **Auto** (`model_info()` returns the first catalog entry), so nothing breaks.
+`available_models()` live-checks only Groq ids; if you add a Gemini id, make one test call first.
 
 ---
 
@@ -105,24 +178,67 @@ generate -> hallucination_check ─┬─ grounded                 -> related ->
                                  └─ otherwise                -> fallback -> related -> END
 ```
 
-| Node | Function (`src/agents/nodes.py`) | Job | Model tier |
+| Node | Function (`src/agents/nodes.py`) | Job | Routing task (section 3a) |
 |---|---|---|---|
-| `contextualize` | `contextualize` | Turns a follow-up into a standalone question using thread history | **fast** |
-| `router` | `route_question` | Picks `vectorstore` / `web_search` / `direct_answer` | **fast** |
-| `plan` | `plan_research` | Splits Pro (2-3) / Deep (3-5) questions into sub-queries | **fast** |
+| `contextualize` | `contextualize` | Turns a follow-up into a standalone question using thread history | `fast` |
+| `router` | `route_question` | Picks `vectorstore` / `web_search` / `direct_answer` | `fast` |
+| `plan` | `plan_research` | Splits Pro (2-3) / Deep (3-5) questions into sub-queries | `fast` |
 | `retrieve` | `retrieve` | Hybrid search: Qdrant dense + BM25 → RRF (top 12) → cross-encoder (top 4) | no LLM |
-| `grade_documents` | `grade_documents` | One batch call grading all passages for relevance | **fast** |
-| `rewrite_query` | `rewrite_query` | Rewrites the query when nothing relevant was found (max `MAX_RETRIES`=2) | **fast** |
+| `grade_documents` | `grade_documents` | One batch call grading all passages for relevance | `fast` |
+| `rewrite_query` | `rewrite_query` | Rewrites the query when nothing relevant was found (max `MAX_RETRIES`=2) | `fast` |
 | `web_search` | `web_search` | DuckDuckGo evidence when the KB can't answer | no LLM |
 | `web_augment` | `web_augment` | Adds trusted web sources in Deep mode | no LLM |
-| `generate` | `generate` | Writes the answer with numbered `[n]` citations | **main** |
-| `hallucination_check` | `check_hallucination` | Groundedness + answer relevance check | **main** |
-| `related` | `suggest_related` | Three follow-up questions | **fast** |
+| `generate` | `generate` | Writes the answer with numbered `[n]` citations | `rag` (`long` in Deep Research, or by itself for long input) |
+| `hallucination_check` | `check_hallucination` | Groundedness + answer relevance check | `rag` (`long` by itself for long evidence) |
+| `related` | `suggest_related` | Three follow-up questions | `fast` |
 | `fallback` | `fallback` | Safe "insufficient verified evidence" answer | no LLM |
-| `direct_answer` | `direct_answer` | Greetings / general questions without retrieval | **fast** |
+| `direct_answer` | `direct_answer` | Greetings / general questions without retrieval | `fast` |
 
-`fast=True` in `call_llm_json(...)` / `get_llm(fast=True)` = `FAST_MODEL`, unless the user picked a model.
-Everything else uses `GROQ_MODEL` (or the picked model). Both fall back to Gemini automatically.
+`fast=True` in `call_llm_json(...)` / `get_llm(fast=True)` = the `fast` chain; `task=...` picks another chain.
+A model picked by the user goes first in every chain (section 3a).
+
+## 3a. Auto model routing and automatic fallback (`src/config.py`)
+
+With the model picker on **Auto**, `get_llm()` returns a `RoutedLLM`. Each call picks a chain of free models from
+its **task**, skips models whose provider has no API key, and tries them in order. **Any** error from an Auto
+pick (429 rate or token limit, quota used up, 503 / overload, timeout, unreachable, missing model, other provider
+error) moves the call to the next model. Nothing crashes for the user unless every model in the chain fails.
+
+| Task (`src.config`) | When | Chain (defaults) |
+|---|---|---|
+| `TASK_FAST` | Routing, document grading, query rewrite, memory, planning, follow-ups, JSON checks, image prompt enhancer | `gpt-oss-20b` → `gemini-3.5-flash-lite` → `gemini-helium` |
+| `TASK_TRANSLATE` | Live Translator, Translator "translate & answer" into a regional language, VaaniSetu replies in Hindi / Hinglish / Bhojpuri / Maithili / Bengali / Marathi, script rewrites, English search-query translation | `gemini-3.5-flash-lite` → `qwen/qwen3.8-27b` (if `QWEN_MODEL` set) → `gemini-helium` → `gpt-oss-120b` |
+| `TASK_RAG` (default) | Standard RAG answers, verification, Assistant chat, English voice replies, automations | `gpt-oss-120b` → `gemini-helium` → `gemini-3.5-flash-lite` |
+| `TASK_LONG` | Input over `LONG_CONTEXT_CHARS` (12,000) chars, 2+ attached files, coding requests, Deep Research `generate` | `gemini-helium` (1M context) → `gpt-oss-120b` → `gemini-3.5-flash-lite` |
+
+`TASK_RAG` moves to `TASK_LONG` **by itself** per call (`classify_task`): long input, several `--- Attached file:`
+blocks, or code (code fences, tracebacks, `def` / `class` / `import` lines, "write / debug / fix … code / script /
+function / regex / query"). Everyday words such as "class of employees" do not count as code. Other tasks keep
+their chain. `LLM_PROVIDER=gemini` moves Google models to the front of every chain.
+
+**Manual picks.** A model chosen in the picker (or a teammate / automation / voice persona model) goes **first**,
+followed by the task's chain. That model falls back **only** on a quota / 429 / token limit / 503 / timeout /
+unreachable / missing-model error (`failure_kind()` is not `None`); a bad request or a rejected key is raised to
+the user. A saved pick that is no longer in `MODEL_CATALOG` is treated as Auto. Streams fall back only before
+their first chunk (switching mid-answer would mix two models' text). Each model gets 1 SDK retry, then the chain moves on.
+
+**Transparency.** Every call records one routing note:
+
+| Note | Meaning |
+|---|---|
+| `Auto → gpt-oss-20b (fast/control task)` | Auto pick, first model answered |
+| `Auto → gemini-helium (long context, 14,343 chars)` | Standard question promoted to long context |
+| `Manual → qwen3.8-27b` | The user's pick answered |
+| `Fallback → gemini-helium (gpt-oss-120b rate-limited)` | One or more models failed first (each with its reason) |
+| `All models failed (…)` / `Stopped, not a quota or outage error (…)` | The error was raised |
+
+Notes go to: the agent step in the **Steps** tab (`details["model_routing"]`, shown with a route icon), the
+pipeline result (`result["routing"]`), the usage meter (`usage["routing"]`, `usage["fallbacks"]`), the **Usage**
+page (Model fallbacks KPI, Fallbacks and Model routing columns in the activity log) and the log (`satyasetu`).
+
+**Tests.** `python -m unittest discover -s tests -v` (no network). Live check of a real fallback: set
+`GROQ_MODEL` to a model id that does not exist and ask a question; the note reads
+`Fallback → gemini-helium (… model unavailable)`.
 
 ## 4. The other AI agents in the app
 
@@ -147,9 +263,14 @@ free-tier quota is the real bottleneck of this project.
 | Task type | Use | Reason |
 |---|---|---|
 | JSON decision, classification, routing, grading, short rewrite, suggestions | `get_llm(fast=True)` → `gpt-oss-20b` | Many calls per question; keep them cheap |
+| Translation, script rewrites, regional-language replies | `get_llm(task=TASK_TRANSLATE)` → `gemini-3.5-flash-lite` | Fast, multilingual, generous quota |
 | Final user-facing answer, citations, verification, reports | `get_llm()` → `gpt-oss-120b` | Quality and faithfulness matter most |
+| Deep analysis that always needs a big context | `get_llm(task=TASK_LONG)` → `gemini-helium` | 1M context; short `rag` input moves here by itself when it gets long |
 | Indian languages other than English/Hindi, or code-heavy replies | `qwen/qwen3.8-27b` | Best free multilingual/code model in the catalog |
-| Very long input (large attachment, long thread) | `gemini-3.5-flash` | Long context window |
+| Very long input (large attachment, long thread) | `gemini-helium` (spare: `gemini-4-hydrogen`) | 1M-token context window, free |
+| Checking web pages / PDF chunks for prompt injection | `meta-llama/llama-prompt-guard-2-86m` (Groq) | Tiny, fast, built for this |
+| Moderating user input or image prompts | `openai/gpt-oss-safeguard-20b` (Groq) | Policy classifier; only 3 RPM, use sparingly |
+| STT when Groq Whisper is rate-limited | `gemini-transcribe-1` | Free, separate quota |
 | Bulk / batch jobs (benchmarks, backfills, many automations) | `gpt-oss-20b` or `gemini-3.5-flash-lite` | Highest free quota |
 | Embeddings / reranking | keep local `bge-small` + `MiniLM` cross-encoder | Zero API cost; changing the embedder needs `python -m src.ingestion.indexer --reset` |
 | Speech in / out | Groq Whisper / edge-tts | Already free and multilingual |
@@ -157,9 +278,11 @@ free-tier quota is the real bottleneck of this project.
 
 **Rules for every LLM call**
 
-1. Always go through `src/config.py: get_llm()` (or `call_llm_json` in nodes). It handles the provider
-   order, Gemini fallback, retries (3), timeouts (60 s), the user's model choice (`use_model`) and token metering
-   (`usage_meter`). Do not create `ChatGroq` / `ChatGoogleGenerativeAI` yourself.
+1. Always go through `src/config.py: get_llm()` (or `call_llm_json` in nodes), with the right `task`. It handles
+   Auto routing, the fallback chain (section 3a), 1 retry per model, timeouts (60 s), the user's model choice
+   (`use_model`), routing notes and token metering (`usage_meter`). Do not create `ChatGroq` /
+   `ChatGoogleGenerativeAI` yourself, and do not wrap models in `with_fallbacks`. A UI code path that logs usage
+   must pass the usage dict through `usage_fields()` (it keeps the routing notes as text).
 2. Agents that must return structure ask for JSON and parse with `parse_json_response`; always handle `None`
    with a safe default (see `route_question`, `grade_documents`).
 3. Batch where possible: one grading call for all passages, not one per passage.
@@ -176,18 +299,87 @@ free-tier quota is the real bottleneck of this project.
    new state keys in `state.py` (`AgentState` + `initial_state`).
 2. Wire it in `src/graph.py` and, if it branches, add a `decide_*` function. Keep the retry budget bounded
    (`MAX_RETRIES`) so the graph can't loop past `RECURSION_LIMIT`.
-3. Pick the tier with section 5 (`fast=True` unless it writes the final answer).
+3. Pick the routing task with sections 3a and 5 (`fast=True` unless it writes the final answer). A new task or
+   chain change goes in `task_chain()`, with a test in `tests/test_model_routing.py`.
 4. Update the diagram in `src/graph.py` docstring, the README mermaid chart and the tables in this file.
 5. Verify:
    - `python -m src.graph "How many days of paid annual leave do full-time employees get?"` → grounded answer with citations and a sensible `trace`.
    - A web question and a greeting, to hit `web_search` and `direct_answer`.
+   - `python -m unittest discover -s tests -v` (routing unit tests, no network).
    - `python -m src.evaluation.benchmark --limit 5 --skip-ragas` (add RAGAS only when needed; it uses quota).
    - `streamlit run ui/app.py` and check the Steps tab shows the new node.
+   - `pytest tests/e2e` when the change touches anything a user sees or clicks (section 6a, mandatory).
 6. Report honestly: if a free-tier 429 stopped a check, say so instead of claiming it passed.
+
+## 6a. Playwright E2E testing (MANDATORY for UI and user-flow changes)
+
+**Rule.** Before you call any UI or user-flow change ready to push, run the relevant Playwright checks in a
+real browser (Chromium) and report the exact pass/fail counts. Use `streamlit.testing.v1.AppTest` and unit
+tests too, but they are not enough: they never render CSS or run the browser. So they miss browser-only bugs
+like inline `<svg>` stripped by `st.html`, layout overflow and sideways scroll, hidden or unclickable
+buttons, CSS that never applies, and JS console errors. A UI change with no passing E2E run is not done.
+
+"UI change" means anything under `ui/` (pages, `glass_theme.py`, `voice_orb.py`, `auth_view.py`, `app.py`,
+assets), `.streamlit/config.toml`, or a Streamlit upgrade.
+
+**Setup (once per machine, local only):**
+
+```bash
+pip install -r requirements-dev.txt       # = requirements.txt + pytest, playwright, pytest-playwright
+python -m playwright install chromium     # the browser (~150 MB, stored outside the repo)
+```
+
+**Run:**
+
+```bash
+pytest tests/e2e                          # headless Chromium, ~25 s
+pytest tests/e2e -k vaanisetu             # just one area
+pytest tests/e2e --headed --slowmo 300    # watch it
+E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
+```
+
+**Isolation. Never weaken it:**
+- `conftest.py` starts `streamlit run ui/app.py` on a **free scratch port (never 8501)**, against a **temp
+  SQLite DB** (`DATABASE_URL`) and **temp library dir** (`SATYASETU_LIBRARY_DIR`) under `%TEMP%/satyasetu_e2e_*`.
+  It seeds one throwaway account plus one usage row (`seed_db.py`, which refuses to run on any other DB) and
+  deletes the folder afterwards.
+- It never writes `library/satyasetu.db` or `.env` (the app only reads `.env` for keys). Redis and the
+  Supabase object store are switched off for the run.
+- Screenshots go only to the temp folder. Never save them in the repo or commit them, nor `test-results/`.
+- Tests make **no LLM calls**, so they cost no quota. Do not add an E2E test that asks a question. That belongs
+  in a live check with a temp `DATABASE_URL`, reported separately.
+
+**What the suite covers (`tests/e2e/test_ui.py`, 7 tests):**
+
+| Test | Checks |
+|---|---|
+| `test_sign_in_card` ×2 | Glass card at 1366×768 and 390×844: "Continue as Guest", Sign in / Create account tabs, logo image loaded, card inside the viewport, no sideways scroll, sidebar hidden |
+| `test_guest_one_click_and_exit_hides_sidebar` | One click enters Guest Mode; Exit Guest Mode returns to sign-in with the sidebar hidden |
+| `test_locked_sidebar_stays_open_without_sideways_scroll` | Sidebar open (≥200 px), no collapse button, resize handle present, no element in it scrolls sideways, still open after navigating |
+| `test_vaanisetu_silent_hub_translator_and_rocket_orb` | Hero, 3 mode cards and the Quick Guide; nothing plays or autoplays; Live Translator tab opens; Rocket Orb is sized, its `.ss-body` uses a CSS `data:image/svg+xml` background and there is **no `<svg>` inside `.ss-voice`** |
+| `test_image_studio_renders` | Page title, no exception, no sideways scroll |
+| `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
+
+Every test also fails on any **JS console error or uncaught page error**.
+
+**Writing new checks:**
+- Target stable hooks. Use `st.container(key=...)` / widget keys, which render as `.st-key-<key>`, and
+  Streamlit test ids (`[data-testid='stSidebar']`). Don't target `st-emotion-cache-*` classes; they change
+  with every release.
+- Navigate with the sidebar links (`go_to(page, "<url_path>")`). A fresh `page.goto()` starts a new session,
+  which is signed out.
+- Some widgets render twice in the DOM, so use `.filter(visible=True)`.
+- `st.dataframe` is a canvas. Assert on its hidden accessible table with `[role='columnheader']` /
+  `[role='gridcell']` (`get_by_role` skips hidden elements).
+- To check "no scrollbar", test elements whose `overflow-x` is `auto`/`scroll`. Elements with
+  `overflow-x: visible` (like the resize-handle hint) never show one.
+- Add a test with every new page or flow you build, and update the table above.
+- If a test fails, fix the app, not the assertion. Loosen a check only when the browser shows it was wrong,
+  and say why in a comment.
 
 ## 7. Handling free-tier limits
 
-- 429 / rate limit → `get_llm()` already falls back to the other provider; make sure `GOOGLE_API_KEY` is set for real resilience.
+- 429 / token limit / quota / 503 / timeout → `get_llm()` moves to the next model in the task's chain (section 3a). With only `GROQ_API_KEY` most chains have a single model, so set `GOOGLE_API_KEY` for real resilience.
 - Benchmarks make 300–400 calls: use `--limit`, `--sleep`, or `--skip-ragas`.
 - App-side protection: answer cache (`ANSWER_CACHE_TTL`, `src/cache/`) and per-user rate limits (`RATE_LIMIT_*`). Cached answers cost 0 tokens — keep cache keys including question, mode, model, instructions, filter and index fingerprint.
 - Image Studio: HF credits run out → Pollinations backup (`IMAGE_BACKUP=off` disables it).

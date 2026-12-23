@@ -1,0 +1,8 @@
+# Local development and testing only. Streamlit Community Cloud and the Docker image install
+# requirements.txt, never this file, so Playwright and its browsers stay out of the production build.
+#   pip install -r requirements-dev.txt
+#   python -m playwright install chromium
+-r requirements.txt
+pytest>=8.3
+playwright>=1.49
+pytest-playwright>=0.6
