@@ -98,16 +98,62 @@ def ask_box() -> Any:
     )
 
 
+def model_menu() -> str:
+    """Compact model picker drawn inside the ask box, left of the mic (like Perplexity's "Model ⌄").
+    Placed by CSS over the chat input (glass_theme.ASK_CSS); a teammate with its own model locks it."""
+    locked = teammate.get("model") if teammate and teammate.get("model") in models else None
+    current = locked or st.session_state.model_pick
+    with st.container(key="ask_model", width="content"):
+        with st.popover(models[current]["label"], type="tertiary", disabled=bool(locked),
+                        help=f"Model: {models[current]['label']}" + (" (set by this teammate)" if locked else "")):
+            st.caption("**Model**")
+            st.radio("Model", list(models), key="model_pick", label_visibility="collapsed",
+                     format_func=lambda m: models[m]["label"], captions=[m["note"] for m in models.values()])
+    return locked or st.session_state.model_pick
+
+
+def ask_bar() -> tuple:
+    """The ask box with the model picker inside it. Returns (chat input submission, model id)."""
+    with st.container(key="ask_wrap", gap=None):
+        submission = ask_box()
+        model_sel = model_menu()
+    return submission, model_sel
+
+
+def _tools_label(picked: List[str]) -> str:
+    """The Assistant arrow: just the chevron, with the icons of the tools that are on (e.g. web, documents)."""
+    return " ".join(chat_engine.PLUGINS[k]["icon"] for k in chat_engine.PLUGINS if k in picked)
+
+
+def assistant_tools() -> Dict[str, bool]:
+    """The ⌄ next to Assistant: a small menu to switch on web search and/or the knowledge base."""
+    picked = list(st.session_state.get("plugins_sel") or [])
+    names = [chat_engine.PLUGINS[k]["label"] for k in chat_engine.PLUGINS if k in picked]
+    with st.container(key="assistant_tools", width="content"):
+        with st.popover(_tools_label(picked), type="tertiary",
+                        help="Assistant tools: " + (", ".join(names) if names else "none (chat only)")):
+            st.caption("**Assistant tools**")
+            picked = st.pills("Assistant tools", list(chat_engine.PLUGINS), selection_mode="multi", key="plugins_sel",
+                              persist_state="session", label_visibility="collapsed",
+                              format_func=lambda k: f"{chat_engine.PLUGINS[k]['icon']} {chat_engine.PLUGINS[k]['label']}")
+            for k, plugin in chat_engine.PLUGINS.items():
+                st.caption(f"{plugin['icon']} **{plugin['label']}**: {plugin['description']}")
+            st.caption("Choose none for plain chat.")
+    return {k: k in (picked or []) for k in chat_engine.PLUGINS}
+
+
 def controls(show_project: bool) -> tuple:
-    """Work mode, depth or plugins, model and (on the home screen) project, in one row."""
+    """Work mode with the Assistant tools arrow, search depth and (on the home screen) shortcuts and project.
+    The model picker lives inside the ask box (`model_menu`)."""
     with st.container(horizontal=True, vertical_alignment="center", gap="xsmall" if show_project else "small",
-                      key="home_controls" if show_project else None):
+                      key="home_controls" if show_project else "ask_controls"):
         kind_sel = st.segmented_control(
             "Work mode", list(KINDS), required=True, key="ask_kind", persist_state="session",
             format_func=lambda k: f"{KINDS[k][1]} **{KINDS[k][0]}**", label_visibility="collapsed",
             disabled=bool(teammate),
             help="**Search**: verified answers with numbered citations from your documents.  \n"
-                 "**Assistant**: open chat for writing, analysis, brainstorming and code.",
+                 "**Assistant**: open chat for writing, analysis, brainstorming and code. Use the arrow next to it "
+                 "to add web search or your knowledge base.",
         )
         plugins_sel: Dict[str, bool] = {}
         if kind_sel == "search":
@@ -118,21 +164,7 @@ def controls(show_project: bool) -> tuple:
             )
         else:
             mode_sel = "assistant"
-            if teammate:
-                plugins_sel = dict(teammate.get("plugins") or {})
-            else:
-                picked = st.pills("Plugins", list(chat_engine.PLUGINS), selection_mode="multi", key="plugins_sel",
-                                  persist_state="session", label_visibility="collapsed",
-                                  format_func=lambda k: f"{chat_engine.PLUGINS[k]['icon']} **{chat_engine.PLUGINS[k]['label']}**")
-                plugins_sel = {k: k in (picked or []) for k in chat_engine.PLUGINS}
-        model_sel = st.selectbox(
-            "Model", list(models), key="model_pick", label_visibility="collapsed", width=128,
-            format_func=lambda m: models[m]["label"], icon=":material/neurology:",
-            disabled=bool(teammate and teammate.get("model")),
-            help="  \n".join(f"**{m['label']}**: {m['note']}" for m in models.values()),
-        )
-        if teammate and teammate.get("model") in models:
-            model_sel = teammate["model"]
+            plugins_sel = dict(teammate.get("plugins") or {}) if teammate else assistant_tools()
         if show_project:
             st.page_link("app_pages/voice.py", label="**VaaniSetu**", icon=":material/graphic_eq:",
                          help="AI voice chat, placement practice and a live translator in Hindi, Hinglish, "
@@ -147,7 +179,7 @@ def controls(show_project: bool) -> tuple:
                 format_func=lambda pid: "No project" if pid == NO_PROJECT else projects[pid]["name"],
                 help="A project adds its instructions and document scope to every question in the session.",
             )
-    return kind_sel, mode_sel, plugins_sel, model_sel
+    return kind_sel, mode_sel, plugins_sel
 
 
 def _bold_label(label: str) -> str:
@@ -233,8 +265,8 @@ if home_mode:
             st.markdown("## What do you want to know today?")
         if project:
             st.badge(project["name"], icon=":material/folder:", color="blue")
-        submission = ask_box()
-        kind, mode, plugins, model = controls(show_project=not teammate)
+        submission, model = ask_bar()
+        kind, mode, plugins = controls(show_project=not teammate)
         if not ready:
             st.warning("Add a free `GROQ_API_KEY` on the System page (or in `.env`) to start.",
                        icon=":material/key:", title="No LLM configured")
@@ -257,8 +289,8 @@ else:
                                mime="text/markdown", icon=":material/download:", type="tertiary",
                                on_click="ignore", help="Export the session with sources")
     with st.bottom.container():
-        kind, mode, plugins, model = controls(show_project=False)
-    submission = ask_box()
+        kind, mode, plugins = controls(show_project=False)
+        submission, model = ask_bar()
 
 # --- What to ask this run ----------------------------------------------------------------------
 prompt: Optional[str] = None

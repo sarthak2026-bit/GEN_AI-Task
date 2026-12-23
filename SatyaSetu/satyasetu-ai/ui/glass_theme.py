@@ -9,8 +9,8 @@ panel and its resize handle have no key, so they target Streamlit's `stSidebar` 
 `stSidebarResizeHandle` test ids. The styles are injected only in dark mode, so the light theme keeps its
 plain look; both themes get the visible resize grip (`_resize_css`).
 
-Keys used: home_hero, top_bar, home_controls, ask_box, nav_new_chat_on, user_card, guest_entry, sso_entry,
-sso_google, auth_page, auth_card, auth_brand, auth_or.
+Keys used: home_hero, top_bar, home_controls, ask_box, ask_wrap, ask_model, assistant_tools, nav_new_chat_on,
+user_card, guest_entry, sso_entry, sso_google, auth_page, auth_card, auth_brand, auth_or.
 """
 
 from __future__ import annotations
@@ -526,13 +526,74 @@ def _vaani_css(*, dark: bool) -> str:
 VAANI_CSS = _vaani_css(dark=True)
 LIGHT_VAANI_CSS = _vaani_css(dark=False)
 
+# Room kept inside the ask box for the model picker (and kept clear of typed text). The picker sits left of
+# Streamlit's mic and send buttons, which take the last ~67px of the chat input.
+_MODEL_RIGHT = "72px"
+_MODEL_LABEL = "6.4rem"      # longest label shown in full ("GPT-OSS 120B"); longer ones end in "..."
+_MODEL_ROOM = "8.6rem"       # label + padding + chevron
+_MODEL_LABEL_SM = "3.6rem"   # phones
+_MODEL_ROOM_SM = "5.8rem"
+
+
+def _ask_css(*, dark: bool) -> str:
+    """Ask page: the model picker drawn inside the chat input (ask_wrap > ask_box + ask_model), and the small arrow
+    next to Assistant that opens the tools menu (assistant_tools)."""
+    fg, hover_bg, arrow_border, arrow_bg = (
+        ("#CBD5E1", "rgba(255, 255, 255, 0.10)", f"rgba({LAVENDER}, 0.38)", "rgba(255, 255, 255, 0.10)") if dark
+        else ("#475569", "rgba(15, 23, 42, 0.06)", "rgba(79, 70, 229, 0.30)", "#FFFFFF"))
+    return f"""
+<style>
+.st-key-ask_wrap {{ position: relative; }}
+/* Anchored to the bottom: mic and send stay 25px above the bottom edge whether the box holds one line or
+   wraps onto several (then they move to a row under the text), so the picker always sits beside the mic. */
+.st-key-ask_model {{
+  position: absolute; z-index: 5; right: {_MODEL_RIGHT}; bottom: 12px; width: auto !important;
+}}
+/* The "5/4000" counter would sit under the picker; the box still stops at 4000 characters. */
+.st-key-ask_wrap [data-testid="InputInstructions"] {{ display: none; }}
+.st-key-ask_model [data-testid="stPopover"] {{ width: auto; }}
+.st-key-ask_model button {{
+  min-height: 1.9rem; height: 1.9rem; padding: 0 .45rem 0 .6rem !important; gap: .1rem;
+  border: 0 !important; border-radius: 999px !important; background: transparent !important; box-shadow: none !important;
+  color: {fg} !important;
+}}
+.st-key-ask_model button:hover:not(:disabled) {{ background: {hover_bg} !important; }}
+.st-key-ask_model button p {{
+  font-size: .84rem; font-weight: 600; max-width: {_MODEL_LABEL};
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}}
+.st-key-ask_wrap [data-testid="stChatInputTextArea"] {{ padding-right: {_MODEL_ROOM} !important; }}
+/* While a voice note is recording the waveform needs the whole bar. */
+.st-key-ask_wrap:has([data-testid="stChatInputMicButton"][aria-label*="Stop"]) .st-key-ask_model {{ display: none; }}
+@media (max-width: 640px) {{
+  .st-key-ask_model button p {{ max-width: {_MODEL_LABEL_SM}; }}
+  .st-key-ask_wrap [data-testid="stChatInputTextArea"] {{ padding-right: {_MODEL_ROOM_SM} !important; }}
+}}
+
+/* The arrow next to Assistant: a small round chip tucked against the Assistant pill. Scoped under the controls
+   rows so it outranks the home row's "popover buttons are flat" rule. */
+.st-key-assistant_tools {{ margin-left: -.35rem; }}
+.st-key-home_controls .st-key-assistant_tools button, .st-key-ask_controls .st-key-assistant_tools button {{
+  height: 2.25rem !important; min-height: 2.25rem; min-width: 2.25rem; padding: 0 .55rem !important; gap: .25rem;
+  border-radius: 999px !important; border: 1px solid {arrow_border} !important; background: {arrow_bg} !important;
+  color: {fg} !important;
+}}
+.st-key-assistant_tools button:hover {{ background: {hover_bg} !important; }}
+.st-key-assistant_tools button p {{ display: inline-flex; align-items: center; gap: .3rem; white-space: nowrap; }}
+.st-key-assistant_tools [data-testid="stIconMaterial"] {{ font-size: 1.1rem; }}
+</style>"""
+
+
+ASK_CSS = _ask_css(dark=True)
+LIGHT_ASK_CSS = _ask_css(dark=False)
+
 
 def inject() -> None:
     """Add the prism styles in dark mode (light mode gets only the status pill shape); both get the resize grip,
-    the "Continue with Google" button, the sign-in card and the VaaniSetu hub cards."""
+    the "Continue with Google" button, the sign-in card, the VaaniSetu hub cards and the ask box's model picker."""
     dark = st.context.theme.type == "dark"
-    st.html((CSS + RESIZE_CSS + SSO_CSS + AUTH_CSS + VAANI_CSS) if dark
-            else (LIGHT_CSS + LIGHT_RESIZE_CSS + LIGHT_SSO_CSS + LIGHT_AUTH_CSS + LIGHT_VAANI_CSS))
+    st.html((CSS + RESIZE_CSS + SSO_CSS + AUTH_CSS + VAANI_CSS + ASK_CSS) if dark
+            else (LIGHT_CSS + LIGHT_RESIZE_CSS + LIGHT_SSO_CSS + LIGHT_AUTH_CSS + LIGHT_VAANI_CSS + LIGHT_ASK_CSS))
 
 
 def status_pill(online: bool, version: str, model: str, latency: str) -> None:

@@ -43,7 +43,6 @@ The whole stack is **free and open source**. The only thing you need is a free G
 | Artifacts | Saved answers, auto-saved Deep Research reports and notes; edit, Markdown and printable HTML export |
 | Voice mode | Talk out loud with an AI assistant in **Hindi, English, Bhojpuri, Maithili, Bengali or Marathi**. Pick a language, then one of four assistants (two female, two male), each on its own model (Gemini Flash-Lite, GPT-OSS 120B, Qwen, GPT-OSS 20B) with its own voice and personality. Speech in via Groq Whisper, speech out via free Microsoft Edge neural voices (Bhojpuri and Maithili use the Hindi voices). A **Voice panel** runs spoken practice sessions between you and the AI: Interview (you ask, or the AI interviews you), Debate (pick your side) and Teacher and student (the AI teaches, you learn) |
 | Image Studio | Free text-to-image with **FLUX.1 schnell** (fast) or **FLUX.1 dev** (detailed) through Hugging Face Inference Providers, with optional AI prompt enhancement (Groq/Gemini), Square / Landscape / Portrait sizes, automatic model fallback, a free Pollinations.ai backup engine when Hugging Face is out of credits (`IMAGE_BACKUP=off` disables it) and PNG download. Best with a free `HF_TOKEN` |
-| Discover | News by topic (Finance, Health, Patents, Security, Tech) via DuckDuckGo News and newest arXiv papers, each one click from a cited answer |
 | Usage | Per-user questions, tokens (from the provider), LLM calls and latency over time |
 | Transparency | Expandable **Agent Reasoning Trace** in the UI and in every API response |
 | LLMs | Groq `openai/gpt-oss-120b` writes and verifies answers, `openai/gpt-oss-20b` runs the helper agents (saves free-tier quota), automatic Gemini `gemini-3.5-flash-lite` fallback, and a per-question model picker |
@@ -58,13 +57,12 @@ The Streamlit UI is a signed-in workspace with a native light/dark theme (`.stre
 
 | Page | What it gives you |
 |---|---|
-| **Ask** | One ask box with a **Search / Assistant** switch, search depth (Quick / Pro / Deep), plugins, a model picker, project picker, file attachments and voice. Search answers have **Answer / Sources / Steps** tabs with numbered source cards, a live agent timeline, related questions, copy / export / save / rewrite; Assistant replies stream token by token. A **Voice** link opens voice mode |
+| **Ask** | One ask box with a compact **model picker inside it** (next to the mic), a **Search / Assistant** switch, search depth (Quick / Pro / Deep), an arrow next to **Assistant** that opens its tools (**Web search**, **Knowledge base**), project picker, file attachments and voice. Search answers have **Answer / Sources / Steps** tabs with numbered source cards, a live agent timeline, related questions, copy / export / save / rewrite; Assistant replies stream token by token. A **Voice** link opens voice mode |
 | **Voice** | **Talk**: choose a language, choose an assistant (name, gender, model and style on each card), then speak or type; it greets you and answers aloud. Model and speed can be changed. **Voice panel**: pick a topic, a format and your role, plus the AI's voice and model; the AI opens, you reply by voice or text, and after the chosen number of turns it wraps up. Download or save the transcript |
-| **Discover** | Topic feeds (For you, Tech & AI, Finance, Health, Academic, Patents, Security) with "Ask about this" |
 | **Teammates** | Create, edit and chat with custom assistants; four starter templates |
 | **Automations** | Schedule prompts, run now, enable/disable, open past runs |
 | **Artifacts** | Search, filter, preview, edit and download saved answers, reports and notes |
-| **Plugins** | Default Assistant tools and the status of voice, attachments, feeds, model fallback and single sign-on |
+| **Plugins** | Default Assistant tools and the status of voice, attachments, model fallback and single sign-on |
 | **Library** | All sessions (search, filter by project, open, delete) and project management |
 | **Profile** | Account, personalization, password, data export (.zip), account deletion |
 | **Usage** | Questions per day, tokens per day, mode mix and an activity log |
@@ -120,7 +118,7 @@ satyasetu-ai/
 │   └── evaluation/benchmark.py    # RAGAS benchmark
 ├── api/main.py                    # FastAPI: /health, /ingest, /ask
 ├── ui/app.py                      # Streamlit entry point: navigation, branding, first-run setup
-├── ui/app_pages/                  # assistant (Ask), discover, teammates, automations, artifacts, plugins,
+├── ui/app_pages/                  # assistant (Ask), teammates, automations, artifacts, plugins,
 │                                  # library, profile, usage, knowledge_base, observability, evaluation, system
 ├── ui/accounts.py                 # sign-up / sign-in, scrypt hashing, lockout, SSO mapping, roles
 ├── ui/auth_view.py                # sign-in screen
@@ -129,7 +127,6 @@ satyasetu-ai/
 ├── ui/scheduler.py                # automations scheduler (background thread)
 ├── src/tools/image_gen.py         # Image Studio: FLUX.1 via Hugging Face InferenceClient, prompt enhancer
 ├── ui/voice_engine.py             # Voice mode: edge-tts voices, spoken replies, two-speaker panels
-├── ui/discover_feed.py            # DuckDuckGo News + arXiv feeds
 ├── ui/satya_ui.py                 # shared rendering: agent steps, numbered sources, evidence drawer, query log
 ├── .streamlit/config.toml         # light/dark console theme
 ├── run.sh / run.bat               # one-click launchers

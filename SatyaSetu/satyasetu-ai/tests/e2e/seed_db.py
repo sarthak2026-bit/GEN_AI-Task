@@ -28,4 +28,15 @@ library.UserLibrary(user["id"]).log_usage({
     "input_tokens": 120, "output_tokens": 80, "llm_calls": 3, "fallbacks": 1,
     "routing": "Auto → gemini-helium (long context / deep analysis) · Fallback → gpt-oss-120b (overloaded)",
 })
+# One saved Assistant session, so tests can open the in-session view (ask bar pinned to the bottom) without
+# calling an LLM. Same shape the scheduler writes.
+thread = library.new_thread()
+question = "E2E saved question"
+thread["messages"] = [
+    {"id": library.new_id(), "role": "user", "content": question},
+    {"id": library.new_id(), "role": "assistant", "kind": "assistant", "content": "E2E saved answer.",
+     "documents": [], "seconds": 0.5, "usage": {},
+     "result": {"question": question, "documents": [], "citations": [], "mode": "assistant", "model": None}},
+]
+library.UserLibrary(user["id"]).save_thread(thread)
 print("seeded", user["username"])

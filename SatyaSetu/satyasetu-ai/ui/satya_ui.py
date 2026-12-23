@@ -426,7 +426,7 @@ def delete_thread(target: str) -> None:
 
 def queue_prompt(question: str, *, kind: Optional[str] = None, mode: Optional[str] = None, new: bool = False,
                  rewrite: bool = False) -> None:
-    """Ask `question` on the next run of the Ask page (used by Discover, Teammates, related questions)."""
+    """Ask `question` on the next run of the Ask page (used by Teammates, related questions)."""
     if new:
         new_thread()
     st.session_state.queued = {"question": question, "kind": kind, "mode": mode, "rewrite": rewrite}

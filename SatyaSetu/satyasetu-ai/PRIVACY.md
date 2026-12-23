@@ -48,8 +48,7 @@ The app runs on free tiers of outside services. To answer you, it sends data to 
 | **Microsoft Edge text-to-speech** | The text of the AI's spoken reply | When the Voice page reads an answer aloud |
 | **Google Fonts** | Your IP address and browser details (your browser loads the app's fonts) | Each page load |
 
-Your name and email address are **not** sent to these AI services. Image Studio's "Enhance prompt" option is on by default. While it is on, your image idea is first sent to Groq or Gemini to be rewritten. The Discover page fetches public headlines from DuckDuckGo News (falling back to Google News) and from arXiv, using fixed topics only; nothing you type is sent. Your browser loads article thumbnails directly from the publishers' servers, and the links you open take you to those sites.
-
+Your name and email address are **not** sent to these AI services. Image Studio's "Enhance prompt" option is on by default. While it is on, your image idea is first sent to Groq or Gemini to be rewritten.
 Please do not enter passwords, financial data, health data or other sensitive personal information in prompts.
 
 ## 4. Uploaded documents are shared

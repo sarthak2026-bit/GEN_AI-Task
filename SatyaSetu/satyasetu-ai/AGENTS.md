@@ -75,7 +75,7 @@ All defaults live in `src/config.py` → `get_settings()` and can be overridden 
 | **Image (fast)** | `black-forest-labs/FLUX.1-schnell` | Hugging Face Inference Providers | `IMAGE_MODEL`, `HF_TOKEN` | 4 steps, very low credit use |
 | **Image (detailed)** | `black-forest-labs/FLUX.1-dev` | Hugging Face | – | Better detail, slower, more credits |
 | **Image backup** | `pollinations/flux` | Pollinations.ai (no key needed) | `IMAGE_BACKUP`, `POLLINATIONS_API_KEY` | Used when HF has no token / credits |
-| **Web search** | DuckDuckGo (text + news), Google News fallback, arXiv | – (no key) | – | Free web evidence for the `web_search` / `web_augment` agents |
+| **Web search** | DuckDuckGo text search (`ddgs`) | – (no key) | – | Free web evidence for the `web_search` / `web_augment` agents |
 
 ### User-pickable chat models (`src/config.py: MODEL_CATALOG`)
 
@@ -341,7 +341,8 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 **Isolation. Never weaken it:**
 - `conftest.py` starts `streamlit run ui/app.py` on a **free scratch port (never 8501)**, against a **temp
   SQLite DB** (`DATABASE_URL`) and **temp library dir** (`SATYASETU_LIBRARY_DIR`) under `%TEMP%/satyasetu_e2e_*`.
-  It seeds one throwaway account plus one usage row (`seed_db.py`, which refuses to run on any other DB) and
+  It seeds one throwaway account plus one usage row and one saved session (`seed_db.py`, which refuses to run
+  on any other DB) and
   deletes the folder afterwards.
 - It never writes `library/satyasetu.db` or `.env` (the app only reads `.env` for keys). Redis and the
   Supabase object store are switched off for the run.
@@ -349,7 +350,7 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 - Tests make **no LLM calls**, so they cost no quota. Do not add an E2E test that asks a question. That belongs
   in a live check with a temp `DATABASE_URL`, reported separately.
 
-**What the suite covers (`tests/e2e/test_ui.py`, 7 tests):**
+**What the suite covers (`tests/e2e/test_ui.py`, 11 tests):**
 
 | Test | Checks |
 |---|---|
@@ -357,6 +358,9 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_guest_one_click_and_exit_hides_sidebar` | One click enters Guest Mode; Exit Guest Mode returns to sign-in with the sidebar hidden |
 | `test_locked_sidebar_stays_open_without_sideways_scroll` | Sidebar open (≥200 px), no collapse button, resize handle present, no element in it scrolls sideways, still open after navigating |
 | `test_vaanisetu_silent_hub_translator_and_rocket_orb` | Hero, 3 mode cards and the Quick Guide; nothing plays or autoplays; Live Translator tab opens; Rocket Orb is sized, its `.ss-body` uses a CSS `data:image/svg+xml` background and there is **no `<svg>` inside `.ss-voice`** |
+| `test_model_picker_inside_ask_box` ×2 | Desktop + mobile: the model picker sits **inside** the ask box beside the mic (empty, typed and multi-line), never covers typed text, is gone from the row below, and picking a model updates its label |
+| `test_assistant_tools_behind_arrow` | Search mode has no arrow; Assistant shows one arrow beside it (no loose Web search / Knowledge base pills); its menu toggles the tools and the arrow shows their icons |
+| `test_ask_bar_in_a_session` | Seeded saved session (no LLM call): the pinned ask bar has the same in-box picker and Assistant arrow |
 | `test_image_studio_renders` | Page title, no exception, no sideways scroll |
 | `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
 

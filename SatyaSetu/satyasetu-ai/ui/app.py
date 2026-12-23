@@ -147,7 +147,6 @@ if "kb_bootstrapped" not in st.session_state:
 ASK = "app_pages/assistant.py"
 pages = [
     st.Page(ASK, title="Ask", icon=":material/travel_explore:", default=True),
-    st.Page("app_pages/discover.py", title="Discover", icon=":material/explore:"),
     st.Page("app_pages/voice.py", title="VaaniSetu", icon=":material/graphic_eq:", url_path="voice"),
     st.Page("app_pages/image_studio.py", title="Image Studio", icon=":material/image:"),
     st.Page("app_pages/automations.py", title="Automations", icon=":material/bolt:"),
@@ -207,7 +206,6 @@ with ui.database_guard(), st.sidebar:
         st.page_link("app_pages/library.py", label="**Library**", icon=":material/grid_view:")
         st.page_link("app_pages/voice.py", label="**VaaniSetu**", icon=":material/graphic_eq:")
         st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:")
-        st.page_link("app_pages/discover.py", label="**Discover**", icon=":material/explore:")
         st.page_link("app_pages/artifacts.py", label="**Artifacts**", icon=":material/inventory_2:")
         st.page_link("app_pages/automations.py", label="**Automations**", icon=":material/schedule:")
         with st.expander("**More**", icon=":material/more_horiz:", type="compact"):

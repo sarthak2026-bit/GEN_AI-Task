@@ -53,8 +53,6 @@ rows = [
      status["groq_ready"], "Needs GROQ_API_KEY"),
     (":material/attach_file:", "File attachments",
      "Search indexes attached PDFs and answers from them; Assistant reads PDF, TXT, MD and CSV files.", True, ""),
-    (":material/explore:", "Discover feeds", "News by topic (DuckDuckGo News) and the newest arXiv papers.", True,
-     "Needs internet access"),
     (":material/bolt:", "Automations", "Scheduled prompts that run while the server is running.", True, ""),
     (":material/swap_horiz:", "Model fallback", "If Groq fails or rate-limits, requests retry on Gemini.",
      status["groq_ready"] and status["gemini_ready"], "Needs both GROQ_API_KEY and GOOGLE_API_KEY"),
