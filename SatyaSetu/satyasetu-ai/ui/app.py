@@ -148,7 +148,7 @@ ASK = "app_pages/assistant.py"
 pages = [
     st.Page(ASK, title="Ask", icon=":material/travel_explore:", default=True),
     st.Page("app_pages/discover.py", title="Discover", icon=":material/explore:"),
-    st.Page("app_pages/voice.py", title="Voice", icon=":material/graphic_eq:"),
+    st.Page("app_pages/voice.py", title="VaaniSetu", icon=":material/graphic_eq:", url_path="voice"),
     st.Page("app_pages/image_studio.py", title="Image Studio", icon=":material/image:"),
     st.Page("app_pages/automations.py", title="Automations", icon=":material/bolt:"),
     st.Page("app_pages/artifacts.py", title="Artifacts", icon=":material/inventory_2:"),
@@ -205,7 +205,7 @@ with ui.database_guard(), st.sidebar:
         with st.container(key="nav_new_chat_on" if page.url_path == "" else "nav_new_chat"):
             st.page_link(ASK, label="**New chat**", icon=":material/edit_square:", query_params={"new": "1"})
         st.page_link("app_pages/library.py", label="**Library**", icon=":material/grid_view:")
-        st.page_link("app_pages/voice.py", label="**Voice**", icon=":material/graphic_eq:")
+        st.page_link("app_pages/voice.py", label="**VaaniSetu**", icon=":material/graphic_eq:")
         st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:")
         st.page_link("app_pages/discover.py", label="**Discover**", icon=":material/explore:")
         st.page_link("app_pages/artifacts.py", label="**Artifacts**", icon=":material/inventory_2:")

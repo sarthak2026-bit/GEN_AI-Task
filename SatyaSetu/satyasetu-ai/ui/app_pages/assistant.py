@@ -134,8 +134,9 @@ def controls(show_project: bool) -> tuple:
         if teammate and teammate.get("model") in models:
             model_sel = teammate["model"]
         if show_project:
-            st.page_link("app_pages/voice.py", label="**Voice**", icon=":material/graphic_eq:",
-                         help="Talk with the AI out loud in Hindi, English, Bhojpuri, Maithili, Bengali or Marathi")
+            st.page_link("app_pages/voice.py", label="**VaaniSetu**", icon=":material/graphic_eq:",
+                         help="AI voice chat, placement practice and a live translator in Hindi, Hinglish, "
+                              "English, Bhojpuri, Maithili, Bengali or Marathi")
             st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:",
                          help="Turn a description into an image with free FLUX models")
         if show_project and projects:

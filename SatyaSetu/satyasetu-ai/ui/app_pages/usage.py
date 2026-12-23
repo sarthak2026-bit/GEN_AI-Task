@@ -8,8 +8,23 @@ import streamlit as st
 import satya_ui as ui
 
 st.title("Usage", anchor=False)
-st.caption("Your activity across Search, Assistant and Automations. Token counts come from the model provider "
+st.caption("Your activity across Search, Assistant, Automations, VaaniSetu and Image Studio. Token counts come "
+           "from the model provider "
            "(estimated when a provider does not report them).")
+
+def usage_mode(row: pd.Series) -> str:
+    """Readable mode for the "By mode" chart. VaaniSetu rows log their mode as voice-<lang>, session-<style> or
+    translate[-answer]-<src>-<tgt>, and Image Studio logs the aspect ratio: neither is a search mode."""
+    mode = row.get("mode")
+    mode = mode if isinstance(mode, str) and mode else "assistant"
+    if row.get("kind") == "voice":
+        part = ("Live Translator" if mode.startswith("translate") else
+                "Placement & Practice Panel" if mode.startswith("session-") else "AI Voice Chat")
+        return f"VaaniSetu · {part}"
+    if row.get("kind") == "image":
+        return "Image Studio"
+    return ui.mode_label(mode)
+
 
 rows = ui.lib().usage()
 if not rows:
@@ -24,7 +39,7 @@ for col in ("input_tokens", "output_tokens", "llm_calls", "latency_ms"):
     df[col] = pd.to_numeric(df[col] if col in df else pd.Series(0, index=df.index), errors="coerce").fillna(0).astype(int)
 df["tokens"] = df["input_tokens"] + df["output_tokens"]
 df["day"] = df["time"].dt.date.astype(str)
-df["what"] = df["kind"].map({"search": "Search", "assistant": "Assistant", "automation": "Automation", "voice": "Voice", "image": "Image"}).fillna("Other")
+df["what"] = df["kind"].map({"search": "Search", "assistant": "Assistant", "automation": "Automation", "voice": "VaaniSetu", "image": "Image Studio"}).fillna("Other")
 
 days = st.segmented_control("Period", [7, 30, 90], default=30, required=True, format_func=lambda d: f"{d} days",
                             label_visibility="collapsed")
@@ -79,7 +94,7 @@ with tokens_col.container(border=True, height="stretch"):
     )
 with mix_col.container(border=True, height="stretch"):
     st.markdown("**By mode**")
-    mix = period["mode"].fillna("assistant").map(ui.mode_label).value_counts().reset_index()
+    mix = period.apply(usage_mode, axis=1).value_counts().reset_index()
     mix.columns = ["mode", "questions"]
     st.echarts_chart(
         {

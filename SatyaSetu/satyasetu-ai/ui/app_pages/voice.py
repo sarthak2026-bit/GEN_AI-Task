@@ -1,5 +1,5 @@
-"""Voice: talk to SatyaSetu out loud, practise an interview, debate or lesson by voice, or use the live translator
-(speak one language, hear the AI in another)."""
+"""VaaniSetu, SatyaSetu AI's voice hub (file and URL stay "voice"): AI Voice Chat, the Placement & Practice Panel
+(interview, debate or lesson by voice) and the Live Translator (speak one language, hear the AI in another)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import voice_engine as ve
 import voice_orb
 from src.config import available_models
 
-st.set_page_config(layout="centered")
+st.set_page_config(page_title="VaaniSetu · SatyaSetu AI", layout="centered")
 
 prof = ui.profile()
 ready = ui.llm_ready()
@@ -129,15 +129,50 @@ def user_caption(msg: Dict[str, Any], lang: str) -> str:
     return f"{how} You · {ve.LANGUAGES[lang]['english']}"
 
 
-st.title(":material/graphic_eq: Voice", anchor=False)
-st.caption("Talk out loud with an AI assistant in your own language, or speak one language and hear the AI in "
-           "another with the live translator.")
+# --- VaaniSetu hub: hero, three mode cards, a quick guide, then the modes as tabs ---------------------------
+# (mode id, icon, name, one-line benefit). The page's file and URL stay "voice", so old bookmarks keep working.
+VAANI_MODES = (
+    ("chat", ":material/mic:", "AI Voice Chat",
+     "Ask anything by voice in 7 languages, with grounded answers and the Rocket Orb."),
+    ("practice", ":material/school:", "Placement & Practice Panel",
+     "Mock interview, debate and teacher-student coaching for placements and vivas."),
+    ("translate", ":material/translate:", "Live Translator",
+     "Speak one language; hear and read the translation, or an answer, in another. Swap any time."),
+)
+VAANI_TABS = {mode: f"{icon} {name}" for mode, icon, name, _ in VAANI_MODES}
+
+
+def open_mode(mode: str) -> None:
+    """A mode card's button selects its tab (the tabs keep their state under the key vaani_mode)."""
+    st.session_state.vaani_mode = VAANI_TABS[mode]
+
+
+with st.container(key="vaani_hero", horizontal_alignment="center", gap="xsmall"):
+    st.title(":material/graphic_eq: VaaniSetu", anchor=False, text_alignment="center")
+    st.caption("Bridging languages, confidence & placements through AI voice.", text_alignment="center")
 if not ready:
-    st.warning("Add a free `GROQ_API_KEY` on the System page to use voice.", icon=":material/key:")
+    st.warning("Add a free `GROQ_API_KEY` on the System page to use VaaniSetu.", icon=":material/key:")
     st.stop()
 
-talk_tab, panel_tab, translator_tab = st.tabs([":material/mic: Talk", ":material/groups: Voice panel",
-                                                ":material/translate: Live translator"])
+active_tab = st.session_state.get("vaani_mode", VAANI_TABS["chat"])
+for col, (mode, icon, name, benefit) in zip(st.columns(3, gap="small"), VAANI_MODES):
+    chosen = active_tab == VAANI_TABS[mode]
+    with col.container(border=True, height="stretch", key=f"vaani_card_{mode}", gap="small"):
+        st.markdown(f"**{icon} {name}**")
+        st.caption(benefit)
+        st.space("stretch")
+        st.button("Selected" if chosen else "Open", key=f"vaani_open_{mode}", width="stretch",
+                  type="primary" if chosen else "secondary",
+                  icon=":material/check_circle:" if chosen else ":material/arrow_downward:",
+                  on_click=open_mode, args=(mode,), help=None if chosen else f"Open {name} below")
+with st.container(horizontal=True, gap="small", horizontal_alignment="center", key="vaani_guide"):
+    st.badge("1 · Pick a mode", icon=":material/touch_app:", color="violet")
+    st.badge("2 · Choose language & voice", icon=":material/translate:", color="blue")
+    st.badge("3 · Click Start", icon=":material/play_circle:", color="green")
+
+# Every tab body still runs on each rerun (no .open guards), so each mode's recorder and state behave as before.
+talk_tab, panel_tab, translator_tab = st.tabs([VAANI_TABS[m] for m, *_ in VAANI_MODES], key="vaani_mode",
+                                              on_change="rerun")
 
 # --- Talk: set up silently, then a live conversation with the orb and a transcript ---------------------------
 with talk_tab:

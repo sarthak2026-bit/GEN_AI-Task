@@ -482,12 +482,57 @@ AUTH_CSS = _auth_css(dark=True)
 LIGHT_AUTH_CSS = _auth_css(dark=False)
 
 
+def _vaani_css(*, dark: bool) -> str:
+    """VaaniSetu hub: a soft glow behind the hero and frosted mode cards; the open mode's card (the one whose
+    button is primary) gets the prism edge. Keyed containers only, so no other page is affected."""
+    card = '[class*="st-key-vaani_card_"]'
+    on = f'{card}:has([data-testid="stBaseButton-primary"])'
+    if dark:
+        return f"""
+<style>
+.st-key-vaani_hero {{ position: relative; isolation: isolate; padding: .4rem 0 .2rem; }}
+.st-key-vaani_hero::before {{ content: ""; position: absolute; z-index: -1; pointer-events: none; left: 50%; top: 50%;
+  width: min(760px, 100%); height: 220px; transform: translate(-50%, -50%); filter: blur(42px);
+  background: radial-gradient(closest-side at 38% 50%, rgba({LAVENDER}, .20), transparent 75%),
+              radial-gradient(closest-side at 64% 50%, rgba({SKY}, .16), transparent 75%); }}
+.st-key-vaani_hero h1 [data-testid="stIconMaterial"] {{ color: #5EEAD4; text-shadow: 0 0 14px rgba({SKY}, .8); }}
+.st-key-vaani_hero [data-testid="stCaptionContainer"] {{ color: #CBD5E1; font-size: .95rem; }}
+{card} {{ position: relative; border-radius: 16px !important; border: 1px solid rgba({LAVENDER}, .28) !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .025)) !important;
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 18px -12px rgba({SKY}, .7);
+  transition: border-color .18s ease, box-shadow .18s ease; }}
+{card}:hover {{ border-color: rgba({LAVENDER}, .6) !important;
+  box-shadow: 0 0 20px -6px rgba({LAVENDER}, .5), 0 0 22px -10px rgba({AQUA}, .6); }}
+{card} [data-testid="stMarkdownContainer"] p strong {{ color: #FFFFFF; font-size: 1.02rem; }}
+{card} strong [data-testid="stIconMaterial"] {{ color: #5EEAD4; }}
+{on} {{ border-color: transparent !important;
+  box-shadow: 0 0 22px -4px rgba({LAVENDER}, .55), 0 0 26px -10px rgba({AQUA}, .7) !important; }}
+{on}::before {{ {_EDGE.format(w="1.5px", grad=PRISM)} }}
+</style>"""
+    return f"""
+<style>
+{card} {{ border-radius: 16px !important; border: 1px solid rgba(79, 70, 229, .16) !important;
+  background: linear-gradient(180deg, #FFFFFF, #F8FAFC) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 8px 24px -18px rgba(79, 70, 229, .35);
+  transition: border-color .18s ease, box-shadow .18s ease; }}
+{card}:hover {{ border-color: rgba(79, 70, 229, .40) !important; }}
+{card} strong [data-testid="stIconMaterial"] {{ color: #4F46E5; }}
+{on} {{ border-color: #4F46E5 !important; box-shadow: 0 0 0 1px rgba(79, 70, 229, .35), 0 10px 28px -16px rgba(79, 70, 229, .55); }}
+.st-key-vaani_hero h1 [data-testid="stIconMaterial"] {{ color: #4F46E5; }}
+</style>"""
+
+
+VAANI_CSS = _vaani_css(dark=True)
+LIGHT_VAANI_CSS = _vaani_css(dark=False)
+
+
 def inject() -> None:
     """Add the prism styles in dark mode (light mode gets only the status pill shape); both get the resize grip,
-    the "Continue with Google" button and the sign-in card."""
+    the "Continue with Google" button, the sign-in card and the VaaniSetu hub cards."""
     dark = st.context.theme.type == "dark"
-    st.html((CSS + RESIZE_CSS + SSO_CSS + AUTH_CSS) if dark
-            else (LIGHT_CSS + LIGHT_RESIZE_CSS + LIGHT_SSO_CSS + LIGHT_AUTH_CSS))
+    st.html((CSS + RESIZE_CSS + SSO_CSS + AUTH_CSS + VAANI_CSS) if dark
+            else (LIGHT_CSS + LIGHT_RESIZE_CSS + LIGHT_SSO_CSS + LIGHT_AUTH_CSS + LIGHT_VAANI_CSS))
 
 
 def status_pill(online: bool, version: str, model: str, latency: str) -> None:
