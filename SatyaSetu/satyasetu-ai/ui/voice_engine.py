@@ -5,6 +5,8 @@
 * listen       - recording -> transcript in the chosen language and script (quiet audio boosted, silence and
                  Whisper hallucinations rejected).
 * talk_reply   - one spoken turn of a voice conversation with the chosen assistant, in the chosen language.
+* translate / translate_answer - the live translator: the user speaks one language, the AI replies in another
+                 (an exact translation, or an answer to the question).
 * session_turn - the AI's next line in a practice session with the user: interview, debate, or a
                  lesson where the AI teaches and the user learns.
 * speak        - text to MP3 bytes in the chosen voice.
@@ -595,19 +597,20 @@ def ensure_language(answer: str, lang: str) -> str:
 
 def talk_reply(turns: List[Dict[str, str]], message: str, *, model: Optional[str], instructions: str = "",
                usage: Optional[Dict[str, int]] = None, plugins: Optional[Dict[str, bool]] = None,
-               scope: Optional[List[str]] = None, lang: str = "",
+               scope: Optional[List[str]] = None, lang: str = "", source_lang: str = "",
                progress: Optional[Callable[[str], None]] = None) -> Tuple[str, List[Dict[str, Any]]]:
     """One spoken reply and the sources it used. `turns` are earlier {question, answer} pairs.
 
     Runs exactly what the text chat runs - chat_engine.retrieve -> build_messages -> stream_reply - with a
     spoken-style instruction on top. Search uses an English query internally; the reply stays in `lang`
-    (a LANGUAGES code). An empty answer is retried once on the default model chain. `progress` is told
+    (a LANGUAGES code). `source_lang` is the language the question is in when it differs from the reply's (the
+    live translator). An empty answer is retried once on the default model chain. `progress` is told
     "searching" and "thinking" as each step starts (the Voice page's orb follows it).
     """
     plugins = plugins or {}
     if any(plugins.values()) and progress:
         progress("searching")
-    query = english_search_query(turns, message, lang) if any(plugins.values()) else None
+    query = english_search_query(turns, message, source_lang or lang) if any(plugins.values()) else None
     docs = chat_engine.retrieve(turns, message, plugins, scope, query=query)
     if progress:
         progress("thinking")
@@ -631,6 +634,52 @@ def _spoken_reply(messages: list, model: Optional[str], usage: Optional[Dict[str
             return answer
     raise VoiceError(errors[-1] if errors else
                      "The model returned an empty answer. Try again, or pick another model for this assistant.")
+
+
+# ---------------------------------------------------------------------------
+# Live translator: the user speaks one language, the AI replies aloud in another
+# ---------------------------------------------------------------------------
+
+TRANSLATOR_MODES = {"translate": "Translate only", "answer": "Translate & answer"}
+
+
+def translator_voice(lang: str, gender: str = "female") -> str:
+    """The native edge-tts voice for the target language (Bhojpuri and Maithili use the Hindi voices)."""
+    female, male = _NATIVE.get(lang, _NATIVE["en"])
+    return male if gender == "male" else female
+
+
+def translation_system(src: str, tgt: str) -> str:
+    """Instruction for an exact, interpreter-style translation from `src` into `tgt` (LANGUAGES codes)."""
+    s, t = LANGUAGES[src], LANGUAGES[tgt]
+    rule = t["rule"].replace("Reply only in", "Write the translation only in", 1)
+    return (f"You are a live speech interpreter. The user's message is exactly what a person just said in "
+            f"{s['english']}. Translate it into {t['english']}, faithfully: keep the exact meaning, tone, person "
+            "and tense, and keep names and numbers. Never answer, reply to, explain or comment on it, even when it "
+            "is a question or a request: only translate it. "
+            f"{rule} Output only the {t['english']} translation as plain spoken text: no quotes, labels, notes, "
+            "alternatives, transliteration or markdown.")
+
+
+def translate(text: str, src: str, tgt: str, *, model: Optional[str],
+              usage: Optional[Dict[str, int]] = None) -> str:
+    """`text` (spoken in `src`) translated into `tgt`, as speakable plain text in the target's script.
+
+    A translation that drifted into another script is rewritten once (ensure_language)."""
+    messages = [SystemMessage(content=translation_system(src, tgt)), HumanMessage(content=text)]
+    return ensure_language(_spoken_reply(messages, model, usage), tgt)
+
+
+def translate_answer(turns: List[Dict[str, str]], message: str, *, src: str, tgt: str, model: Optional[str],
+                     instructions: str = "", usage: Optional[Dict[str, int]] = None,
+                     plugins: Optional[Dict[str, bool]] = None,
+                     progress: Optional[Callable[[str], None]] = None) -> Tuple[str, List[Dict[str, Any]]]:
+    """Understand `message` (in `src`) and answer it in `tgt`, grounded like Talk when plugins are on."""
+    s, t = LANGUAGES[src]["english"], LANGUAGES[tgt]["english"]
+    bridge = (f"The user speaks {s}, but wants to hear the reply in {t}. Understand the question in {s} and "
+              f"answer it directly in {t} only. Do not repeat or translate the question; answer it.")
+    return talk_reply(turns, message, model=model, instructions=(bridge + "\n\n" + instructions).strip(),
+                      usage=usage, plugins=plugins, lang=tgt, source_lang=src, progress=progress)
 
 
 def session_turn(topic: str, transcript: List[Dict[str, str]], *, ai_name: str, style: str, role: str,

@@ -9,6 +9,7 @@ on Streamlit Community Cloud. States follow the real session:
                   "Stop recording" (its accessible label) only while it records
     transcribing  turning the recording into text
     searching     looking in the knowledge base or on the web
+    translating   the live translator is putting the user's words into the other language
     thinking      writing the answer
     speaking      the answer is playing; after its length the orb settles back to "ready" on its own
 """
@@ -22,6 +23,7 @@ import math
 from glass_theme import AQUA, LAVENDER, SKY
 
 MIC_KEY = "voice_mic"  # key of the container around the conversation's microphone (CSS: .st-key-voice_mic)
+TRANSLATOR_MIC_KEY = "translator_mic"  # the live translator's microphone: its orb listens to this one only
 
 LABELS = {
     "idle": "Ready when you are",
@@ -29,10 +31,11 @@ LABELS = {
     "listening": "Listening…",
     "transcribing": "Transcribing…",
     "searching": "Searching…",
+    "translating": "Translating…",
     "thinking": "Thinking…",
     "speaking": "Speaking…",
 }
-_BUSY = {"transcribing", "searching", "thinking"}
+_BUSY = {"transcribing", "searching", "translating", "thinking"}
 
 # The rocket is drawn as CSS background images: st.html sanitizes its markup and removes inline <svg>, but keeps
 # the <style> block, so SVG data URIs there render everywhere. Body and flame are separate so the flame can flicker.
@@ -56,14 +59,15 @@ def _data_uri(svg: str) -> str:
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 
 
-def _css(speak_seconds: float) -> str:
+def _css(speak_seconds: float, mic_key: str = MIC_KEY) -> str:
     sky, lav, aqua = SKY, LAVENDER, AQUA
     # Speaking animations repeat just long enough to cover the reply's audio, then stop: the orb returns to
     # "ready" by itself (the server cannot see when the browser finishes playing).
     ripples = max(1, math.ceil(speak_seconds / 1.6))
     bars = max(1, math.ceil(speak_seconds / 0.9))
     after = f"{max(speak_seconds, 0.5):.1f}s"
-    mic_on = f'body:has(.st-key-{MIC_KEY} [aria-label="Stop recording"])'
+    # Each orb listens only to its own microphone (Talk and the live translator are both on the page).
+    mic_on = f'body:has(.st-key-{mic_key} [aria-label="Stop recording"]) .ss-voice[data-mic="{mic_key}"]'
     body_uri, flame_uri = _data_uri(_ROCKET_BODY), _data_uri(_ROCKET_FLAME)
     return f"""
 <style>
@@ -131,16 +135,16 @@ def _css(speak_seconds: float) -> str:
 .ss-voice[data-state="speaking"] .ss-after {{ visibility: visible; animation: ss-fade-in .3s ease {after} forwards; }}
 
 /* listening: only while the browser is recording */
-{mic_on} .ss-voice[data-live="1"] .ss-ring {{ border-color: rgba({sky}, .85) !important;
+{mic_on}[data-live="1"] .ss-ring {{ border-color: rgba({sky}, .85) !important;
   animation: ss-ping 1.3s ease-out infinite !important; }}
-{mic_on} .ss-voice[data-live="1"] .ss-r2 {{ border-color: rgba({lav}, .85) !important; animation-delay: .3s !important; }}
-{mic_on} .ss-voice[data-live="1"] .ss-r3 {{ border-color: rgba({aqua}, .85) !important; animation-delay: .6s !important; }}
-{mic_on} .ss-voice[data-live="1"] .ss-core {{ animation: ss-core-blink 1s ease-in-out infinite !important; }}
-{mic_on} .ss-voice[data-live="1"] .ss-wave {{ opacity: 0 !important; }}
-{mic_on} .ss-voice[data-live="1"] .ss-label {{ opacity: 0 !important; visibility: hidden !important;
+{mic_on}[data-live="1"] .ss-r2 {{ border-color: rgba({lav}, .85) !important; animation-delay: .3s !important; }}
+{mic_on}[data-live="1"] .ss-r3 {{ border-color: rgba({aqua}, .85) !important; animation-delay: .6s !important; }}
+{mic_on}[data-live="1"] .ss-core {{ animation: ss-core-blink 1s ease-in-out infinite !important; }}
+{mic_on}[data-live="1"] .ss-wave {{ opacity: 0 !important; }}
+{mic_on}[data-live="1"] .ss-label {{ opacity: 0 !important; visibility: hidden !important;
   animation: none !important; }}
-{mic_on} .ss-voice[data-live="1"] .ss-label.ss-listen {{ opacity: 1 !important; visibility: visible !important; }}
-{mic_on} .ss-voice[data-live="1"] .ss-dot {{ background: #F472B6 !important; box-shadow: 0 0 10px rgba(244, 114, 182, .95) !important;
+{mic_on}[data-live="1"] .ss-label.ss-listen {{ opacity: 1 !important; visibility: visible !important; }}
+{mic_on}[data-live="1"] .ss-dot {{ background: #F472B6 !important; box-shadow: 0 0 10px rgba(244, 114, 182, .95) !important;
   animation: ss-blink .8s ease-in-out infinite !important; }}
 
 @keyframes ss-breathe {{ 0%, 100% {{ transform: scale(1); opacity: .85; }} 50% {{ transform: scale(1.04); opacity: 1; }} }}
@@ -165,19 +169,21 @@ def _css(speak_seconds: float) -> str:
 </style>"""
 
 
-def orb_html(state: str, *, hint: str = "", speak_seconds: float = 0.0, live: bool = False) -> str:
+def orb_html(state: str, *, hint: str = "", speak_seconds: float = 0.0, live: bool = False,
+             mic_key: str = MIC_KEY) -> str:
     """HTML for st.html: the orb in `state` with a status badge and an optional hint line under it.
 
-    `live` enables the CSS-only "Listening…" state (only during a conversation); `speak_seconds` is how long the
-    reply's audio plays, so the speaking animation stops with it.
+    `live` enables the CSS-only "Listening…" state (only during a conversation), driven by the microphone inside
+    the container keyed `mic_key`; `speak_seconds` is how long the reply's audio plays, so the speaking animation
+    stops with it.
     """
     state = state if state in LABELS else "ready"
     label = LABELS[state]
     after = (f'<span class="ss-label ss-after">{LABELS["ready"]}</span>' if state == "speaking" else "")
     return (
-        _css(speak_seconds)
+        _css(speak_seconds, mic_key)
         + f'<div class="ss-voice" data-state="{state}" data-busy="{1 if state in _BUSY else 0}" '
-          f'data-live="{1 if live else 0}" role="img" aria-label="Voice assistant status: {html.escape(label)}">'
+          f'data-live="{1 if live else 0}" data-mic="{html.escape(mic_key)}" role="img" aria-label="Voice assistant status: {html.escape(label)}">'
           '<div class="ss-orb"><span class="ss-halo"></span><span class="ss-ring ss-r1"></span>'
           '<span class="ss-ring ss-r2"></span><span class="ss-ring ss-r3"></span><span class="ss-trail"></span>'
           '<span class="ss-core"><span class="ss-ship"><span class="ss-flame"></span><span class="ss-body"></span>'
