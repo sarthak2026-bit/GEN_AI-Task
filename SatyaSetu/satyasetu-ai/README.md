@@ -249,7 +249,7 @@ python -m src.evaluation.benchmark --limit 5       # quick run
 python -m src.evaluation.benchmark --skip-ragas    # cheap metrics only (no judge LLM)
 ```
 
-The judge LLM is Groq `llama-3.1-8b-instant` by default (`EVAL_LLM_MODEL`), which has a higher free quota. Embeddings for answer relevancy use `bge-small`. Results go to `results/benchmark_results.csv`, `results/benchmark_summary.csv` and `results/benchmark_summary.md`.
+The judge LLM is Groq `openai/gpt-oss-20b` by default (`EVAL_LLM_MODEL`), which has a higher free quota. Embeddings for answer relevancy use `bge-small`. Results go to `results/benchmark_results.csv`, `results/benchmark_summary.csv` and `results/benchmark_summary.md`.
 
 | System | Faithfulness | Answer Relevancy | Context Precision | Context Recall | Answer Token Recall | Gold Source Hit | Has Citation | Latency (s) |
 |---|---|---|---|---|---|---|---|---|
