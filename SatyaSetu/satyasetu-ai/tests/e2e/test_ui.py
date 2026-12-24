@@ -317,9 +317,14 @@ def test_pickers_clear_of_mic_with_other_fonts(page: Page, app_server: str, shot
     no_errors(console_errors)
 
 
-# Streamlit Community Cloud fills the header ("Fork", GitHub link, menu) on a solid background. The home top bar
-# once sat under it in the dark theme (pinned with position: fixed) and could not be seen or clicked there.
+# Streamlit Community Cloud fills the header ("Fork", GitHub link, menu) on a solid background and pads the page by
+# the header's height. The home top bar once sat under it in the dark theme (pinned with position: fixed), and a
+# first fix then left a double gap there. "empty": the header as it is locally (no buttons, 1rem page padding),
+# painted solid; "cloud": a toolbar button added and the page padded as Cloud does.
 SOLID_HEADER = 'header[data-testid="stHeader"] { background: rgb(128, 0, 128) !important; }'
+CLOUD_PADDING = '[data-testid="stMainBlockContainer"] { padding-top: 4.75rem !important; }'
+ADD_TOOLBAR_BUTTON = """() => { const b = document.createElement('button'); b.dataset.testid = 'stToolbarActionButton';
+  b.textContent = 'Fork'; document.querySelector('header[data-testid=stHeader]').appendChild(b); }"""
 TOP_BAR_HITS = """() => {
   const header = document.querySelector('header[data-testid=stHeader]').getBoundingClientRect();
   const parts = [['status pill', '.st-key-top_bar .status-pill'], ['bell', '.st-key-top_bell button'],
@@ -333,21 +338,30 @@ TOP_BAR_HITS = """() => {
 }"""
 
 
-@pytest.mark.parametrize("viewport,theme", [(DESKTOP, "dark"), (DESKTOP, "light"), (MOBILE, "dark")],
-                         ids=["desktop-dark", "desktop-light", "mobile-dark"])
+@pytest.mark.parametrize("viewport,theme,header", [(DESKTOP, "dark", "empty"), (DESKTOP, "light", "empty"),
+                                                   (DESKTOP, "dark", "cloud"), (DESKTOP, "light", "cloud"),
+                                                   (MOBILE, "dark", "cloud")],
+                         ids=["desktop-dark-empty", "desktop-light-empty", "desktop-dark-cloud", "desktop-light-cloud",
+                              "mobile-dark-cloud"])
 def test_top_bar_below_a_solid_header(page: Page, app_server: str, shots: Path, console_errors: List[str],
-                                      viewport, theme) -> None:
+                                      viewport, theme, header) -> None:
     page.set_viewport_size(viewport)
     page.emulate_media(color_scheme=theme)
     enter_guest(page, app_server)
     page.add_style_tag(content=SOLID_HEADER)
+    if header == "cloud":
+        page.add_style_tag(content=CLOUD_PADDING)
+        page.evaluate(ADD_TOOLBAR_BUTTON)
     page.wait_for_timeout(400)
+    where = f"{theme}, {header} header"
     for part in page.evaluate(TOP_BAR_HITS):
-        assert not part.get("missing"), f"{theme}: top bar {part['name']} is missing"
-        assert part["top"] >= part["headerBottom"], f"{theme}: top bar {part['name']} starts under the header: {part}"
-        assert part["onTop"], f"{theme}: top bar {part['name']} is covered by another element: {part}"
+        assert not part.get("missing"), f"{where}: top bar {part['name']} is missing"
+        gap = part["top"] - part["headerBottom"]
+        assert gap >= 0, f"{where}: top bar {part['name']} starts under the header: {part}"
+        assert gap <= 24, f"{where}: empty space between the header and the top bar {part['name']}: {part}"
+        assert part["onTop"], f"{where}: top bar {part['name']} is covered by another element: {part}"
     assert_no_sideways_scroll(page)
-    page.screenshot(path=str(shots / f"top_bar_solid_header_{viewport['width']}_{theme}.png"))
+    page.screenshot(path=str(shots / f"top_bar_{header}_header_{viewport['width']}_{theme}.png"))
     no_errors(console_errors)
 
 

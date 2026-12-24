@@ -635,10 +635,13 @@ _MODEL_RIGHT_TOUCH = "calc(85px + 1.5625rem)"
 _TOUCH_EXTRA = "(81px - 3.2575rem)"  # = _MODEL_RIGHT_TOUCH - _MODEL_RIGHT, used inside calc()
 RESPONSIVE_CSS = f"""
 <style>
-/* Home top bar below Streamlit's header (3.75rem high). Phones already get that room as page padding; from 768px
-   the page padding is only the theme's 1rem, so the bar adds the rest. Needed where the header is solid
-   (Streamlit Community Cloud draws "Fork" and the GitHub link on it). */
-@media (min-width: 768px) {{ .st-key-top_bar {{ margin-top: 3.75rem; }} }}
+/* Home top bar below Streamlit's header (3.75rem high). When the header shows buttons (Community Cloud: "Fork",
+   GitHub, menu) Streamlit paints it solid and already pads the page by its height; phones always get that room.
+   Only an empty header on a wider screen leaves just the theme's 1rem, so then the bar adds the rest. */
+@media (min-width: 768px) {{
+  .stApp:not(:has(header[data-testid="stHeader"] :is([data-testid="stToolbarActionButton"],
+      [data-testid="stMainMenu"]))) .st-key-top_bar {{ margin-top: 3.75rem; }}
+}}
 
 /* Home top bar on tablets and phones: the status pill keeps only the dot and the version and Share becomes an
    icon, so the bar stays one row and clear of the sidebar. */
