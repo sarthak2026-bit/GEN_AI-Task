@@ -534,8 +534,10 @@ VAANI_CSS = _vaani_css(dark=True)
 LIGHT_VAANI_CSS = _vaani_css(dark=False)
 
 # Room kept inside the ask box for the model picker (and kept clear of typed text). The picker sits left of
-# Streamlit's mic and send buttons, which take the last ~67px of the chat input.
-_MODEL_RIGHT = "72px"
+# Streamlit's mic and send buttons, which take the last 4.81rem of the chat input: 67.5px with the theme's 14px
+# base font, 77px with Streamlit's default 16px (what Community Cloud shows when it does not load the theme).
+# In rem, so the picker stays ~4px left of the mic at any base font size.
+_MODEL_RIGHT = "calc(4.82rem + 4px)"
 _MODEL_LABEL = "6.4rem"      # longest label shown in full ("GPT-OSS 120B"); longer ones end in "..."
 _MODEL_ROOM = "8.6rem"       # label + padding + chevron
 _MODEL_LABEL_SM = "3.6rem"   # phones
@@ -633,8 +635,10 @@ LIGHT_ASK_CSS = _ask_css(dark=False)
 # Phones and tablets, the same in both themes (added after each theme's rules, so it wins over them).
 # Below 768px Streamlit turns the sidebar into a drawer; below 640px st.columns stack.
 _MAIN = '[data-testid="stMain"]'
-_MODEL_RIGHT_TOUCH = "108px"  # mic and send at 40px take the last ~103px of the chat input
-_TOUCH_EXTRA = "36px"         # = _MODEL_RIGHT_TOUCH - _MODEL_RIGHT
+# Mic and send at 40px plus Streamlit's rem-sized margins take the last 80px + 1.5625rem (102px at a 14px base,
+# 105px at 16px); the picker sits 5px left of that.
+_MODEL_RIGHT_TOUCH = "calc(85px + 1.5625rem)"
+_TOUCH_EXTRA = "(81px - 3.2575rem)"  # = _MODEL_RIGHT_TOUCH - _MODEL_RIGHT, used inside calc()
 RESPONSIVE_CSS = f"""
 <style>
 /* Home top bar on tablets and phones: the status pill keeps only the dot and the version and Share becomes an

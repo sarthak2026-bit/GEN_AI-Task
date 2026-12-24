@@ -289,6 +289,34 @@ def test_model_picker_inside_ask_box(page: Page, app_server: str, shots: Path, c
     no_errors(console_errors)
 
 
+# The theme's font (Geist, 14px base) is not always what people get: Streamlit Community Cloud has shown the app
+# with Streamlit's default "Source Sans" at a 16px base, which grows the mic and send buttons (they are sized in
+# rem) and once pushed the "Auto" picker 5px over the mic. Same checks with those fonts and a larger base.
+FONT_OVERRIDE = """html {{ font-size: {px}px !important; }}
+html, body, .stApp, .stApp p, .stApp button, .stApp textarea, .stApp input {{
+  font-family: "Source Sans", sans-serif !important; }}"""
+
+
+@pytest.mark.parametrize("base_px", [16, 18], ids=["source-sans-16", "source-sans-18"])
+@pytest.mark.parametrize("viewport", [DESKTOP, MOBILE], ids=["desktop", "mobile"])
+def test_pickers_clear_of_mic_with_other_fonts(page: Page, app_server: str, shots: Path,
+                                               console_errors: List[str], viewport, base_px) -> None:
+    page.set_viewport_size(viewport)
+    enter_guest(page, app_server)
+    page.add_style_tag(content=FONT_OVERRIDE.format(px=base_px))
+    page.wait_for_timeout(600)
+    assert page.evaluate("getComputedStyle(document.documentElement).fontSize") == f"{base_px}px"
+    assert_model_in_box(page, f"empty, {base_px}px", depth=True)
+    box = page.locator("[data-testid='stChatInputTextArea']")
+    box.fill("hello there")
+    assert_model_in_box(page, f"typed, {base_px}px")
+    box.fill("line one\nline two\nline three\nline four")
+    assert_model_in_box(page, f"multi-line, {base_px}px")
+    assert_no_sideways_scroll(page)
+    page.screenshot(path=str(shots / f"ask_box_font{base_px}_{viewport['width']}.png"))
+    no_errors(console_errors)
+
+
 def test_no_search_button_assistant_toggles(page: Page, app_server: str, shots: Path,
                                             console_errors: List[str]) -> None:
     """The Search pill is gone; verified Search is the default and Assistant is an on/off pill."""
