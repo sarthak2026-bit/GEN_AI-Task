@@ -588,7 +588,7 @@ with translator_tab:
                 "Press Start translation.")
         st.html(voice_orb.orb_html("idle", hint=hint, mic_key=TR_MIC))
 
-        with st.container(horizontal=True, vertical_alignment="bottom"):
+        with st.container(horizontal=True, vertical_alignment="bottom", key="tr_pickers"):  # stacked on phones
             src = st.selectbox("Speak in", list(ve.LANGUAGES), index=None, key="tr_src", format_func=lang_label,
                                placeholder="Your language", icon=":material/mic:", persist_state="session")
             st.button("Swap", icon=":material/swap_horiz:", key="tr_swap", on_click=swap_languages,

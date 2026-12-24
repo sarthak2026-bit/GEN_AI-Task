@@ -105,7 +105,8 @@ def _css(speak_seconds: float, mic_key: str = MIC_KEY) -> str:
 .ss-labels {{ display: inline-grid; }}
 .ss-label {{ grid-area: 1 / 1; white-space: nowrap; }}
 .ss-label.ss-listen, .ss-label.ss-after {{ opacity: 0; visibility: hidden; }}
-.ss-hint {{ font-size: .82rem; color: #94A3B8; text-align: center; max-width: 34rem; min-height: 1.1em; }}
+.ss-hint {{ font-size: .875rem; color: #94A3B8; text-align: center; max-width: 34rem; min-height: 1.1em; }}
+@media (max-width: 400px) {{ .ss-orb {{ zoom: .85; }} }}  /* smaller orb on small phones */
 
 /* idle: calm emblem */
 .ss-voice[data-state="idle"] .ss-core {{ animation: ss-glow 4.5s ease-in-out infinite; }}

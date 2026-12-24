@@ -306,6 +306,18 @@ SILENCE_RMS = 12           # every frame below this (about -69 dBFS): muted mic 
 MIN_SPEECH_RMS = 40        # faintest frame that can be speech (about -58 dBFS)
 FLOOR_FACTOR = 2.5         # voiced = at least 8 dB above the noise floor ...
 FLOOR_CAP = 600            # ... but a frame this loud always counts (continuous speech raises the "floor")
+# Soft-speech detector, for speech the gate above still misses. Measured with real Hindi and English speech made
+# quiet over a laptop-mic noise floor: at -52 dBFS peak the gate counted 0 s of speech and rejected the recording,
+# although Whisper transcribed it 95-99% correctly. Here only the speech band is measured (hum, rumble and hiss
+# outside it are ignored) and smoothed over about 0.2 s, because syllables last that long and noise spikes do not:
+# soft speech rises 1.7x above the clip's own floor, pure noise never passed 1.15x.
+SPEECH_BAND = (250.0, 3800.0)  # Hz
+SOFT_SMOOTH_FRAMES = 7         # x 30 ms frames
+SOFT_RATIO = 1.4               # envelope / noise floor that counts as soft speech
+# A clip heard only by the soft detector must also look like speech to Whisper: confident words, no "no speech"
+# verdict and no phrase repeated over and over (what Whisper writes for boosted noise).
+SOFT_MIN_LOGPROB = -0.5
+SOFT_MAX_NO_SPEECH = 0.5
 # Gain: quiet recordings are raised so their peak reaches about -3 dBFS before Whisper hears them.
 TARGET_PEAK = 0.7 * 32767
 MAX_GAIN = 30.0            # at most +29.5 dB
@@ -355,10 +367,28 @@ def _frame_rms(samples: np.ndarray, rate: int) -> np.ndarray:
     return np.sqrt((frames * frames).mean(axis=1))
 
 
+def _soft_voiced(samples: np.ndarray, rate: int) -> float:
+    """Seconds where the smoothed speech-band level stands SOFT_RATIO above the clip's own noise floor."""
+    step = max(1, int(rate * FRAME_SECONDS))
+    usable = len(samples) - len(samples) % step
+    if usable < step * SOFT_SMOOTH_FRAMES:
+        return 0.0
+    window = np.hanning(step)
+    spectrum = np.abs(np.fft.rfft(samples[:usable].reshape(-1, step) * window, axis=1)) ** 2
+    freqs = np.fft.rfftfreq(step, 1.0 / rate)
+    band = spectrum[:, (freqs >= SPEECH_BAND[0]) & (freqs <= SPEECH_BAND[1])].sum(axis=1)
+    envelope = np.sqrt(np.convolve(band, np.ones(SOFT_SMOOTH_FRAMES) / SOFT_SMOOTH_FRAMES, mode="same"))
+    floor = float(np.percentile(envelope, 15))
+    if floor <= 0:
+        return 0.0
+    return int((envelope >= floor * SOFT_RATIO).sum()) * step / rate
+
+
 def audio_stats(data: bytes) -> Optional[Dict[str, float]]:
     """Loudness facts of a 16-bit PCM WAV (what st.audio_input records). None if the bytes are not one.
 
-    seconds, voiced (seconds of speech-like frames), peak, floor (noise level), loudest (loudest frame RMS).
+    seconds, voiced (seconds of speech-like frames), soft_voiced (seconds of soft speech, speech band only),
+    peak, floor (noise level), loudest (loudest frame RMS).
     """
     try:
         with wave.open(io.BytesIO(data), "rb") as w:
@@ -367,18 +397,19 @@ def audio_stats(data: bytes) -> Optional[Dict[str, float]]:
         return None
     decoded = _pcm(data)
     if decoded is None:
-        return {"seconds": frames / rate if rate else 0.0, "voiced": -1.0, "peak": -1.0, "floor": -1.0,
-                "loudest": -1.0}
+        return {"seconds": frames / rate if rate else 0.0, "voiced": -1.0, "soft_voiced": -1.0, "peak": -1.0,
+                "floor": -1.0, "loudest": -1.0}
     samples, rate = decoded
     samples = samples - samples.mean() if len(samples) else samples  # remove a DC offset (cheap mics)
     rms = _frame_rms(samples, rate)
     if not len(rms):
-        return {"seconds": len(samples) / rate, "voiced": 0.0, "peak": 0.0, "floor": 0.0, "loudest": 0.0}
+        return {"seconds": len(samples) / rate, "voiced": 0.0, "soft_voiced": 0.0, "peak": 0.0, "floor": 0.0,
+                "loudest": 0.0}
     floor = float(np.percentile(rms, 15))
     gate = max(MIN_SPEECH_RMS, min(floor * FLOOR_FACTOR, FLOOR_CAP))
     voiced = int((rms >= gate).sum()) * max(1, int(rate * FRAME_SECONDS)) / rate
-    return {"seconds": len(samples) / rate, "voiced": voiced, "peak": float(np.abs(samples).max()),
-            "floor": floor, "loudest": float(rms.max())}
+    return {"seconds": len(samples) / rate, "voiced": voiced, "soft_voiced": _soft_voiced(samples, rate),
+            "peak": float(np.abs(samples).max()), "floor": floor, "loudest": float(rms.max())}
 
 
 def normalize(data: bytes) -> Tuple[bytes, float]:
@@ -411,17 +442,52 @@ def normalize(data: bytes) -> Tuple[bytes, float]:
 
 
 def check_recording(data: bytes) -> Dict[str, float]:
-    """Raise VoiceError for an empty, too short or silent recording; return its stats otherwise."""
+    """Raise VoiceError for an empty, too short or silent recording; return its stats otherwise.
+
+    Speech counts when the loudness gate hears it, or when only the soft-speech detector does; then
+    stats["soft"] is 1.0 and `listen` asks Whisper's answer to pass `soft_transcript_ok` too."""
     if not data:
         raise VoiceError("The recording is empty. Tap the microphone, speak, then tap it again to stop.")
-    stats = audio_stats(data) or {"seconds": -1.0, "voiced": -1.0, "peak": -1.0, "floor": -1.0, "loudest": -1.0}
+    stats = audio_stats(data) or {"seconds": -1.0, "voiced": -1.0, "soft_voiced": -1.0, "peak": -1.0,
+                                  "floor": -1.0, "loudest": -1.0}
     if 0 <= stats["seconds"] < MIN_SECONDS:
         raise VoiceError("The recording is too short. Hold on a moment after tapping the microphone, "
                          "then say your full question.")
-    if 0 <= stats["loudest"] < SILENCE_RMS or 0 <= stats["voiced"] < MIN_SPEECH_SECONDS:
+    loud_ok = not (0 <= stats["voiced"] < MIN_SPEECH_SECONDS)
+    soft_ok = stats.get("soft_voiced", -1.0) >= MIN_SPEECH_SECONDS
+    if 0 <= stats["loudest"] < SILENCE_RMS or not (loud_ok or soft_ok):
         raise VoiceError("I couldn't hear any speech. Check that the right microphone is selected and allowed "
                          "in your browser, then speak a little closer to it.")
+    stats["soft"] = 0.0 if loud_ok else 1.0
+    # Seconds of speech, whichever detector heard it (clean_transcript uses it to spot "thank you" from silence).
+    stats["speech_seconds"] = max(stats["voiced"], stats.get("soft_voiced", -1.0))
     return stats
+
+
+def _repetitive(text: str) -> bool:
+    """True when the text is one short phrase said over and over ('प्रश्न प्रश्न प्रश्न', 'X, X')."""
+    words = _norm(text).split()
+    if len(words) < 2:
+        return False
+    for size in range(1, len(words) // 2 + 1):
+        if len(words) % size == 0 and words == words[:size] * (len(words) // size):
+            return True
+    return len(set(words)) <= max(1, len(words) // 4)
+
+
+def soft_transcript_ok(raw: Any, text: str) -> bool:
+    """For a clip only the soft detector heard: does Whisper's answer look like real words, not boosted noise?
+    Measured: soft speech came back with avg_logprob -0.1 to -0.25 and no-speech 0; noise with -0.4 to -1.4,
+    repeated phrases or stock lines. A plain string (no segment detail) only gets the repetition check."""
+    if _repetitive(text):
+        return False
+    segments = raw.get("segments") if isinstance(raw, dict) else None
+    if not segments:
+        return True
+    words = [max(1, len(s.get("text", "").split())) for s in segments]
+    logprob = sum(s.get("avg_logprob", 0.0) * w for s, w in zip(segments, words)) / sum(words)
+    no_speech = max(s.get("no_speech_prob", 0.0) for s in segments)
+    return logprob >= SOFT_MIN_LOGPROB and no_speech <= SOFT_MAX_NO_SPEECH
 
 
 _JUNK_KEYS = {_norm(j) for j in _JUNK}
@@ -436,7 +502,8 @@ def clean_transcript(text: str, stats: Optional[Dict[str, float]] = None) -> str
     key = _norm(text)
     if key in _JUNK_KEYS:
         return ""
-    if key in _MAYBE_JUNK_KEYS and (stats or {}).get("voiced", -1.0) < 0.35:
+    stats = stats or {}
+    if key in _MAYBE_JUNK_KEYS and stats.get("speech_seconds", stats.get("voiced", -1.0)) < 0.35:
         return ""
     return text
 
@@ -529,10 +596,11 @@ def listen(audio: bytes, lang: str = "", filename: str = "speech.wav") -> str:
     message; never returns noise.
 
     `lang` is a LANGUAGES code ("hi", "hinglish", "en", "bho", ...), a bare Whisper code, or "" to let Whisper
-    detect the language (practice sessions). Steps: reject silence -> raise a quiet recording's volume ->
-    Whisper pinned to the language with a script hint -> drop silence segments and known hallucinations ->
-    if the script drifted (Urdu letters for Hindi, Devanagari for Hinglish), ask the other Whisper model, then
-    transliterate as a last resort.
+    detect the language (practice sessions). Steps: reject silence (soft speech still counts) -> raise a quiet
+    recording's volume -> Whisper pinned to the language with a script hint -> drop silence segments and known
+    hallucinations (and, for soft speech, words Whisper is unsure of) -> if the script drifted (Urdu letters for
+    Hindi, Devanagari for Hinglish), ask the other Whisper model, then transliterate as a last resort.
+    Voice chat, placement practice and the Live Translator all listen through here.
     """
     stats = check_recording(audio)
     boosted, stats["gain"] = normalize(audio)
@@ -541,6 +609,8 @@ def listen(audio: bytes, lang: str = "", filename: str = "speech.wav") -> str:
     prompt = cfg["prompt"] if cfg else None
     raw = _transcribe(boosted, filename, language, prompt)
     text = clean_transcript(drop_silent_segments(raw), stats)
+    if text and stats.get("soft") and not soft_transcript_ok(raw, text):
+        text = ""  # boosted noise, not words: never translate or answer it
     if not text:
         raise VoiceError("I didn't catch any words. Speak a little louder or closer to the microphone and "
                          "try again.")

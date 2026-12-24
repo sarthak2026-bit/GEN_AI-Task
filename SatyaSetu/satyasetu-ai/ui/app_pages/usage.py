@@ -52,14 +52,16 @@ if period.empty:
     st.stop()
 
 grounded = period["grounded"].dropna() if "grounded" in period else pd.Series(dtype=bool)
-with st.container(horizontal=True, gap="medium"):
-    st.metric("Questions", f"{len(period):,}", border=True)
-    st.metric("Tokens", f"{int(period['tokens'].sum()):,}", border=True,
+# One row on a laptop, two columns on a phone.
+with st.grid(6, min_column_width=140, gap="medium"):
+    card = {"border": True, "height": "stretch"}  # equal heights in a row
+    st.metric("Questions", f"{len(period):,}", **card)
+    st.metric("Tokens", f"{int(period['tokens'].sum()):,}", **card,
               help="Input + output tokens across every LLM call (agents, grading, verification).")
-    st.metric("LLM calls", f"{int(period['llm_calls'].sum()):,}", border=True)
-    st.metric("Median latency", f"{period['latency_ms'].median() / 1000:.1f}s", border=True)
-    st.metric("Grounded searches", f"{grounded.astype(bool).mean():.0%}" if len(grounded) else "-", border=True)
-    st.metric("Model fallbacks", f"{int(period['fallbacks'].sum()):,}", border=True,
+    st.metric("LLM calls", f"{int(period['llm_calls'].sum()):,}", **card)
+    st.metric("Median latency", f"{period['latency_ms'].median() / 1000:.1f}s", **card)
+    st.metric("Grounded searches", f"{grounded.astype(bool).mean():.0%}" if len(grounded) else "-", **card)
+    st.metric("Model fallbacks", f"{int(period['fallbacks'].sum()):,}", **card,
               help="Times a model hit a rate or token limit, a quota, a timeout or an outage and the next "
                    "free model answered instead.")
 

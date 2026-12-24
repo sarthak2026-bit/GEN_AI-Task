@@ -142,6 +142,7 @@ CSS = f"""
   font-size: .82rem; color: #94A3B8; white-space: nowrap; }}
 .status-pill strong {{ color: #FFFFFF; font-weight: 600; }}
 .status-pill .sep {{ opacity: .45; }}
+.status-pill .sp-extra {{ display: inline-flex; align-items: center; gap: .55rem; }}
 .status-dot {{ width: 8px; height: 8px; border-radius: 50%; background: #38BDF8;
   box-shadow: 0 0 8px rgba({SKY}, .9); animation: satya-pulse 1.8s infinite; }}
 .status-dot.off {{ background: #F87171; animation: none; box-shadow: none; }}
@@ -358,6 +359,7 @@ LIGHT_CSS = """
   white-space: nowrap; border-radius: 999px; border: 1px solid rgba(0, 0, 0, 0.10); color: #475569; }
 .status-pill strong { color: #0F172A; font-weight: 600; }
 .status-pill .sep { opacity: .45; }
+.status-pill .sp-extra { display: inline-flex; align-items: center; gap: .55rem; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #0284C7; }
 .status-dot.off { background: #DC2626; }
 </style>
@@ -628,6 +630,88 @@ def _ask_css(*, dark: bool) -> str:
 ASK_CSS = _ask_css(dark=True)
 LIGHT_ASK_CSS = _ask_css(dark=False)
 
+# Phones and tablets, the same in both themes (added after each theme's rules, so it wins over them).
+# Below 768px Streamlit turns the sidebar into a drawer; below 640px st.columns stack.
+_MAIN = '[data-testid="stMain"]'
+_MODEL_RIGHT_TOUCH = "108px"  # mic and send at 40px take the last ~103px of the chat input
+_TOUCH_EXTRA = "36px"         # = _MODEL_RIGHT_TOUCH - _MODEL_RIGHT
+RESPONSIVE_CSS = f"""
+<style>
+/* Home top bar on tablets and phones: the status pill keeps only the dot and the version and Share becomes an
+   icon, so the bar stays one row and clear of the sidebar. */
+@media (max-width: 1023.98px) {{
+  .status-pill .sp-extra {{ display: none; }}
+  .st-key-top_share [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] {{  /* still read aloud */
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }}
+}}
+
+@media (max-width: 767.98px) {{
+  /* Touch targets: at least 40px (chart and table toolbars and the small "?" help icons excepted). */
+  [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] button,
+  [data-testid="stLogoLink"] {{ min-width: 40px !important; min-height: 40px !important; }}
+  {_MAIN} [data-testid^="stBaseButton-"]:not([data-testid="stBaseButton-elementToolbar"]),
+  {_MAIN} [data-testid="stPopoverButton"], {_MAIN} [data-testid="stMenuButtonButton"],
+  {_MAIN} [data-testid="stTab"], {_MAIN} [data-testid^="stTabsScroll"],
+  {_MAIN} [data-testid="stButtonGroup"] button, {_MAIN} [data-testid="stPageLink-NavLink"],
+  {_MAIN} [data-testid="stChatInput"] button, {_MAIN} [data-testid="stAudioInputActionButton"] {{
+    min-height: 40px !important; }}
+  {_MAIN} [data-testid="stFeedbackButton"], {_MAIN} [data-testid="stChatInput"] button,
+  {_MAIN} [data-testid="stAudioInputActionButton"], {_MAIN} [data-testid="stTextInputRootElement"] button {{
+    min-width: 40px !important; min-height: 40px !important; }}
+  {_MAIN} [data-testid="stCheckbox"] label {{ min-height: 40px; align-items: center; }}
+  [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"],
+  [data-testid="stSidebar"] [data-testid^="stBaseButton-"] {{ min-height: 40px !important; }}
+  {_MAIN} [data-testid="stCaptionContainer"] code {{ font-size: max(.75em, 12px); }}
+
+  .status-pill {{ font-size: .875rem !important; padding: .4rem .75rem !important; }}
+  /* Streamlit's header covers the top 53px here, so the dark theme's fixed bar becomes a row under it. */
+  .st-key-top_bar {{ position: static !important; height: auto !important; padding: 0 !important; border: 0 !important;
+    background: none !important; box-shadow: none !important; backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important; flex-wrap: nowrap !important; gap: .25rem !important; }}
+  .st-key-top_bar [data-testid="stPopoverButton"] {{ min-width: 40px; padding-inline: .5rem !important; }}
+
+  /* Ask box: mic and send are 40px here, so the pickers move left of them ({_MODEL_RIGHT_TOUCH}) and grow to
+     40px with their centre on the mic's; labels at least 12px. */
+  .st-key-ask_pickers {{ right: {_MODEL_RIGHT_TOUCH}; bottom: 13px; }}
+  .st-key-ask_pickers button {{ min-height: 40px !important; height: 40px !important; }}
+  .st-key-ask_pickers button p {{ font-size: .875rem; }}
+  .st-key-ask_wrap [data-testid="stChatInputTextArea"] {{
+    padding-right: calc({_MODEL_ROOM} + {_TOUCH_EXTRA}) !important; }}
+  .st-key-ask_wrap:has(.st-key-ask_depth) [data-testid="stChatInputTextArea"] {{
+    padding-right: calc({_MODEL_ROOM} + {_DEPTH_ROOM} + {_TOUCH_EXTRA}) !important; }}
+
+  /* Assistant pill with its tools arrow: 40px inside */
+  .st-key-assistant_box {{ height: 42px; }}
+  .st-key-home_controls .st-key-assistant_box button, .st-key-ask_controls .st-key-assistant_box button {{
+    height: 40px !important; min-height: 40px !important; }}
+  .st-key-home_controls a {{ height: 40px !important; min-height: 40px !important; }}
+}}
+
+@media (max-width: 640px) {{
+  .st-key-ask_wrap [data-testid="stChatInputTextArea"] {{
+    padding-right: calc({_MODEL_ROOM_SM} + {_TOUCH_EXTRA}) !important; }}
+  .st-key-ask_wrap:has(.st-key-ask_depth) [data-testid="stChatInputTextArea"] {{
+    padding-right: calc({_MODEL_ROOM_SM} + {_DEPTH_ROOM_SM} + {_TOUCH_EXTRA}) !important; }}
+
+  /* VaaniSetu: each mode card is one row (name + button); the description shows in the open tab instead. */
+  [class*="st-key-vaani_card_"] {{ flex-direction: row !important; align-items: center !important;
+    padding: .5rem .6rem .5rem .9rem !important; gap: .5rem !important; }}
+  [class*="st-key-vaani_card_"] > div:has([data-testid="stCaptionContainer"]),
+  [class*="st-key-vaani_card_"] > div:has(> [data-testid="stSpace"]),
+  [class*="st-key-vaani_card_"] > [data-testid="stSpace"] {{ display: none !important; }}
+  [class*="st-key-vaani_card_"] > div:has([data-testid="stMarkdownContainer"]) {{ flex: 1 1 auto; min-width: 0; }}
+  [class*="st-key-vaani_open_"] {{ flex: 0 0 auto !important; width: auto !important; }}
+  [class*="st-key-vaani_open_"] button {{ width: auto !important; padding-inline: .85rem !important; }}
+  .st-key-vaani_guide {{ gap: .35rem !important; }}
+
+  /* Live Translator: "Speak in", Swap and "AI replies in" stack, each picker full width. */
+  .st-key-tr_pickers {{ flex-wrap: wrap !important; justify-content: center !important; }}
+  .st-key-tr_pickers > .st-key-tr_src, .st-key-tr_pickers > .st-key-tr_tgt {{
+    flex: 1 1 100% !important; width: 100% !important; max-width: 100% !important; }}
+}}
+</style>
+"""
+
 
 def _rules(*blocks: str) -> str:
     """The CSS inside several <style> blocks, as one string of rules."""
@@ -658,9 +742,9 @@ def _logo_rule(name: str) -> str:
 
 
 _DARK_RULES, _DARK_FRAMES = _split_keyframes(
-    _rules(CSS, RESIZE_CSS, SSO_CSS, AUTH_CSS, VAANI_CSS, ASK_CSS) + _logo_rule("logo_dark.svg"))
+    _rules(CSS, RESIZE_CSS, SSO_CSS, AUTH_CSS, VAANI_CSS, ASK_CSS, RESPONSIVE_CSS) + _logo_rule("logo_dark.svg"))
 _LIGHT_RULES, _LIGHT_FRAMES = _split_keyframes(
-    _rules(LIGHT_CSS, LIGHT_RESIZE_CSS, LIGHT_SSO_CSS, LIGHT_AUTH_CSS, LIGHT_VAANI_CSS, LIGHT_ASK_CSS)
+    _rules(LIGHT_CSS, LIGHT_RESIZE_CSS, LIGHT_SSO_CSS, LIGHT_AUTH_CSS, LIGHT_VAANI_CSS, LIGHT_ASK_CSS, RESPONSIVE_CSS)
     + _logo_rule("logo_light.svg"))
 
 # Keeps <html data-ss-theme> equal to the theme the browser is showing right now. Streamlit sets
@@ -685,6 +769,18 @@ _THEME_WATCH = """<script>
     sync();
   }, 400);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => requestAnimationFrame(sync));
+  // Phones: the sidebar is a drawer over the page. Streamlit leaves it open after a page link or a session is
+  // picked, covering the page just opened, so close it then (other sidebar controls keep it open).
+  const NAV = ['a[data-testid="stPageLink-NavLink"]', '[class*="st-key-thread_"] button',
+               '[class*="st-key-mate_"] button', '[class*="st-key-proj_"] button']
+    .map(s => '[data-testid="stSidebar"] ' + s).join(', ');
+  document.addEventListener('click', (ev) => {
+    if (window.innerWidth >= 768 || !ev.target.closest || !ev.target.closest(NAV)) return;
+    setTimeout(() => {
+      const close = document.querySelector('[data-testid="stSidebarCollapseButton"] button');
+      if (close && window.innerWidth < 768) close.click();
+    }, 80);
+  }, true);
 })();
 </script>"""
 
@@ -714,9 +810,10 @@ def status_pill(online: bool, version: str, model: str, latency: str) -> None:
     """Live status pill: glowing dot, app version, active model and median answer time (all real)."""
     import html
 
-    parts = [f"<strong>SatyaSetu v{html.escape(version)}</strong>", html.escape(model)]
-    if latency:
-        parts.append(html.escape(latency))
+    # The model and the latency (with the dot before each) are hidden on phones to keep the top bar on one row.
+    extra = [html.escape(model)] + ([html.escape(latency)] if latency else [])
     sep = '<span class="sep">•</span>'
+    tail = "".join(f'<span class="sp-extra">{sep}{part}</span>' for part in extra)
     st.html(f'<div class="status-pill" role="status" aria-label="System status">'
-            f'<span class="status-dot{"" if online else " off"}"></span>{sep.join(parts)}</div>', width="content")
+            f'<span class="status-dot{"" if online else " off"}"></span>'
+            f'<strong>SatyaSetu v{html.escape(version)}</strong>{tail}</div>', width="content")

@@ -39,7 +39,7 @@ the indexer or the benchmark.
 |---|---|
 | `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
-| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py` |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones) |
 | `requirements-dev.txt` | Dev/test-only deps (pytest, Playwright). Never merged into `requirements.txt` |
 | `src/graph.py` | The compiled LangGraph `StateGraph` (the agent wiring) |
 | `src/agents/nodes.py` | Every agent node + the `decide_*` routing functions |
@@ -48,7 +48,7 @@ the indexer or the benchmark.
 | `src/retrieval/hybrid_retriever.py` | Dense + BM25 + RRF + cross-encoder |
 | `src/tools/image_gen.py` | Image Studio (FLUX on Hugging Face, Pollinations backup, prompt enhancer) |
 | `ui/chat_engine.py` | Assistant chat, plugins, attachments, Whisper transcription |
-| `ui/voice_engine.py` | Voice mode personas, edge-tts voices, voice panels |
+| `ui/voice_engine.py` | Voice mode personas, edge-tts voices, voice panels. `listen()` is the one speech-in path for voice chat, placement practice and the Live Translator: soft speech is detected in the speech band against the clip's own noise floor and boosted, and a clip heard only that way must also pass `soft_transcript_ok` (confident, not repeated) so boosted noise never becomes words. Keep `tests/test_voice_quiet.py` passing. |
 | `ui/scheduler.py` | Automations (scheduled prompts) |
 | `src/evaluation/benchmark.py` | RAGAS benchmark (Naive vs Hybrid vs SatyaSetu) |
 
@@ -367,6 +367,13 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_image_studio_renders` | Page title, no exception, no sideways scroll |
 | `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
 
+**Phones (`tests/e2e/test_responsive.py`, 3 tests):**
+
+| Test | Checks |
+|---|---|
+| `test_phone_pages_fit` ×2 | 360×800 dark and 390×844 light, on sign-in, Ask, VaaniSetu hub, Live Translator (setup and live), Image Studio and Usage: no sideways page scroll, no element off the screen (own scroll areas such as tab strips and tables allowed), every touch target ≥ 40 px (chart/table toolbars, "?" help icons and a selectbox's inner chevron excepted). Also: full-width sign-in card; one-row home top bar; pickers beside the mic; compact one-row mode cards (≤ 90 px); stacked full-width translator pickers; Rocket Orb on screen; Usage KPIs in two columns; the drawer toggle is ≥ 40 px and the drawer **closes itself** after every page link |
+| `test_phone_drawer_closes_after_picking_a_session` | Opening "More" keeps the drawer open; opening a saved session from it closes it and leaves the page uncovered |
+
 Every test also fails on any **JS console error or uncaught page error**.
 
 **Writing new checks:**
@@ -384,6 +391,9 @@ Every test also fails on any **JS console error or uncaught page error**.
   the browser via `<html data-ss-theme>`. Never pick CSS, colours or images from `st.context.theme.type`: it can
   be stale on a session's first run and right after a theme change (no rerun happens), which once left dark
   styles on a light page. Check both themes, and a live switch between them (`page.emulate_media`).
+- Phone and tablet rules that are the same in both themes go into `RESPONSIVE_CSS` in `ui/glass_theme.py` (added
+  after each theme's rules, so it wins). Below 768 px the sidebar is a drawer: navigate with
+  `phone_go_to()` from `test_responsive.py`, which also checks that the drawer closed itself.
 - Add a test with every new page or flow you build, and update the table above.
 - If a test fails, fix the app, not the assertion. Loosen a check only when the browser shows it was wrong,
   and say why in a comment.
