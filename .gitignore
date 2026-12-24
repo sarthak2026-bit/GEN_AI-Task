@@ -1,1 +1,3 @@
 DAY2_Goal1/cot/run_cot.py
+# Streamlit Community Cloud reads .streamlit/ from the repo root: never commit secrets there
+.streamlit/secrets.toml

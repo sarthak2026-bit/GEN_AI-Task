@@ -40,6 +40,7 @@ the indexer or the benchmark.
 | `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
 | `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones) |
+| `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
 | `requirements-dev.txt` | Dev/test-only deps (pytest, Playwright). Never merged into `requirements.txt` |
 | `src/graph.py` | The compiled LangGraph `StateGraph` (the agent wiring) |
 | `src/agents/nodes.py` | Every agent node + the `decide_*` routing functions |
