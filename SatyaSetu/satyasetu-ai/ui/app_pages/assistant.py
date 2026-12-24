@@ -112,59 +112,88 @@ def model_menu() -> str:
     return locked or st.session_state.model_pick
 
 
+def depth_menu() -> str:
+    """Search depth picker inside the ask box, left of the model picker and in the same style ("Quick ⌄").
+    The box shows the short name; the dropdown lists Quick / Pro Search / Deep Research with a note each."""
+    current = st.session_state.search_mode
+    with st.container(key="ask_depth", width="content"):
+        with st.popover(ui.MODES[current][0].split(" ")[0], type="tertiary",
+                        help=f"Search depth: {ui.MODES[current][0]}"):
+            st.caption("**Search depth**")
+            st.radio("Search depth", list(ui.MODES), key="search_mode", label_visibility="collapsed",
+                     persist_state="session",  # keeps the choice while Assistant is on and this is hidden
+                     format_func=lambda m: ui.MODES[m][0], captions=[note for _, _, note in ui.MODES.values()])
+    return st.session_state.search_mode
+
+
 def ask_bar() -> tuple:
-    """The ask box with the model picker inside it. Returns (chat input submission, model id)."""
+    """The ask box with its pickers inside it, right to left beside the mic: model, then (Search only) depth.
+    Returns (chat input submission, model id, search depth)."""
     with st.container(key="ask_wrap", gap=None):
         submission = ask_box()
-        model_sel = model_menu()
-    return submission, model_sel
+        with st.container(key="ask_pickers", horizontal=True, gap=None, vertical_alignment="center",
+                          width="content"):
+            depth_sel = depth_menu() if st.session_state.ask_kind == "search" else st.session_state.search_mode
+            model_sel = model_menu()
+    return submission, model_sel, depth_sel
 
 
-def _tools_label(picked: List[str]) -> str:
-    """The Assistant arrow: just the chevron, with the icons of the tools that are on (e.g. web, documents)."""
-    return " ".join(chat_engine.PLUGINS[k]["icon"] for k in chat_engine.PLUGINS if k in picked)
+# One line per tool in the Assistant menu (the long descriptions stay on the Plugins page).
+TOOL_NOTES = {"web": "Searches the web and cites the results", "knowledge": "Answers from your indexed documents"}
+
+
+def _set_tools() -> None:
+    """A tool was ticked or cleared in the Assistant menu: store the choice, and use Assistant (tools belong to it)."""
+    st.session_state.plugins_sel = [k for k in chat_engine.PLUGINS if st.session_state.get(f"tool_{k}")]
+    st.session_state.ask_kind = "assistant"
 
 
 def assistant_tools() -> Dict[str, bool]:
-    """The ⌄ next to Assistant: a small menu to switch on web search and/or the knowledge base."""
-    picked = list(st.session_state.get("plugins_sel") or [])
-    names = [chat_engine.PLUGINS[k]["label"] for k in chat_engine.PLUGINS if k in picked]
+    """The ⌄ inside the Assistant pill: a dropdown like the model picker, to switch web search and/or the knowledge
+    base on. The pill and the arrow are drawn as one box (glass_theme._ask_css)."""
+    picked = [k for k in chat_engine.PLUGINS if k in (st.session_state.get("plugins_sel") or [])]
+    names = [chat_engine.PLUGINS[k]["label"] for k in picked]
     with st.container(key="assistant_tools", width="content"):
-        with st.popover(_tools_label(picked), type="tertiary",
-                        help="Assistant tools: " + (", ".join(names) if names else "none (chat only)")):
+        with st.popover("", type="tertiary",
+                        help="Assistant tools: " + (", ".join(names) if names else "none (plain chat)")):
             st.caption("**Assistant tools**")
-            picked = st.pills("Assistant tools", list(chat_engine.PLUGINS), selection_mode="multi", key="plugins_sel",
-                              persist_state="session", label_visibility="collapsed",
-                              format_func=lambda k: f"{chat_engine.PLUGINS[k]['icon']} {chat_engine.PLUGINS[k]['label']}")
             for k, plugin in chat_engine.PLUGINS.items():
-                st.caption(f"{plugin['icon']} **{plugin['label']}**: {plugin['description']}")
-            st.caption("Choose none for plain chat.")
-    return {k: k in (picked or []) for k in chat_engine.PLUGINS}
+                st.session_state[f"tool_{k}"] = k in picked  # the boxes follow plugins_sel (also set on Plugins page)
+                with st.container(gap=None):  # the note sits right under its box, like the model menu
+                    st.checkbox(f"{plugin['icon']} {plugin['label']}", key=f"tool_{k}", on_change=_set_tools)
+                    st.caption(TOOL_NOTES.get(k, ""))
+    return {k: k in picked for k in chat_engine.PLUGINS}
+
+
+def _sync_kind() -> None:
+    """The Assistant pill is an on/off switch: on = Assistant chat, off = verified Search (the default)."""
+    st.session_state.ask_kind = "assistant" if st.session_state.get("ask_assistant") else "search"
 
 
 def controls(show_project: bool) -> tuple:
-    """Work mode with the Assistant tools arrow, search depth and (on the home screen) shortcuts and project.
-    The model picker lives inside the ask box (`model_menu`)."""
+    """Assistant on/off pill with its tools arrow and (on the home screen) shortcuts and project. Returns
+    (kind, plugins). There is no Search button: with Assistant off, questions go to verified Search. The depth and
+    model pickers live inside the ask box (`depth_menu`, `model_menu`)."""
     with st.container(horizontal=True, vertical_alignment="center", gap="xsmall" if show_project else "small",
                       key="home_controls" if show_project else "ask_controls"):
-        kind_sel = st.segmented_control(
-            "Work mode", list(KINDS), required=True, key="ask_kind", persist_state="session",
-            format_func=lambda k: f"{KINDS[k][1]} **{KINDS[k][0]}**", label_visibility="collapsed",
-            disabled=bool(teammate),
-            help="**Search**: verified answers with numbered citations from your documents.  \n"
-                 "**Assistant**: open chat for writing, analysis, brainstorming and code. Use the arrow next to it "
-                 "to add web search or your knowledge base.",
-        )
-        plugins_sel: Dict[str, bool] = {}
-        if kind_sel == "search":
-            mode_sel = st.selectbox(
-                "Depth", list(ui.MODES), key="search_mode", persist_state="session", label_visibility="collapsed",
-                format_func=lambda m: ui.MODES[m][0], icon=ui.MODES[st.session_state.search_mode][1], width=116,
-                help="  \n".join(f"**{label}**: {desc}" for label, _, desc in ui.MODES.values()),
+        # ask_kind stays the one source of truth (teammates and queued prompts set it); the pill follows it.
+        st.session_state.ask_assistant = "assistant" if st.session_state.ask_kind == "assistant" else None
+        # One box: the Assistant switch and, inside the same pill, its tools arrow (a teammate brings its own tools).
+        with st.container(key="assistant_box", horizontal=True, gap=None, vertical_alignment="center",
+                          width="content"):
+            picked = st.segmented_control(
+                "Assistant", ["assistant"], key="ask_assistant", on_change=_sync_kind,
+                format_func=lambda k: f"{KINDS[k][1]} **{KINDS[k][0]}**", label_visibility="collapsed",
+                disabled=bool(teammate),
+                help="**Off**: verified answers with numbered citations from your documents (Quick / Pro / Deep).  \n"
+                     "**On**: open chat for writing, analysis, brainstorming and code. The arrow adds web search or "
+                     "your knowledge base. Click again to turn it off.",
             )
-        else:
-            mode_sel = "assistant"
-            plugins_sel = dict(teammate.get("plugins") or {}) if teammate else assistant_tools()
+            tools = assistant_tools() if not teammate else {}
+        kind_sel = "assistant" if picked else "search"
+        plugins_sel: Dict[str, bool] = {}
+        if kind_sel == "assistant":
+            plugins_sel = dict(teammate.get("plugins") or {}) if teammate else tools
         if show_project:
             st.page_link("app_pages/voice.py", label="**VaaniSetu**", icon=":material/graphic_eq:",
                          help="AI voice chat, placement practice and a live translator in Hindi, Hinglish, "
@@ -179,7 +208,7 @@ def controls(show_project: bool) -> tuple:
                 format_func=lambda pid: "No project" if pid == NO_PROJECT else projects[pid]["name"],
                 help="A project adds its instructions and document scope to every question in the session.",
             )
-    return kind_sel, mode_sel, plugins_sel
+    return kind_sel, plugins_sel
 
 
 def _bold_label(label: str) -> str:
@@ -235,8 +264,9 @@ def top_bar() -> None:
             st.page_link("app_pages/automations.py", label="Open Automations", icon=":material/schedule:")
         with st.popover("", icon=":material/help:", type="tertiary", help="Help", key="top_help"):
             st.markdown("**Getting started**")
-            st.markdown("- **Search** answers from your documents with numbered citations.\n"
-                        "- **Assistant** is open chat for writing, analysis and code.\n"
+            st.markdown("- Ask anything for a **verified answer** from your documents with numbered citations.\n"
+                        "- Turn on **Assistant** for open chat (writing, analysis, code); click it again to turn "
+                        "it off.\n"
                         "- **Quick / Pro / Deep** set how much research goes into an answer.\n"
                         "- Attach PDFs or text with **+**, or record a question with the mic.")
             st.page_link("app_pages/knowledge_base.py", label="Add documents", icon=":material/library_books:")
@@ -265,8 +295,8 @@ if home_mode:
             st.markdown("## What do you want to know today?")
         if project:
             st.badge(project["name"], icon=":material/folder:", color="blue")
-        submission, model = ask_bar()
-        kind, mode, plugins = controls(show_project=not teammate)
+        submission, model, depth = ask_bar()
+        kind, plugins = controls(show_project=not teammate)
         if not ready:
             st.warning("Add a free `GROQ_API_KEY` on the System page (or in `.env`) to start.",
                        icon=":material/key:", title="No LLM configured")
@@ -289,8 +319,9 @@ else:
                                mime="text/markdown", icon=":material/download:", type="tertiary",
                                on_click="ignore", help="Export the session with sources")
     with st.bottom.container():
-        kind, mode, plugins = controls(show_project=False)
-        submission, model = ask_bar()
+        kind, plugins = controls(show_project=False)
+        submission, model, depth = ask_bar()
+mode = "assistant" if kind == "assistant" else depth
 
 # --- What to ask this run ----------------------------------------------------------------------
 prompt: Optional[str] = None

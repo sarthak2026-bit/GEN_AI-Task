@@ -9,7 +9,7 @@ panel and its resize handle have no key, so they target Streamlit's `stSidebar` 
 `stSidebarResizeHandle` test ids. The styles are injected only in dark mode, so the light theme keeps its
 plain look; both themes get the visible resize grip (`_resize_css`).
 
-Keys used: home_hero, top_bar, home_controls, ask_box, ask_wrap, ask_model, assistant_tools, nav_new_chat_on,
+Keys used: home_hero, top_bar, home_controls, ask_box, ask_wrap, ask_pickers, ask_depth, ask_model,assistant_box, assistant_tools, nav_new_chat_on,
 user_card, guest_entry, sso_entry, sso_google, auth_page, auth_card, auth_brand, auth_or.
 """
 
@@ -533,54 +533,90 @@ _MODEL_LABEL = "6.4rem"      # longest label shown in full ("GPT-OSS 120B"); lon
 _MODEL_ROOM = "8.6rem"       # label + padding + chevron
 _MODEL_LABEL_SM = "3.6rem"   # phones
 _MODEL_ROOM_SM = "5.8rem"
+_DEPTH_ROOM = "5rem"         # the depth picker left of it: "Quick" / "Pro" / "Deep" + chevron
+_DEPTH_ROOM_SM = "4.5rem"
 
 
 def _ask_css(*, dark: bool) -> str:
-    """Ask page: the model picker drawn inside the chat input (ask_wrap > ask_box + ask_model), and the small arrow
-    next to Assistant that opens the tools menu (assistant_tools)."""
-    fg, hover_bg, arrow_border, arrow_bg = (
-        ("#CBD5E1", "rgba(255, 255, 255, 0.10)", f"rgba({LAVENDER}, 0.38)", "rgba(255, 255, 255, 0.10)") if dark
-        else ("#475569", "rgba(15, 23, 42, 0.06)", "rgba(79, 70, 229, 0.30)", "#FFFFFF"))
+    """Ask page: the depth and model pickers drawn inside the chat input (ask_wrap > ask_box + ask_pickers >
+    ask_depth + ask_model; depth only in Search), and the Assistant
+    pill with its tools arrow inside the same box (assistant_box > Assistant switch + assistant_tools)."""
+    fg, hover_bg = ("#CBD5E1", "rgba(255, 255, 255, 0.10)") if dark else ("#475569", "rgba(15, 23, 42, 0.06)")
+    if dark:  # the home row's frosted pills; "on" gets their lavender prism glow
+        box = (f"background: rgba(255, 255, 255, 0.10); border: 1px solid rgba({LAVENDER}, 0.38); "
+               f"box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 12px -5px rgba({AQUA}, 0.55), "
+               f"0 0 10px -6px rgba({LAVENDER}, 0.5);")
+        box_hover = f"border-color: rgba({LAVENDER}, 0.6); box-shadow: 0 0 16px -2px rgba({LAVENDER}, 0.5);"
+        box_on = (f"background: linear-gradient(135deg, rgba({LAVENDER}, 0.28), rgba({SKY}, 0.18)); "
+                  f"border-color: rgba({LAVENDER}, 0.85); box-shadow: 0 0 0 1px rgba({SKY}, 0.45), "
+                  f"0 0 14px -2px rgba({LAVENDER}, 0.7), 0 0 18px -4px rgba({SKY}, 0.6);")
+        text, text_on, divider = "#FFFFFF", "#FFFFFF", f"rgba({LAVENDER}, 0.35)"
+    else:
+        box = "background: #FFFFFF; border: 1px solid #E4E4EC;"
+        box_hover = "border-color: rgba(79, 70, 229, 0.45);"
+        box_on = "background: rgba(79, 70, 229, 0.10); border-color: #4F46E5;"
+        text, text_on, divider = "#14151C", "#4F46E5", "rgba(15, 23, 42, 0.12)"
+    inner = ".st-key-assistant_box button"
     return f"""
 <style>
 .st-key-ask_wrap {{ position: relative; }}
 /* Anchored to the bottom: mic and send stay 25px above the bottom edge whether the box holds one line or
    wraps onto several (then they move to a row under the text), so the picker always sits beside the mic. */
-.st-key-ask_model {{
+.st-key-ask_pickers {{
   position: absolute; z-index: 5; right: {_MODEL_RIGHT}; bottom: 12px; width: auto !important;
 }}
-/* The "5/4000" counter would sit under the picker; the box still stops at 4000 characters. */
+/* The "5/4000" counter would sit under the pickers; the box still stops at 4000 characters. */
 .st-key-ask_wrap [data-testid="InputInstructions"] {{ display: none; }}
-.st-key-ask_model [data-testid="stPopover"] {{ width: auto; }}
-.st-key-ask_model button {{
+.st-key-ask_pickers [data-testid="stPopover"] {{ width: auto; }}
+/* Depth ("Quick") and model ("Auto") look the same: flat label + chevron, a soft fill on hover. */
+.st-key-ask_pickers button {{
   min-height: 1.9rem; height: 1.9rem; padding: 0 .45rem 0 .6rem !important; gap: .1rem;
   border: 0 !important; border-radius: 999px !important; background: transparent !important; box-shadow: none !important;
   color: {fg} !important;
 }}
-.st-key-ask_model button:hover:not(:disabled) {{ background: {hover_bg} !important; }}
-.st-key-ask_model button p {{
-  font-size: .84rem; font-weight: 600; max-width: {_MODEL_LABEL};
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.st-key-ask_pickers button:hover:not(:disabled) {{ background: {hover_bg} !important; }}
+.st-key-ask_pickers button p {{
+  font-size: .84rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }}
+.st-key-ask_model button p {{ max-width: {_MODEL_LABEL}; }}
 .st-key-ask_wrap [data-testid="stChatInputTextArea"] {{ padding-right: {_MODEL_ROOM} !important; }}
+.st-key-ask_wrap:has(.st-key-ask_depth) [data-testid="stChatInputTextArea"] {{
+  padding-right: calc({_MODEL_ROOM} + {_DEPTH_ROOM}) !important;
+}}
 /* While a voice note is recording the waveform needs the whole bar. */
-.st-key-ask_wrap:has([data-testid="stChatInputMicButton"][aria-label*="Stop"]) .st-key-ask_model {{ display: none; }}
+.st-key-ask_wrap:has([data-testid="stChatInputMicButton"][aria-label*="Stop"]) .st-key-ask_pickers {{ display: none; }}
 @media (max-width: 640px) {{
   .st-key-ask_model button p {{ max-width: {_MODEL_LABEL_SM}; }}
+  .st-key-ask_pickers button {{ padding: 0 .3rem 0 .45rem !important; }}
   .st-key-ask_wrap [data-testid="stChatInputTextArea"] {{ padding-right: {_MODEL_ROOM_SM} !important; }}
+  .st-key-ask_wrap:has(.st-key-ask_depth) [data-testid="stChatInputTextArea"] {{
+    padding-right: calc({_MODEL_ROOM_SM} + {_DEPTH_ROOM_SM}) !important;
+  }}
 }}
 
-/* The arrow next to Assistant: a small round chip tucked against the Assistant pill. Scoped under the controls
-   rows so it outranks the home row's "popover buttons are flat" rule. */
-.st-key-assistant_tools {{ margin-left: -.35rem; }}
-.st-key-home_controls .st-key-assistant_tools button, .st-key-ask_controls .st-key-assistant_tools button {{
-  height: 2.25rem !important; min-height: 2.25rem; min-width: 2.25rem; padding: 0 .55rem !important; gap: .25rem;
-  border-radius: 999px !important; border: 1px solid {arrow_border} !important; background: {arrow_bg} !important;
-  color: {fg} !important;
+/* Assistant pill with its tools arrow inside: the box draws border, fill and glow; the switch and the arrow
+   inside are flat, split by a hairline. Selectors repeat the row keys so they outrank the home row's pill rules. */
+.st-key-assistant_box {{
+  height: 2.25rem; border-radius: 999px; overflow: visible; transition: box-shadow .18s ease, border-color .18s ease;
+  {box}
 }}
-.st-key-assistant_tools button:hover {{ background: {hover_bg} !important; }}
-.st-key-assistant_tools button p {{ display: inline-flex; align-items: center; gap: .3rem; white-space: nowrap; }}
-.st-key-assistant_tools [data-testid="stIconMaterial"] {{ font-size: 1.1rem; }}
+.st-key-assistant_box:hover {{ {box_hover} }}
+.st-key-assistant_box:has(button[role="radio"][aria-checked="true"]) {{ {box_on} }}
+.st-key-home_controls {inner}, .st-key-ask_controls {inner} {{
+  height: calc(2.25rem - 2px) !important; min-height: 0 !important; margin: 0 !important;
+  background: transparent !important; border: 0 !important; box-shadow: none !important; color: {text} !important;
+}}
+.st-key-home_controls {inner}[role="radio"], .st-key-ask_controls {inner}[role="radio"] {{
+  padding: 0 .55rem 0 .95rem !important; border-radius: 999px 0 0 999px !important;
+}}
+.st-key-assistant_box:has(button[aria-checked="true"]) {inner} {{ color: {text_on} !important; }}
+.st-key-assistant_box:has(button[aria-checked="true"]) {inner} [data-testid="stIconMaterial"] {{ color: {text_on} !important; }}
+.st-key-home_controls .st-key-assistant_tools button, .st-key-ask_controls .st-key-assistant_tools button {{
+  padding: 0 .6rem 0 .45rem !important; border-radius: 0 999px 999px 0 !important;
+  border-left: 1px solid {divider} !important;
+}}
+.st-key-home_controls {inner}:hover, .st-key-ask_controls {inner}:hover {{ background: {hover_bg} !important; }}
+.st-key-assistant_tools [data-testid="stIconMaterial"] {{ font-size: 1.15rem; }}
 </style>"""
 
 

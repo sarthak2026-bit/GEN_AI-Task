@@ -350,7 +350,7 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 - Tests make **no LLM calls**, so they cost no quota. Do not add an E2E test that asks a question. That belongs
   in a live check with a temp `DATABASE_URL`, reported separately.
 
-**What the suite covers (`tests/e2e/test_ui.py`, 11 tests):**
+**What the suite covers (`tests/e2e/test_ui.py`, 14 tests):**
 
 | Test | Checks |
 |---|---|
@@ -359,8 +359,10 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_locked_sidebar_stays_open_without_sideways_scroll` | Sidebar open (≥200 px), no collapse button, resize handle present, no element in it scrolls sideways, still open after navigating |
 | `test_vaanisetu_silent_hub_translator_and_rocket_orb` | Hero, 3 mode cards and the Quick Guide; nothing plays or autoplays; Live Translator tab opens; Rocket Orb is sized, its `.ss-body` uses a CSS `data:image/svg+xml` background and there is **no `<svg>` inside `.ss-voice`** |
 | `test_model_picker_inside_ask_box` ×2 | Desktop + mobile: the model picker sits **inside** the ask box beside the mic (empty, typed and multi-line), never covers typed text, is gone from the row below, and picking a model updates its label |
-| `test_assistant_tools_behind_arrow` | Search mode has no arrow; Assistant shows one arrow beside it (no loose Web search / Knowledge base pills); its menu toggles the tools and the arrow shows their icons |
-| `test_ask_bar_in_a_session` | Seeded saved session (no LLM call): the pinned ask bar has the same in-box picker and Assistant arrow |
+| `test_no_search_button_assistant_toggles` | No Search pill; verified Search is the default (depth picker shown in the box); Assistant is an on/off pill (on: Assistant placeholder, no depth picker; click again: back to Search) |
+| `test_depth_picker_inside_ask_box` ×2 | Desktop + mobile: search depth ("Quick ⌄") sits **inside** the ask box just left of the model picker, level with it (empty and multi-line), never covers typed text, is gone from the row below; its arrow opens Quick / Pro Search / Deep Research; the pick survives turning Assistant on and off |
+| `test_assistant_tools_arrow_inside_pill` | The tools arrow sits inside the Assistant pill (one box, nothing opens to the side); its dropdown opens below, compact like the model menu, with a checkbox per tool; ticking a tool turns Assistant on; choices survive reruns |
+| `test_ask_bar_in_a_session` | Seeded saved session (no LLM call): the pinned ask bar has the same in-box depth + model pickers and Assistant arrow, and no selectbox in the row |
 | `test_image_studio_renders` | Page title, no exception, no sideways scroll |
 | `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
 

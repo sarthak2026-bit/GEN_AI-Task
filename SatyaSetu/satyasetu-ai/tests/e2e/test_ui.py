@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -221,24 +221,37 @@ ASK_GEOMETRY = """() => {
   const vis = s => [...document.querySelectorAll(s)].find(e => e.getBoundingClientRect().width > 0);
   const box = e => e && e.getBoundingClientRect();
   const model = box(vis('.st-key-ask_model button')), mic = box(vis('[data-testid=stChatInputMicButton]'));
+  const depth = box(vis('.st-key-ask_depth button'));  // Search only
   const input = box(vis('.st-key-ask_box [data-testid=stChatInput]'));
   const ta = vis('.st-key-ask_wrap [data-testid=stChatInputTextArea]'), text = box(ta);
   const textRight = text.right - parseFloat(getComputedStyle(ta).paddingRight);
+  const inside = b => b.left >= input.left && b.right <= input.right && b.top >= input.top && b.bottom <= input.bottom;
+  const mid = b => (b.top + b.bottom) / 2;
+  const first = depth || model;  // leftmost picker
   return {
-    inside: model.left >= input.left && model.right <= input.right && model.top >= input.top && model.bottom <= input.bottom,
+    inside: inside(model) && (!depth || inside(depth)),
     gapToMic: mic.left - model.right,
-    centerDelta: Math.abs((model.top + model.bottom) / 2 - (mic.top + mic.bottom) / 2),
-    overlapsText: textRight > model.left && text.bottom > model.top && text.top < model.bottom,
+    centerDelta: Math.abs(mid(model) - mid(mic)),
+    depth: !!depth,
+    depthGap: depth ? model.left - depth.right : null,
+    depthCenterDelta: depth ? Math.abs(mid(depth) - mid(model)) : null,
+    overlapsText: textRight > first.left && text.bottom > first.top && text.top < first.bottom,
   };
 }"""
 
 
-def assert_model_in_box(page: Page, state: str) -> None:
+def assert_model_in_box(page: Page, state: str, depth: Optional[bool] = None) -> None:
+    """Model picker beside the mic; the depth picker (if shown) just left of it; neither covers typed text."""
     g = page.evaluate(ASK_GEOMETRY)
-    assert g["inside"], f"{state}: model picker is not inside the ask box: {g}"
+    assert g["inside"], f"{state}: pickers are not inside the ask box: {g}"
     assert 0 <= g["gapToMic"] <= 16, f"{state}: model picker is not next to the mic: {g}"
     assert g["centerDelta"] <= 6, f"{state}: model picker is not level with the mic: {g}"
-    assert not g["overlapsText"], f"{state}: model picker covers the typed text: {g}"
+    if depth is not None:
+        assert g["depth"] == depth, f"{state}: depth picker shown={g['depth']}, expected {depth}"
+    if g["depth"]:
+        assert 0 <= g["depthGap"] <= 8, f"{state}: depth picker is not just left of the model picker: {g}"
+        assert g["depthCenterDelta"] <= 2, f"{state}: depth picker is not level with the model picker: {g}"
+    assert not g["overlapsText"], f"{state}: a picker covers the typed text: {g}"
 
 
 def visible(page: Page, selector: str):
@@ -254,7 +267,7 @@ def test_model_picker_inside_ask_box(page: Page, app_server: str, shots: Path, c
     expect(model).to_contain_text("Auto")
     # Gone from the row under the box.
     expect(page.locator(".st-key-home_controls [data-testid='stSelectbox']").filter(has_text="Auto")).to_have_count(0)
-    assert_model_in_box(page, "empty")
+    assert_model_in_box(page, "empty", depth=True)
 
     box = page.locator("[data-testid='stChatInputTextArea']")
     box.fill("hello there")
@@ -276,41 +289,145 @@ def test_model_picker_inside_ask_box(page: Page, app_server: str, shots: Path, c
     no_errors(console_errors)
 
 
-def test_assistant_tools_behind_arrow(page: Page, app_server: str, shots: Path, console_errors: List[str]) -> None:
+def test_no_search_button_assistant_toggles(page: Page, app_server: str, shots: Path,
+                                            console_errors: List[str]) -> None:
+    """The Search pill is gone; verified Search is the default and Assistant is an on/off pill."""
     enter_guest(page, app_server)
     controls = page.locator(".st-key-home_controls")
-    expect(page.locator(".st-key-assistant_tools")).to_have_count(0)  # Search mode: no arrow
-    controls.get_by_role("radio", name="Assistant").click()
-    settle(page)
-    # No more loose Web search / Knowledge base pills in the row: just the arrow next to Assistant.
-    expect(controls.get_by_role("button", name=re.compile("Web search|Knowledge base"))).to_have_count(0)
-    arrow = visible(page, ".st-key-assistant_tools button")
-    expect(arrow).to_contain_text("expand_more")
-    assistant_pill = controls.get_by_role("radio", name="Assistant").bounding_box()
-    arrow_box = arrow.bounding_box()
-    assert 0 <= arrow_box["x"] - (assistant_pill["x"] + assistant_pill["width"]) <= 12, "arrow is not beside Assistant"
+    expect(controls.get_by_role("radio", name="Search")).to_have_count(0)
+    expect(controls.get_by_text("Search", exact=True)).to_have_count(0)
+    assistant = controls.get_by_role("radio", name="Assistant")
+    expect(assistant).to_have_attribute("aria-checked", "false")
+    depth = page.locator(".st-key-ask_depth button").filter(visible=True)
+    expect(depth).to_have_count(1)  # search depth = Search mode
+    expect(visible(page, "[data-testid='stChatInputTextArea']")).to_have_attribute(
+        "placeholder", re.compile("Ask anything"))
 
-    arrow.click()
+    assistant.click()
+    settle(page)
+    expect(assistant).to_have_attribute("aria-checked", "true")
+    expect(depth).to_have_count(0)
+    assert_model_in_box(page, "assistant on", depth=False)
+    expect(visible(page, "[data-testid='stChatInputTextArea']")).to_have_attribute(
+        "placeholder", re.compile("Message the Assistant"))
+    page.screenshot(path=str(shots / "assistant_on.png"))
+
+    assistant.click()  # click again: back to verified Search
+    settle(page)
+    expect(assistant).to_have_attribute("aria-checked", "false")
+    expect(depth).to_have_count(1)
+    assert_no_sideways_scroll(page)
+    page.screenshot(path=str(shots / "assistant_off.png"))
+    no_errors(console_errors)
+
+
+@pytest.mark.parametrize("viewport", [DESKTOP, MOBILE], ids=["desktop", "mobile"])
+def test_depth_picker_inside_ask_box(page: Page, app_server: str, shots: Path, console_errors: List[str],
+                                     viewport) -> None:
+    """Search depth sits in the ask box left of the model picker ("Quick ⌄  Auto ⌄"), not in the row under it;
+    its arrow opens Quick / Pro Search / Deep Research, and the choice survives turning Assistant on and off."""
+    page.set_viewport_size(viewport)
+    enter_guest(page, app_server)
+    controls = page.locator(".st-key-home_controls")
+    expect(controls.get_by_role("combobox", name="Depth")).to_have_count(0)  # gone from the row
+    depth = visible(page, ".st-key-ask_depth button")
+    expect(depth).to_contain_text("Quick")
+    expect(depth).to_contain_text("expand_more")  # same label + chevron format as the model picker
+    assert_model_in_box(page, "empty", depth=True)
+    box = page.locator("[data-testid='stChatInputTextArea']")
+    box.fill("line one\nline two\nline three\nline four")
+    assert_model_in_box(page, "multi-line", depth=True)
+    box.fill("")
+
+    depth.click()
+    menu = page.locator("[data-testid='stPopoverBody']").filter(visible=True)
+    expect(menu.locator("[data-testid='stCaptionContainer']").filter(has_text="Search depth")).to_be_visible()
+    for name in ("Quick", "Pro Search", "Deep Research"):
+        expect(menu.get_by_text(name, exact=True)).to_be_visible()
+    expect(menu.get_by_text("Plans 2-3 focused searches and merges the evidence.")).to_be_visible()
+    m = menu.bounding_box()
+    assert m["width"] <= 420, f"the menu should be compact like the model menu: {m}"
+    page.screenshot(path=str(shots / f"ask_depth_open_{viewport['width']}.png"))
+    menu.get_by_text("Deep Research", exact=True).click()
+    settle(page)
+    page.keyboard.press("Escape")
+    expect(visible(page, ".st-key-ask_depth button")).to_contain_text("Deep")
+    assert_model_in_box(page, "after picking Deep", depth=True)
+
+    assistant = controls.get_by_role("radio", name="Assistant")
+    assistant.click()
+    settle(page)
+    expect(page.locator(".st-key-ask_depth button").filter(visible=True)).to_have_count(0)
+    assistant.click()
+    settle(page)
+    expect(visible(page, ".st-key-ask_depth button")).to_contain_text("Deep")  # kept while hidden
+    assert_no_sideways_scroll(page)
+    page.screenshot(path=str(shots / f"ask_depth_{viewport['width']}.png"))
+    no_errors(console_errors)
+
+
+def open_tools_menu(page: Page):
+    """Click the arrow inside the Assistant pill; return its dropdown."""
+    visible(page, ".st-key-assistant_tools button").click()
     menu = page.locator("[data-testid='stPopoverBody']").filter(visible=True)
     expect(menu.locator("[data-testid='stCaptionContainer']").filter(has_text="Assistant tools")).to_be_visible()
-    for name in ("Web search", "Knowledge base"):
-        expect(menu.get_by_role("button", name=re.compile(name))).to_be_visible()
-    page.screenshot(path=str(shots / "assistant_tools_open.png"))
+    return menu
 
-    # Turn both tools off: the arrow then shows only the chevron (plain chat); turn web search back on.
+
+def tool_box(menu, name: str):
+    return menu.get_by_role("checkbox", name=re.compile(name))
+
+
+def test_assistant_tools_arrow_inside_pill(page: Page, app_server: str, shots: Path,
+                                           console_errors: List[str]) -> None:
+    """The arrow sits inside the Assistant pill (one box) and opens a dropdown under it, like the model menu."""
+    enter_guest(page, app_server)
+    controls = page.locator(".st-key-home_controls")
+    # Nothing opens to the side: no loose Web search / Knowledge base pills in the row.
+    expect(controls.get_by_role("button", name=re.compile("Web search|Knowledge base"))).to_have_count(0)
+    box = visible(page, ".st-key-assistant_box").bounding_box()
+    pill = controls.get_by_role("radio", name="Assistant").bounding_box()
+    arrow = visible(page, ".st-key-assistant_tools button")
+    expect(arrow).to_contain_text("expand_more")
+    a = arrow.bounding_box()
+    for part, b in (("Assistant", pill), ("arrow", a)):  # both parts inside the one box
+        assert b["x"] >= box["x"] - 1 and b["x"] + b["width"] <= box["x"] + box["width"] + 1, f"{part} leaves the box"
+        assert b["y"] >= box["y"] - 1 and b["y"] + b["height"] <= box["y"] + box["height"] + 1, f"{part} leaves the box"
+    assert abs(a["x"] - (pill["x"] + pill["width"])) <= 2, "arrow is not joined to the Assistant label"
+
+    # Picking a tool while Assistant is off switches Assistant on (tools belong to it).
+    menu = open_tools_menu(page)
+    m = menu.bounding_box()
+    assert m["y"] >= a["y"] + a["height"] - 2, "the menu should open below the pill"
+    assert m["width"] <= 420, f"the menu should be compact like the model menu: {m}"
     for name in ("Web search", "Knowledge base"):
-        tool = menu.get_by_role("button", name=re.compile(name))
-        if tool.get_attribute("aria-pressed") == "true" or "Active" in (tool.get_attribute("data-testid") or ""):
-            tool.click()
+        expect(tool_box(menu, name)).to_have_count(1)
+    expect(menu.get_by_text("Searches the web and cites the results")).to_be_visible()
+    page.screenshot(path=str(shots / "assistant_tools_open.png"))
+    was_on = tool_box(menu, "Web search").is_checked()
+    menu.get_by_text("Web search").click()
+    settle(page)
+    expect(controls.get_by_role("radio", name="Assistant")).to_have_attribute("aria-checked", "true")
+    expect(visible(page, "[data-testid='stChatInputTextArea']")).to_have_attribute(
+        "placeholder", re.compile("Message the Assistant"))
+
+    # The boxes follow the choice across reruns; the tooltip names what is on.
+    page.keyboard.press("Escape")
+    menu = open_tools_menu(page)
+    expect(tool_box(menu, "Web search")).to_be_checked(checked=not was_on)
+    for name in ("Web search", "Knowledge base"):  # turn both off: plain chat
+        if tool_box(menu, name).is_checked():
+            menu.get_by_text(name).click()
             settle(page)
     page.keyboard.press("Escape")
-    expect(visible(page, ".st-key-assistant_tools button")).not_to_contain_text("travel_explore")
-    expect(visible(page, ".st-key-assistant_tools button")).not_to_contain_text("database")
-    visible(page, ".st-key-assistant_tools button").click()
-    menu.get_by_role("button", name=re.compile("Web search")).click()
+    menu = open_tools_menu(page)
+    expect(tool_box(menu, "Web search")).not_to_be_checked()
+    expect(tool_box(menu, "Knowledge base")).not_to_be_checked()
+    menu.get_by_text("Knowledge base").click()
     settle(page)
+    expect(tool_box(menu, "Knowledge base")).to_be_checked()
     page.keyboard.press("Escape")
-    expect(visible(page, ".st-key-assistant_tools button")).to_contain_text("travel_explore")
+    assert_no_sideways_scroll(page)
     no_errors(console_errors)
 
 
@@ -322,9 +439,9 @@ def test_ask_bar_in_a_session(page: Page, app_server: str, shots: Path, e2e_acco
     settle(page)
     expect(page.get_by_text("E2E saved answer.")).to_be_visible()
     expect(visible(page, ".st-key-ask_model button")).to_contain_text("Auto")
-    assert_model_in_box(page, "session")
+    assert_model_in_box(page, "session", depth=True)
     controls = page.locator(".st-key-ask_controls")
-    expect(controls.locator("[data-testid='stSelectbox']").filter(has_text="Auto")).to_have_count(0)
+    expect(controls.locator("[data-testid='stSelectbox']")).to_have_count(0)  # no model or depth selectbox
     controls.get_by_role("radio", name="Assistant").click()
     settle(page)
     expect(visible(page, ".st-key-assistant_tools button")).to_be_visible()
