@@ -249,16 +249,10 @@ CSS = f"""
   box-shadow: 0 0 0 1px rgba({SKY}, 0.45), 0 0 14px -2px rgba({LAVENDER}, 0.7), 0 0 18px -4px rgba({SKY}, 0.6);
 }}
 
-/* Top bar pinned to the top-right of the window with a hairline under it (behind the sidebar,
-   leaving room for Streamlit's own menu) */
-.st-key-top_bar {{
-  position: fixed; top: 0; left: 0; right: 0; height: 56px; z-index: 99;
-  padding: 0 3.4rem 0 1.25rem; justify-content: flex-end !important; align-items: center;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(11, 13, 23, 0.55);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 1px 0 rgba({AQUA}, 0.06), 0 8px 24px -16px rgba({SKY}, 0.25);
-}}
+/* Top bar: a right-aligned row at the top of the page, under Streamlit's header, as in the light theme. It used to
+   be pinned (position: fixed) over the header's area, which only worked while the header was transparent: on
+   Streamlit Community Cloud the header shows "Fork" and the GitHub link on a solid background and hid it. */
+.st-key-top_bar {{ justify-content: flex-end !important; align-items: center; }}
 .st-key-top_bar .status-pill {{ border-radius: 8px !important; background: rgba(255, 255, 255, 0.04) !important;
   border: 1px solid rgba(255, 255, 255, 0.10) !important; }}
 .st-key-top_share button {{ border-radius: 8px !important; padding: .3rem .8rem !important; }}
@@ -641,6 +635,11 @@ _MODEL_RIGHT_TOUCH = "calc(85px + 1.5625rem)"
 _TOUCH_EXTRA = "(81px - 3.2575rem)"  # = _MODEL_RIGHT_TOUCH - _MODEL_RIGHT, used inside calc()
 RESPONSIVE_CSS = f"""
 <style>
+/* Home top bar below Streamlit's header (3.75rem high). Phones already get that room as page padding; from 768px
+   the page padding is only the theme's 1rem, so the bar adds the rest. Needed where the header is solid
+   (Streamlit Community Cloud draws "Fork" and the GitHub link on it). */
+@media (min-width: 768px) {{ .st-key-top_bar {{ margin-top: 3.75rem; }} }}
+
 /* Home top bar on tablets and phones: the status pill keeps only the dot and the version and Share becomes an
    icon, so the bar stays one row and clear of the sidebar. */
 @media (max-width: 1023.98px) {{
@@ -668,10 +667,7 @@ RESPONSIVE_CSS = f"""
   {_MAIN} [data-testid="stCaptionContainer"] code {{ font-size: max(.75em, 12px); }}
 
   .status-pill {{ font-size: .875rem !important; padding: .4rem .75rem !important; }}
-  /* Streamlit's header covers the top 53px here, so the dark theme's fixed bar becomes a row under it. */
-  .st-key-top_bar {{ position: static !important; height: auto !important; padding: 0 !important; border: 0 !important;
-    background: none !important; box-shadow: none !important; backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important; flex-wrap: nowrap !important; gap: .25rem !important; }}
+  .st-key-top_bar {{ flex-wrap: nowrap !important; gap: .25rem !important; }}
   .st-key-top_bar [data-testid="stPopoverButton"] {{ min-width: 40px; padding-inline: .5rem !important; }}
 
   /* Ask box: mic and send are 40px here, so the pickers move left of them ({_MODEL_RIGHT_TOUCH}) and grow to

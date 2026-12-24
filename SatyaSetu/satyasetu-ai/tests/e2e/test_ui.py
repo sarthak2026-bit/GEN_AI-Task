@@ -317,6 +317,40 @@ def test_pickers_clear_of_mic_with_other_fonts(page: Page, app_server: str, shot
     no_errors(console_errors)
 
 
+# Streamlit Community Cloud fills the header ("Fork", GitHub link, menu) on a solid background. The home top bar
+# once sat under it in the dark theme (pinned with position: fixed) and could not be seen or clicked there.
+SOLID_HEADER = 'header[data-testid="stHeader"] { background: rgb(128, 0, 128) !important; }'
+TOP_BAR_HITS = """() => {
+  const header = document.querySelector('header[data-testid=stHeader]').getBoundingClientRect();
+  const parts = [['status pill', '.st-key-top_bar .status-pill'], ['bell', '.st-key-top_bell button'],
+                 ['help', '.st-key-top_help button'], ['share', '.st-key-top_share button']];
+  return parts.map(([name, sel]) => {
+    const el = [...document.querySelectorAll(sel)].find(e => e.getBoundingClientRect().width > 0);
+    if (!el) return {name, missing: true};
+    const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {name, top: Math.round(r.top), headerBottom: Math.round(header.bottom), onTop: !!hit && el.contains(hit)};
+  });
+}"""
+
+
+@pytest.mark.parametrize("viewport,theme", [(DESKTOP, "dark"), (DESKTOP, "light"), (MOBILE, "dark")],
+                         ids=["desktop-dark", "desktop-light", "mobile-dark"])
+def test_top_bar_below_a_solid_header(page: Page, app_server: str, shots: Path, console_errors: List[str],
+                                      viewport, theme) -> None:
+    page.set_viewport_size(viewport)
+    page.emulate_media(color_scheme=theme)
+    enter_guest(page, app_server)
+    page.add_style_tag(content=SOLID_HEADER)
+    page.wait_for_timeout(400)
+    for part in page.evaluate(TOP_BAR_HITS):
+        assert not part.get("missing"), f"{theme}: top bar {part['name']} is missing"
+        assert part["top"] >= part["headerBottom"], f"{theme}: top bar {part['name']} starts under the header: {part}"
+        assert part["onTop"], f"{theme}: top bar {part['name']} is covered by another element: {part}"
+    assert_no_sideways_scroll(page)
+    page.screenshot(path=str(shots / f"top_bar_solid_header_{viewport['width']}_{theme}.png"))
+    no_errors(console_errors)
+
+
 def test_no_search_button_assistant_toggles(page: Page, app_server: str, shots: Path,
                                             console_errors: List[str]) -> None:
     """The Search pill is gone; verified Search is the default and Assistant is an on/off pill."""
