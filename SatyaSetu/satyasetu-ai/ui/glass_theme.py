@@ -6,14 +6,19 @@ and #5EEAD4 (aqua), text #FFFFFF with slate #94A3B8 for secondary text.
 Colours live in `.streamlit/config.toml`; this file adds only what config cannot do (glow, blur,
 iridescent edges, pill shapes). Rules are scoped to keyed containers (`.st-key-<key>`); the sidebar
 panel and its resize handle have no key, so they target Streamlit's `stSidebar` and
-`stSidebarResizeHandle` test ids. The styles are injected only in dark mode, so the light theme keeps its
-plain look; both themes get the visible resize grip (`_resize_css`).
+`stSidebarResizeHandle` test ids. The prism styles apply only in dark mode, so the light theme keeps its
+plain look; both themes get the visible resize grip (`_resize_css`). Which set applies is decided in the
+browser (`<html data-ss-theme>`, kept in sync by a small watcher), so switching the theme never leaves the
+other theme's styles behind; see `inject`.
 
 Keys used: home_hero, top_bar, home_controls, ask_box, ask_wrap, ask_pickers, ask_depth, ask_model,assistant_box, assistant_tools, nav_new_chat_on,
 user_card, guest_entry, sso_entry, sso_google, auth_page, auth_card, auth_brand, auth_or.
 """
 
 from __future__ import annotations
+
+import base64
+from pathlib import Path
 
 import streamlit as st
 
@@ -624,12 +629,85 @@ ASK_CSS = _ask_css(dark=True)
 LIGHT_ASK_CSS = _ask_css(dark=False)
 
 
+def _rules(*blocks: str) -> str:
+    """The CSS inside several <style> blocks, as one string of rules."""
+    return "\n".join(b.replace("<style>", "").replace("</style>", "") for b in blocks)
+
+
+def _split_keyframes(css: str) -> tuple:
+    """(css without @keyframes, the @keyframes blocks): keyframes are global and cannot be nested in a rule."""
+    out, frames, i = [], [], 0
+    while (start := css.find("@keyframes", i)) != -1:
+        out.append(css[i:start])
+        depth, j = 0, css.index("{", start)
+        while True:
+            depth += {"{": 1, "}": -1}.get(css[j], 0)
+            j += 1
+            if depth == 0:
+                break
+        frames.append(css[start:j])
+        i = j
+    out.append(css[i:])
+    return "".join(out), "\n".join(frames)
+
+
+def _logo_rule(name: str) -> str:
+    """Show this logo in the sidebar whatever st.logo was given (st.logo takes one image; this follows the theme)."""
+    data = base64.b64encode((Path(__file__).parent / "assets" / name).read_bytes()).decode()
+    return f'\n[data-testid="stSidebarLogo"] {{ content: url("data:image/svg+xml;base64,{data}"); }}\n'
+
+
+_DARK_RULES, _DARK_FRAMES = _split_keyframes(
+    _rules(CSS, RESIZE_CSS, SSO_CSS, AUTH_CSS, VAANI_CSS, ASK_CSS) + _logo_rule("logo_dark.svg"))
+_LIGHT_RULES, _LIGHT_FRAMES = _split_keyframes(
+    _rules(LIGHT_CSS, LIGHT_RESIZE_CSS, LIGHT_SSO_CSS, LIGHT_AUTH_CSS, LIGHT_VAANI_CSS, LIGHT_ASK_CSS)
+    + _logo_rule("logo_light.svg"))
+
+# Keeps <html data-ss-theme> equal to the theme the browser is showing right now. Streamlit sets
+# `color-scheme` on .stApp the moment the theme changes (Settings -> Appearance, or the OS theme with "Use system
+# setting"), with no rerun, so st.context.theme can lag behind; this does not.
+_THEME_WATCH = """<script>
+(() => {
+  const sync = () => {
+    const app = document.querySelector('.stApp');
+    if (!app) return;
+    const theme = getComputedStyle(app).colorScheme.includes('dark') ? 'dark' : 'light';
+    if (document.documentElement.dataset.ssTheme !== theme) document.documentElement.dataset.ssTheme = theme;
+  };
+  sync();
+  if (window.__ssThemeWatch) return;  // one watcher per page, however often the script runs
+  window.__ssThemeWatch = true;
+  let watched = null;
+  const observer = new MutationObserver(sync);
+  setInterval(() => {  // re-attach if Streamlit replaces .stApp; also a cheap fallback check
+    const app = document.querySelector('.stApp');
+    if (app && app !== watched) { observer.disconnect(); observer.observe(app, {attributes: true}); watched = app; }
+    sync();
+  }, 400);
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => requestAnimationFrame(sync));
+})();
+</script>"""
+
+
 def inject() -> None:
-    """Add the prism styles in dark mode (light mode gets only the status pill shape); both get the resize grip,
-    the "Continue with Google" button, the sign-in card, the VaaniSetu hub cards and the ask box's model picker."""
-    dark = st.context.theme.type == "dark"
-    st.html((CSS + RESIZE_CSS + SSO_CSS + AUTH_CSS + VAANI_CSS + ASK_CSS) if dark
-            else (LIGHT_CSS + LIGHT_RESIZE_CSS + LIGHT_SSO_CSS + LIGHT_AUTH_CSS + LIGHT_VAANI_CSS + LIGHT_ASK_CSS))
+    """Add both looks, each switched on by the theme the browser is showing (<html data-ss-theme>): the prism
+    styles in dark mode, the plain light styles in light mode. Both get the resize grip, the "Continue with Google"
+    button, the sign-in card, the VaaniSetu hub cards and the ask box's pickers.
+
+    The choice is made in the browser, not from st.context.theme, which can be stale on a session's first run and
+    right after a theme change until the next rerun: picking CSS from it left dark styles on a light page.
+    Until the watcher has run, the server's guess applies, so the first paint looks as it did before."""
+    guess_dark = st.context.theme.type == "dark"
+    dark_sel = 'html[data-ss-theme="dark"]' + (", html:not([data-ss-theme])" if guess_dark else "")
+    light_sel = 'html[data-ss-theme="light"]' + ("" if guess_dark else ", html:not([data-ss-theme])")
+    # With a script inside, st.html renders as an element (0px high, but the page's gap would still push the
+    # content down), so its container is hidden; styles inside a hidden container still apply.
+    hide_self = ('[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] .ss-theme-watch) '
+                 "{ display: none; }")
+    st.html(f"<style>\n{hide_self}\n{_DARK_FRAMES}\n{_LIGHT_FRAMES}\n"
+            f"{dark_sel} {{\n{_DARK_RULES}\n}}\n{light_sel} {{\n{_LIGHT_RULES}\n}}\n</style>"
+            f'<span class="ss-theme-watch" hidden></span>{_THEME_WATCH}',
+            unsafe_allow_javascript=True)
 
 
 def status_pill(online: bool, version: str, model: str, latency: str) -> None:

@@ -366,6 +366,54 @@ def test_depth_picker_inside_ask_box(page: Page, app_server: str, shots: Path, c
     no_errors(console_errors)
 
 
+THEME_PROBE = """() => {
+  const vis = s => [...document.querySelectorAll(s)].find(e => e.getBoundingClientRect().width > 0);
+  const lum = c => { const [r, g, b] = c.match(/[\\d.]+/g).map(Number); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; };
+  const logo = vis('[data-testid=stSidebarLogo]');
+  return {attr: document.documentElement.dataset.ssTheme,
+          sidebar: lum(getComputedStyle(vis('[data-testid=stSidebar]')).backgroundColor),
+          heading: lum(getComputedStyle(vis('.st-key-home_hero h2')).color),
+          assistant: lum(getComputedStyle(vis('.st-key-assistant_box button p')).color),
+          logo: getComputedStyle(logo).content};  // full data URI: both SVGs start with the same header
+}"""
+
+
+def assert_theme(page: Page, theme: str) -> dict:
+    """Text must contrast with its background: no dark-theme styles left on a light page, or the reverse."""
+    page.wait_for_function(f"document.documentElement.dataset.ssTheme === '{theme}'", timeout=5000)
+    page.wait_for_timeout(300)
+    t = page.evaluate(THEME_PROBE)
+    if theme == "light":
+        assert t["sidebar"] > 0.8, f"light page with a dark sidebar: {t}"
+        assert t["heading"] < 0.35 and t["assistant"] < 0.35, f"light page with light (unreadable) text: {t}"
+    else:
+        assert t["sidebar"] < 0.25, f"dark page with a light sidebar: {t}"
+        assert t["heading"] > 0.8 and t["assistant"] > 0.8, f"dark page with dark (unreadable) text: {t}"
+    return t
+
+
+def test_theme_switch_without_rerun_restyles_everything(page: Page, app_server: str, shots: Path,
+                                                         console_errors: List[str]) -> None:
+    """Switching the theme while the page is open (Settings -> Appearance, or the OS theme) triggers no rerun, so
+    st.context.theme lags behind; the styles must follow the theme the browser shows, both ways, logo included."""
+    page.emulate_media(color_scheme="dark")
+    enter_guest(page, app_server)
+    dark_logo = assert_theme(page, "dark")["logo"]
+    hello_y = visible(page, ".st-key-home_hero h4").bounding_box()["y"]
+
+    page.emulate_media(color_scheme="light")  # live switch: no rerun
+    light_logo = assert_theme(page, "light")["logo"]
+    assert dark_logo.startswith("url(") and dark_logo != light_logo, "the sidebar logo did not change with the theme"
+    page.screenshot(path=str(shots / "theme_dark_to_light.png"))
+
+    page.emulate_media(color_scheme="dark")
+    assert_theme(page, "dark")
+    page.screenshot(path=str(shots / "theme_light_to_dark.png"))
+    # The theme watcher adds no visible element: the page does not move.
+    assert abs(visible(page, ".st-key-home_hero h4").bounding_box()["y"] - hello_y) <= 1
+    no_errors(console_errors)
+
+
 def open_tools_menu(page: Page):
     """Click the arrow inside the Assistant pill; return its dropdown."""
     visible(page, ".st-key-assistant_tools button").click()

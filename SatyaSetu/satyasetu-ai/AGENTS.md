@@ -350,7 +350,7 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 - Tests make **no LLM calls**, so they cost no quota. Do not add an E2E test that asks a question. That belongs
   in a live check with a temp `DATABASE_URL`, reported separately.
 
-**What the suite covers (`tests/e2e/test_ui.py`, 14 tests):**
+**What the suite covers (`tests/e2e/test_ui.py`, 15 tests):**
 
 | Test | Checks |
 |---|---|
@@ -362,6 +362,7 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_no_search_button_assistant_toggles` | No Search pill; verified Search is the default (depth picker shown in the box); Assistant is an on/off pill (on: Assistant placeholder, no depth picker; click again: back to Search) |
 | `test_depth_picker_inside_ask_box` ×2 | Desktop + mobile: search depth ("Quick ⌄") sits **inside** the ask box just left of the model picker, level with it (empty and multi-line), never covers typed text, is gone from the row below; its arrow opens Quick / Pro Search / Deep Research; the pick survives turning Assistant on and off |
 | `test_assistant_tools_arrow_inside_pill` | The tools arrow sits inside the Assistant pill (one box, nothing opens to the side); its dropdown opens below, compact like the model menu, with a checkbox per tool; ticking a tool turns Assistant on; choices survive reruns |
+| `test_theme_switch_without_rerun_restyles_everything` | Switching dark → light → dark while the page is open (no rerun, so `st.context.theme` lags): sidebar, heading, Assistant pill and logo all follow the theme the browser shows, text stays readable, the page does not move |
 | `test_ask_bar_in_a_session` | Seeded saved session (no LLM call): the pinned ask bar has the same in-box depth + model pickers and Assistant arrow, and no selectbox in the row |
 | `test_image_studio_renders` | Page title, no exception, no sideways scroll |
 | `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
@@ -379,6 +380,10 @@ Every test also fails on any **JS console error or uncaught page error**.
   `[role='gridcell']` (`get_by_role` skips hidden elements).
 - To check "no scrollbar", test elements whose `overflow-x` is `auto`/`scroll`. Elements with
   `overflow-x: visible` (like the resize-handle hint) never show one.
+- Theme-specific CSS goes into the dark or light set in `ui/glass_theme.py`. `inject()` switches between them in
+  the browser via `<html data-ss-theme>`. Never pick CSS, colours or images from `st.context.theme.type`: it can
+  be stale on a session's first run and right after a theme change (no rerun happens), which once left dark
+  styles on a light page. Check both themes, and a live switch between them (`page.emulate_media`).
 - Add a test with every new page or flow you build, and update the table above.
 - If a test fails, fix the app, not the assertion. Loosen a check only when the browser shows it was wrong,
   and say why in a comment.
