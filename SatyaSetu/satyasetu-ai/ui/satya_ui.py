@@ -73,14 +73,35 @@ NODES: Dict[str, tuple[str, str]] = {
     "generate": ("Answer writer", ":material/edit_document:"),
     "hallucination_check": ("Hallucination guard", ":material/shield:"),
     "related": ("Follow-up suggester", ":material/lightbulb:"),
-    "fallback": ("Safe fallback", ":material/block:"),
-    "direct_answer": ("Direct answer", ":material/chat:"),
+    "fallback": ("Safe fallback", ":material/block:"),  # only in sessions saved before General AI hand-offs
+    "direct_answer": ("General AI", ":material/auto_awesome:"),
 }
 
 ROUTES = {
     "vectorstore": "Knowledge base",
     "web_search": "Web search",
-    "direct_answer": "Direct answer",
+    "direct_answer": "General AI",
+}
+
+# answer_type -> (badge label, icon, color, help). "general" is never shown as verified.
+ANSWER_BADGES: Dict[str, tuple[str, str, str, str]] = {
+    "verified": ("Verified grounded", ":material/verified:", "green",
+                 "Every claim was checked against your documents and cited inline."),
+    "web": ("Web Search", ":material/travel_explore:", "blue",
+            "Answered from live web results, cited inline and checked against them."),
+    "general": ("General AI", ":material/auto_awesome:", "violet",
+                "Answered from the AI model's general knowledge. Not checked against your documents or the web, "
+                "so it has no citations."),
+    "unverified": ("Not verified", ":material/gpp_maybe:", "orange",
+                   "This answer could not be verified against its sources."),
+}
+
+# general_reason -> small extra badge explaining why General AI answered
+GENERAL_REASON_BADGES: Dict[str, tuple[str, str]] = {
+    "kb_gap": ("Not in your documents", ":material/search_off:"),
+    "kb_unverified": ("Not verified against your documents", ":material/gpp_maybe:"),
+    "web_unavailable": ("Web search unavailable", ":material/cloud_off:"),
+    "web_unverified": ("Web results not verified", ":material/gpp_maybe:"),
 }
 
 # Label shown (with a shimmer) while the node is running.
@@ -97,7 +118,7 @@ RUNNING_LABELS = {
     "hallucination_check": "Verifying every claim against the sources",
     "related": "Suggesting follow-up questions",
     "fallback": "Preparing a safe response",
-    "direct_answer": "Composing a reply",
+    "direct_answer": "Writing a General AI answer",
 }
 
 SUGGESTIONS = {
@@ -505,9 +526,10 @@ def enforce_rate_limit() -> None:
 
 
 def log_query(result: Dict[str, Any], steps: List[Dict[str, Any]]) -> None:
+    general = result["route"] == "direct_answer" or result.get("answer_type") == "general"
     log_usage("search", mode=result.get("mode", "quick"), model=result.get("model", "default"),
               latency_ms=result["latency_ms"], usage=result.get("usage", {}),
-              grounded=bool(result["is_grounded"]) if result["route"] != "direct_answer" else None)
+              grounded=None if general else bool(result["is_grounded"]))
     node_ms: Dict[str, int] = {}
     for s in steps:
         node_ms[s["node"]] = node_ms.get(s["node"], 0) + int(s.get("elapsed_ms") or 0)
@@ -563,7 +585,12 @@ def make_step(node: str, trace: List[Dict[str, Any]], state: Dict[str, Any]) -> 
     elif node == "rewrite_query":
         label = f"Rewrote the query (attempt {state.get('retry_count', 0)})"
     elif node == "web_search":
-        label = f"Web search returned {plural(len(details.get('results', [])), 'source')}"
+        found = len(details.get("results", []))
+        if found:
+            label = f"Web search returned {plural(found, 'source')}"
+        else:
+            label = "Web search was unavailable: handing over to General AI"
+            status = "error"
     elif node == "web_augment":
         label = f"Added {plural(len(details.get('results', [])), 'web source')} to the internal evidence"
     elif node == "generate":
@@ -580,7 +607,12 @@ def make_step(node: str, trace: List[Dict[str, Any]], state: Dict[str, Any]) -> 
         label = "Withheld the answer: not enough verified evidence"
         status = "error"
     elif node == "direct_answer":
-        label = "Answered directly (no retrieval needed)"
+        label = {
+            "kb_gap": "Not in your documents: answered with General AI guidance",
+            "kb_unverified": "Couldn't verify against your documents: answered with General AI guidance",
+            "web_unavailable": "Answered with General AI (live web search unavailable)",
+            "web_unverified": "Couldn't verify the web results: answered with General AI",
+        }.get(details.get("general_reason", ""), "Answered with General AI (no document search needed)")
     else:
         label = entry.get("message", title)
     return {
@@ -608,10 +640,8 @@ def next_node(node: str, state: Dict[str, Any]) -> Optional[str]:
         "plan": "retrieve",
         "retrieve": "grade_documents",
         "rewrite_query": "retrieve",
-        "web_search": "generate",
         "web_augment": "generate",
         "generate": "hallucination_check",
-        "fallback": "related",
     }
     if node in fixed:
         return fixed[node]
@@ -619,9 +649,11 @@ def next_node(node: str, state: Dict[str, Any]) -> Optional[str]:
         return N.decide_route(state)  # type: ignore[arg-type]
     if node == "grade_documents":
         return N.decide_after_grading(state)  # type: ignore[arg-type]
+    if node == "web_search":
+        return N.decide_after_web_search(state)  # type: ignore[arg-type]
     if node == "hallucination_check":
         decision = N.decide_after_hallucination(state)  # type: ignore[arg-type]
-        return {"end": "related", "regenerate": "generate", "fallback": "fallback"}.get(decision)
+        return {"end": "related", "regenerate": "generate", "fallback": "direct_answer"}.get(decision)
     return None  # related, direct_answer -> END
 
 
@@ -881,21 +913,34 @@ def export_markdown(question: str, message: Message) -> str:
     return "\n".join(lines)
 
 
+def answer_kind(result: Dict[str, Any]) -> str:
+    """verified | web | general | unverified. Sessions saved before answer types existed are read from the
+    route and the grounding flag."""
+    kind = result.get("answer_type") or ""
+    if kind in ANSWER_BADGES:
+        return kind
+    if result.get("route") == "direct_answer":
+        return "general"
+    return "verified" if result.get("is_grounded") else "unverified"
+
+
 def render_trust_badges(message: Message) -> None:
     result = message["result"]
-    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-        if result["route"] == "direct_answer":
-            st.badge("Conversational reply", icon=":material/chat:", color="gray")
-        elif result["is_grounded"]:
-            st.badge("Verified grounded", icon=":material/verified:", color="green")
-        else:
-            st.badge("Not verified", icon=":material/gpp_maybe:", color="orange")
+    kind = answer_kind(result)
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", key=f"trust_{message['id']}"):
+        main, main_icon, main_color, main_help = ANSWER_BADGES[kind]
+        st.badge(main, icon=main_icon, color=main_color, help=main_help)
+        reason = GENERAL_REASON_BADGES.get(result.get("general_reason") or "") if kind == "general" else None
+        if reason:
+            st.badge(reason[0], icon=reason[1], color="orange")
         label, icon, _ = MODES.get(result.get("mode", "quick"), MODES["quick"])
         st.badge(label, icon=icon, color="violet")
-        st.badge(ROUTES.get(result["route"], result["route"] or "-"), icon=":material/alt_route:", color="blue")
+        route = ROUTES.get(result["route"], result["route"] or "-")
+        if route.lower() != main.lower():  # "Web search" next to "Web Search" says nothing new
+            st.badge(route, icon=":material/alt_route:", color="blue")
         if result["retry_count"]:
             st.badge(plural(result["retry_count"], "self-correction"), icon=":material/autorenew:", color="orange")
-        if result["web_searched"]:
+        if result["web_searched"] and kind != "web":
             st.badge("Includes web sources", icon=":material/travel_explore:", color="gray")
         if result.get("cached"):
             st.badge("Instant answer (cached)", icon=":material/bolt:", color="green",

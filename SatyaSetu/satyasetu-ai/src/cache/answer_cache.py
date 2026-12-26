@@ -4,7 +4,7 @@ Only answers that are safe to repeat are stored:
   * the first question of a conversation (follow-ups depend on the earlier turns),
   * grounded in the indexed documents (verified by the hallucination check),
   * not using live web results (those go stale),
-  * not a "direct answer" (small talk) route.
+  * not a General AI answer (the "direct answer" route, or a "not in your documents" / unverified hand-off).
 
 The key covers everything that changes the answer: the normalised question, search mode, model, personal
 instructions, document filter and the index fingerprint (``index_version``). Re-indexing therefore makes every old
@@ -69,8 +69,10 @@ def make_key(question: str, *, mode: str, model: Optional[str], instructions: st
 
 
 def cacheable(result: Dict[str, Any], history: Optional[List[Any]]) -> bool:
+    # Only verified knowledge-base answers: never General AI, web, "not in your documents" or unverified replies.
     return (not history and bool(result.get("is_grounded")) and not result.get("web_searched")
-            and result.get("route") != "direct_answer" and bool(result.get("answer")))
+            and result.get("route") != "direct_answer" and result.get("answer_type", "verified") == "verified"
+            and bool(result.get("answer")))
 
 
 def get(key: Optional[str]) -> Optional[Dict[str, Any]]:

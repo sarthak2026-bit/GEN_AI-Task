@@ -299,8 +299,8 @@ _ATTACHMENT_MARK = "--- Attached file:"  # chat_engine.build_messages puts this 
 _CODE_RE = re.compile(
     r"```|^\s*(?:def|class|import|from \S+ import)\s|\bfunction\s*\w*\s*\(|Traceback \(most recent call last\)"
     r"|\bSELECT\b.+\bFROM\b"
-    r"|\b(?:write|debug|fix|refactor|optimi[sz]e|review|explain)\b[^.?!\n]{0,40}\b(?:code|script|function|program"
-    r"|regex|query|bug|class)\b",
+    r"|\b(?:write|debug|fix|refactor|optimi[sz]e|review|explain|implement)\b[^.?!\n]{0,40}\b(?:code|script|function"
+    r"|program|regex|query|bug|class|algorithm|python|java|javascript|typescript|golang|rust|kotlin|c\+\+|sql)(?!\w)",
     re.IGNORECASE | re.MULTILINE,
 )
 

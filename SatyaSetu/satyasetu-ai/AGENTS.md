@@ -39,6 +39,7 @@ the indexer or the benchmark.
 |---|---|
 | `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
+| `tests/test_answer_routing.py` | Unit tests for 3-tier answer routing through the real graph (fake LLM / retriever / DuckDuckGo): verified KB answers, General AI, web failure hand-off, "not in your documents", cache rules |
 | `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones) |
 | `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
 | `requirements-dev.txt` | Dev/test-only deps (pytest, Playwright). Never merged into `requirements.txt` |
@@ -166,34 +167,44 @@ answered every test call, so it took its place in `MODEL_CATALOG`. A profile, te
 ```
 START ─┬─ (thread has history) -> contextualize ─┐
        └─────────────────────────────────────────┴─> router
-router ─┬─ vectorstore, quick       -> retrieve
-        ├─ vectorstore, pro / deep  -> plan -> retrieve
-        ├─ web_search               -> web_search -> generate
-        └─ direct_answer            -> direct_answer -> END
+router ─┬─ Tier 1 vectorstore, quick      -> retrieve
+        ├─ Tier 1 vectorstore, pro / deep -> plan -> retrieve
+        ├─ Tier 2 web_search              -> web_search ─┬─ results   -> generate
+        │                                                └─ 0 / error -> direct_answer (web unavailable note)
+        └─ Tier 3 direct_answer           -> direct_answer (General AI) -> END
 retrieve -> grade_documents ─┬─ >=1 relevant, quick/pro -> generate
                              ├─ >=1 relevant, deep      -> web_augment -> generate
                              ├─ 0 & retry < 2           -> rewrite_query -> retrieve
-                             └─ 0 & retry >= 2          -> web_search -> generate
+                             └─ 0 & retry >= 2          -> direct_answer ("not in your documents" note)
 generate -> hallucination_check ─┬─ grounded                 -> related -> END
                                  ├─ hallucinated & retry < 2 -> generate (strict)
-                                 └─ otherwise                -> fallback -> related -> END
+                                 └─ otherwise                -> direct_answer ("not verified" note)
 ```
+
+**3-tier answers, no dead ends.** There is no "insufficient verified evidence" reply any more: every path ends in
+a real answer. `answer_type` in the result says how it was made and drives the badge: `verified` (Tier 1, checked
+against the documents → **Verified grounded**, the only kind the answer cache stores), `web` (Tier 2, checked
+against web results → **Web Search**) or `general` (Tier 3 → **General AI**, `is_grounded` false, no documents and
+no citations). `general_reason` says why General AI answered: `""` (the router sent it), `kb_gap`, `kb_unverified`,
+`web_unavailable` or `web_unverified`; for the last four the node puts a fixed one-line notice
+(`prompts.py: *_NOTE`) above the answer. A company-specific question the documents don't cover is **not** sent to
+the public web (the web can't know your policy); it gets general guidance under "Not in your documents".
+If the LLM router fails, `heuristic_route()` (keywords) picks the tier. Tests: `tests/test_answer_routing.py`.
 
 | Node | Function (`src/agents/nodes.py`) | Job | Routing task (section 3a) |
 |---|---|---|---|
 | `contextualize` | `contextualize` | Turns a follow-up into a standalone question using thread history | `fast` |
-| `router` | `route_question` | Picks `vectorstore` / `web_search` / `direct_answer` | `fast` |
+| `router` | `route_question` | Picks Tier 1 `vectorstore` (own documents) / Tier 2 `web_search` (live facts) / Tier 3 `direct_answer` (everything else); keyword fallback `heuristic_route` | `fast` |
 | `plan` | `plan_research` | Splits Pro (2-3) / Deep (3-5) questions into sub-queries | `fast` |
 | `retrieve` | `retrieve` | Hybrid search: Qdrant dense + BM25 → RRF (top 12) → cross-encoder (top 4) | no LLM |
 | `grade_documents` | `grade_documents` | One batch call grading all passages for relevance | `fast` |
 | `rewrite_query` | `rewrite_query` | Rewrites the query when nothing relevant was found (max `MAX_RETRIES`=2) | `fast` |
-| `web_search` | `web_search` | DuckDuckGo evidence when the KB can't answer | no LLM |
+| `web_search` | `web_search` | DuckDuckGo evidence for live questions; 0 results / error / rate limit → `direct_answer` with a notice | no LLM |
 | `web_augment` | `web_augment` | Adds trusted web sources in Deep mode | no LLM |
 | `generate` | `generate` | Writes the answer with numbered `[n]` citations | `rag` (`long` in Deep Research, or by itself for long input) |
 | `hallucination_check` | `check_hallucination` | Groundedness + answer relevance check | `rag` (`long` by itself for long evidence) |
 | `related` | `suggest_related` | Three follow-up questions | `fast` |
-| `fallback` | `fallback` | Safe "insufficient verified evidence" answer | no LLM |
-| `direct_answer` | `direct_answer` | Greetings / general questions without retrieval | `fast` |
+| `direct_answer` | `direct_answer` | **General AI**: full markdown answer in the user's language, with the thread's history, no retrieval and no citations; also the no-dead-end hand-off (with a one-line notice) | `rag` (`general_task`: `translate` for Indian scripts / translation, `long` in Deep Research; coding moves to `long` by itself) |
 
 `fast=True` in `call_llm_json(...)` / `get_llm(fast=True)` = the `fast` chain; `task=...` picks another chain.
 A model picked by the user goes first in every chain (section 3a).
@@ -213,8 +224,9 @@ error) moves the call to the next model. Nothing crashes for the user unless eve
 | `TASK_LONG` | Input over `LONG_CONTEXT_CHARS` (12,000) chars, 2+ attached files, coding requests, Deep Research `generate` | `gemini-helium` (1M context) → `gpt-oss-120b` → `gemini-3.5-flash-lite` |
 
 `TASK_RAG` moves to `TASK_LONG` **by itself** per call (`classify_task`): long input, several `--- Attached file:`
-blocks, or code (code fences, tracebacks, `def` / `class` / `import` lines, "write / debug / fix … code / script /
-function / regex / query"). Everyday words such as "class of employees" do not count as code. Other tasks keep
+blocks, or code (code fences, tracebacks, `def` / `class` / `import` lines, "write / debug / fix / implement … code /
+script / function / regex / query / algorithm / Python / Java / SQL …"). Everyday words such as "class of employees"
+do not count as code. Other tasks keep
 their chain. `LLM_PROVIDER=gemini` moves Google models to the front of every chain.
 
 **Manual picks.** A model chosen in the picker (or a teammate / automation / voice persona model) goes **first**,
@@ -351,7 +363,7 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 - Tests make **no LLM calls**, so they cost no quota. Do not add an E2E test that asks a question. That belongs
   in a live check with a temp `DATABASE_URL`, reported separately.
 
-**What the suite covers (`tests/e2e/test_ui.py`, 24 tests):**
+**What the suite covers (`tests/e2e/test_ui.py`, 25 tests):**
 
 | Test | Checks |
 |---|---|
@@ -367,6 +379,7 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_assistant_tools_arrow_inside_pill` | The tools arrow sits inside the Assistant pill (one box, nothing opens to the side); its dropdown opens below, compact like the model menu, with a checkbox per tool; ticking a tool turns Assistant on; choices survive reruns |
 | `test_theme_switch_without_rerun_restyles_everything` | Switching dark → light → dark while the page is open (no rerun, so `st.context.theme` lags): sidebar, heading, Assistant pill and logo all follow the theme the browser shows, text stays readable, the page does not move |
 | `test_ask_bar_in_a_session` | Seeded saved session (no LLM call): the pinned ask bar has the same in-box depth + model pickers and Assistant arrow, and no selectbox in the row |
+| `test_answer_tier_badges` | Seeded Search session with one answer per tier (no LLM call): **Verified grounded** / **Web Search** / **General AI** badges (+ "Not in your documents", "Web search unavailable"), General AI answers show 0 sources, no "insufficient evidence" text |
 | `test_image_studio_renders` | Page title, no exception, no sideways scroll |
 | `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
 

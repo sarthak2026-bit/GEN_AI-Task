@@ -39,4 +39,45 @@ thread["messages"] = [
      "result": {"question": question, "documents": [], "citations": [], "mode": "assistant", "model": None}},
 ]
 library.UserLibrary(user["id"]).save_thread(thread)
+
+
+# One saved Search session with an answer of every tier (no LLM call), for the trust-badge test.
+def search_answer(question: str, content: str, **result) -> list:
+    base = {"question": question, "standalone_question": question, "mode": "quick", "model": None,
+            "documents": [], "citations": [], "related_questions": [], "sub_queries": [], "retry_count": 0,
+            "is_grounded": False, "web_searched": False, "answer_type": "general", "general_reason": "",
+            "route": "direct_answer", "latency_ms": 900, "usage": {}, "trace": []}
+    return [{"id": library.new_id(), "role": "user", "content": question},
+            {"id": library.new_id(), "role": "assistant", "kind": "search", "content": content,
+             "result": {**base, **result}, "steps": [], "seconds": 0.9}]
+
+
+leave_doc = {"id": "hr-1", "content": "Full-time employees get 24 days of paid annual leave per year.",
+             "metadata": {"source": "hr_leave_policy.pdf", "page": 2}, "scores": {"rerank": 6.1, "rrf": 0.03}}
+web_doc = {"id": "web-0", "content": "The repo rate was kept unchanged at the latest policy meeting.",
+           "metadata": {"type": "web", "source": "rbi.org.in", "domain": "rbi.org.in", "url": "https://rbi.org.in/",
+                        "title": "RBI policy", "page": None}, "scores": {}}
+cite = lambda doc, kind: {"index": 1, "type": kind, "source": doc["metadata"]["source"],  # noqa: E731
+                          "page": doc["metadata"]["page"], "url": doc["metadata"].get("url"), "trust": "Web",
+                          "snippet": doc["content"]}
+tiers = library.new_thread()
+tiers["messages"] = (
+    search_answer("E2E tiers: annual leave policy", "E2E verified: employees get **24 days** of leave [1].",
+                  route="vectorstore", answer_type="verified", is_grounded=True, documents=[leave_doc],
+                  citations=[cite(leave_doc, "document")])
+    + search_answer("E2E tiers: repo rate today", "E2E web: the repo rate is unchanged [1].",
+                    route="web_search", answer_type="web", is_grounded=True, web_searched=True,
+                    documents=[web_doc], citations=[cite(web_doc, "web")])
+    + search_answer("E2E tiers: explain RAG simply", "E2E general: RAG = retrieval + generation.")
+    + search_answer("E2E tiers: Mars travel policy",
+                    "> **Not in your documents:** the uploaded documents don't mention this specific policy or "
+                    "topic.\n\n**General guidance**\n\nE2E gap: travel policies usually cover approvals.",
+                    route="vectorstore", general_reason="kb_gap")
+    + search_answer("E2E tiers: news today",
+                    "> Live web search was unavailable; answering from general AI knowledge — please "
+                    "double-check time-sensitive facts.\n\nE2E web down: general answer.",
+                    route="web_search", general_reason="web_unavailable")
+)
+tiers["title"] = "E2E answer tiers"
+library.UserLibrary(user["id"]).save_thread(tiers)
 print("seeded", user["username"])

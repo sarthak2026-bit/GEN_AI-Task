@@ -87,22 +87,31 @@ flowchart TD
     Q([User question]) -- "follow-up in a thread" --> M[🧵 Thread memory<br/>standalone question]
     Q -- "new thread" --> R{🧭 Query Router}
     M --> R
-    R -- direct_answer --> D[💬 Direct Answer] --> E([END])
-    R -- web_search --> W[🌐 Web Search<br/>DuckDuckGo]
-    R -- "vectorstore · Pro / Deep" --> P[🗺️ Research Planner<br/>2-5 sub-queries]
-    R -- "vectorstore · Quick" --> RT
+    R -- "Tier 3 · direct_answer" --> D[✨ General AI<br/>auto-routed model, no citations] --> E([END])
+    R -- "Tier 2 · web_search" --> W[🌐 Web Search<br/>DuckDuckGo]
+    R -- "Tier 1 · vectorstore · Pro / Deep" --> P[🗺️ Research Planner<br/>2-5 sub-queries]
+    R -- "Tier 1 · vectorstore · Quick" --> RT
     P --> RT[🔎 Hybrid Retrieve<br/>Qdrant dense + BM25 per query<br/>RRF → Cross-Encoder]
     RT --> G{⚖️ Evidence Grader<br/>one batch call}
     G -- "≥1 relevant · Quick / Pro" --> GEN[🧠 Answer Writer<br/>numbered citations]
     G -- "≥1 relevant · Deep" --> WA[🌐 Web Research<br/>adds trusted web sources] --> GEN
     G -- "0 relevant & retry < 2" --> RW[✍️ Query Rewriter<br/>retry_count + 1] --> RT
-    G -- "0 relevant & retry ≥ 2" --> W
-    W --> GEN
+    G -- "0 relevant & retry ≥ 2<br/>'not in your documents'" --> D
+    W -- results --> GEN
+    W -- "0 results / error<br/>'web search unavailable'" --> D
     GEN --> H{🛡️ Hallucination &<br/>Answer Grader}
     H -- grounded --> REL[💡 Related Questions] --> E
     H -- "hallucinated & retry < 2" --> GEN
-    H -- otherwise --> F[🚧 Safe Fallback<br/>insufficient verified evidence] --> REL
+    H -- "otherwise<br/>'not verified'" --> D
 ```
+
+**3-tier answers, no dead ends.** Tier 1 (`vectorstore`) answers questions about your own documents with
+inline citations and the **Verified grounded** badge. Tier 2 (`web_search`) answers live / current questions from
+DuckDuckGo with web citations and the **Web Search** badge. Tier 3 (`direct_answer`) answers everything else
+(explanations, coding, writing, career advice, Hindi / Hinglish chat) straight from the auto-routed model with the
+**General AI** badge and no citations. When the documents don't cover a question, web search is unavailable or an
+answer can't be verified, the General AI writer still answers, after a one-line notice saying so. General AI
+answers are never labelled grounded and never cached.
 
 ```
 satyasetu-ai/

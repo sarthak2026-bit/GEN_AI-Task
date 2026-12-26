@@ -573,6 +573,48 @@ def test_ask_bar_in_a_session(page: Page, app_server: str, shots: Path, e2e_acco
     no_errors(console_errors)
 
 
+def test_answer_tier_badges(page: Page, app_server: str, shots: Path, e2e_account: Dict[str, str],
+                            console_errors: List[str]) -> None:
+    """A seeded Search session with one answer per tier (no LLM call): each answer gets its honest badge,
+    General AI answers carry no sources or citations, and nothing shows the old "insufficient evidence" wall."""
+    sign_in(page, app_server, e2e_account)
+    page.locator(SIDEBAR).get_by_role("button", name="E2E answer tiers").click()
+    settle(page)
+    main = page.locator("[data-testid='stMain']")
+    expect(main.get_by_text("E2E web down: general answer.")).to_be_visible(timeout=TIMEOUT)
+
+    rows = main.locator("[class*='st-key-trust_']")
+    expect(rows).to_have_count(5)
+    # (must show, must not show) per answer, in the seeded order
+    expected = [
+        (["Verified grounded", "Quick", "Knowledge base"], ["General AI", "Not verified"]),
+        (["Web Search", "Quick"], ["Verified grounded", "General AI", "Not verified", "Includes web sources"]),
+        (["General AI", "Quick"], ["Verified grounded", "Not verified", "Not in your documents", "Knowledge base"]),
+        (["General AI", "Not in your documents", "Knowledge base"], ["Verified grounded", "Not verified"]),
+        (["General AI", "Web search unavailable"], ["Verified grounded", "Not verified", "Web Search"]),
+    ]
+    for i, (shown, hidden) in enumerate(expected):
+        text = rows.nth(i).inner_text()
+        for label in shown:
+            assert label in text, f"answer {i + 1}: badge {label!r} missing in {text!r}"
+        for label in hidden:
+            assert label not in text, f"answer {i + 1}: badge {label!r} must not show in {text!r}"
+
+    # Only the two checked answers have sources; General AI answers show none (no fake citations).
+    tabs = main.get_by_role("tab")
+    expect(tabs.filter(has_text=re.compile(r"Sources · 1$"))).to_have_count(2)
+    expect(tabs.filter(has_text=re.compile(r"Sources · 0$"))).to_have_count(3)
+    expect(main.get_by_text("Live web search was unavailable; answering from general AI knowledge")).to_be_visible()
+    expect(main.get_by_text("the uploaded documents don't mention this specific policy", exact=False)).to_be_visible()
+    expect(main.get_by_text(re.compile("could not find sufficient verified evidence", re.I))).to_have_count(0)
+    expect(main.locator("[data-testid='stException']")).to_have_count(0)
+    assert_no_sideways_scroll(page)
+    page.screenshot(path=str(shots / "answer_tiers.png"), full_page=True)
+    rows.nth(3).scroll_into_view_if_needed()  # the General AI answers sit below the fold
+    page.screenshot(path=str(shots / "answer_tiers_general.png"))
+    no_errors(console_errors)
+
+
 # --- Image Studio and Usage -----------------------------------------------------------------------------
 
 def test_image_studio_renders(page: Page, app_server: str, shots: Path, console_errors: List[str]) -> None:

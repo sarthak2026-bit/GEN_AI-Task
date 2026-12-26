@@ -62,6 +62,8 @@ class AskResponse(BaseModel):
     retry_count: int
     is_grounded: bool
     web_searched: bool
+    answer_type: str = ""      # verified (knowledge base) | web (web search) | general (General AI)
+    general_reason: str = ""   # why General AI answered: kb_gap | kb_unverified | web_unavailable | web_unverified
     latency_ms: int
     trace: Optional[List[Dict[str, Any]]] = None
     documents: Optional[List[Dict[str, Any]]] = None
@@ -141,6 +143,8 @@ async def ask(request: AskRequest) -> AskResponse:
         retry_count=result["retry_count"],
         is_grounded=result["is_grounded"],
         web_searched=result["web_searched"],
+        answer_type=result.get("answer_type", ""),
+        general_reason=result.get("general_reason", ""),
         latency_ms=result["latency_ms"],
         trace=result["trace"] if request.include_trace else None,
         documents=result["documents"] if request.include_documents else None,

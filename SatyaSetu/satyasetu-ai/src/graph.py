@@ -1,18 +1,19 @@
-"""SatyaSetu AI - compiled LangGraph StateGraph.
+"""SatyaSetu AI - compiled LangGraph StateGraph (3-tier routing, no dead ends).
 
     START ─┬─ (thread has history) -> contextualize ─┐
            └─────────────────────────────────────────┴─> router
-    router ─┬─ vectorstore, quick       -> retrieve
-            ├─ vectorstore, pro / deep  -> plan -> retrieve        (multi-query search)
-            ├─ web_search               -> web_search -> generate
-            └─ direct_answer            -> direct_answer -> END
+    router ─┬─ Tier 1 vectorstore, quick      -> retrieve
+            ├─ Tier 1 vectorstore, pro / deep -> plan -> retrieve        (multi-query search)
+            ├─ Tier 2 web_search              -> web_search ─┬─ results    -> generate
+            │                                                └─ 0 / error  -> direct_answer (web unavailable note)
+            └─ Tier 3 direct_answer           -> direct_answer (General AI) -> END
     retrieve -> grade_documents ─┬─ >=1 relevant, quick/pro -> generate
                                  ├─ >=1 relevant, deep      -> web_augment -> generate
                                  ├─ 0 & retry < 2           -> rewrite_query -> retrieve
-                                 └─ 0 & retry >= 2          -> web_search -> generate
-    generate -> hallucination_check ─┬─ grounded                 -> related -> END
+                                 └─ 0 & retry >= 2          -> direct_answer ("not in your documents" note)
+    generate -> hallucination_check ─┬─ grounded                 -> related -> END   (Verified grounded / Web Search)
                                      ├─ hallucinated & retry < 2 -> generate (strict, retry+1)
-                                     └─ otherwise                -> fallback -> related -> END
+                                     └─ otherwise                -> direct_answer ("not verified" note)
 """
 
 from __future__ import annotations
@@ -44,8 +45,7 @@ def build_graph():
     graph.add_node("generate", N.generate)
     graph.add_node("hallucination_check", N.check_hallucination)
     graph.add_node("related", N.suggest_related)
-    graph.add_node("fallback", N.fallback)
-    graph.add_node("direct_answer", N.direct_answer)
+    graph.add_node("direct_answer", N.direct_answer)  # General AI (Tier 3 and every no-dead-end hand-off)
 
     graph.add_conditional_edges(START, N.decide_start, {"contextualize": "contextualize", "router": "router"})
     graph.add_edge("contextualize", "router")
@@ -59,18 +59,19 @@ def build_graph():
     graph.add_conditional_edges(
         "grade_documents",
         N.decide_after_grading,
-        {"generate": "generate", "web_augment": "web_augment", "rewrite_query": "rewrite_query", "web_search": "web_search"},
+        {"generate": "generate", "web_augment": "web_augment", "rewrite_query": "rewrite_query",
+         "direct_answer": "direct_answer"},
     )
     graph.add_edge("rewrite_query", "retrieve")
-    graph.add_edge("web_search", "generate")
+    graph.add_conditional_edges(
+        "web_search", N.decide_after_web_search, {"generate": "generate", "direct_answer": "direct_answer"})
     graph.add_edge("web_augment", "generate")
     graph.add_edge("generate", "hallucination_check")
     graph.add_conditional_edges(
         "hallucination_check",
         N.decide_after_hallucination,
-        {"end": "related", "regenerate": "generate", "fallback": "fallback"},
+        {"end": "related", "regenerate": "generate", "fallback": "direct_answer"},
     )
-    graph.add_edge("fallback", "related")
     graph.add_edge("related", END)
     graph.add_edge("direct_answer", END)
     return graph.compile()
@@ -99,6 +100,8 @@ def _result(state: Dict[str, Any], started: float, usage: Optional[Dict[str, int
         "is_grounded": state.get("is_grounded", False),
         "answer_relevant": state.get("answer_relevant", False),
         "web_searched": state.get("web_searched", False),
+        "answer_type": state.get("answer_type", ""),        # verified | web | general
+        "general_reason": state.get("general_reason", ""),  # kb_gap | kb_unverified | web_unavailable | ...
         "documents": state.get("documents", []),
         "trace": state.get("trace", []),
         "routing": list((usage or {}).get("routing") or []),  # e.g. "Auto → gpt-oss-20b (fast/control task)"

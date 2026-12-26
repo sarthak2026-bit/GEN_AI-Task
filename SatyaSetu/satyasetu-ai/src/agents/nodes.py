@@ -7,6 +7,11 @@ Every node:
 
 Answer-engine behaviour:
   * Thread memory  - `contextualize` rewrites follow-ups into standalone questions.
+  * 3-tier routing - Tier 1 `vectorstore` (strict, cited, verified answers from the organisation's documents),
+                     Tier 2 `web_search` (live web, cited), Tier 3 `direct_answer` (General AI: general knowledge,
+                     coding, writing, career, chat). No dead ends: when the documents don't cover a question, the
+                     web is unavailable, or an answer cannot be verified, the General AI writer answers with an
+                     honest one-line notice and the answer is labelled "General AI", never "Verified grounded".
   * Search modes   - quick (single hybrid search), pro (planner -> multi-query search),
                      deep (multi-query search + web augmentation + structured report).
   * Citations      - numbered sources [1], [2] mapped back to documents with trust labels.
@@ -18,14 +23,16 @@ import json
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from src.agents import prompts as P
 from src.agents.state import AgentState
-from src.config import TASK_LONG, drain_route_notes, get_llm, get_settings, record_usage
+from src.config import (TASK_LONG, TASK_RAG, TASK_TRANSLATE, drain_route_notes, get_llm, get_settings,
+                        record_usage)
 from src.retrieval.hybrid_retriever import get_retriever
 
 logger = logging.getLogger("satyasetu.agents")
@@ -33,6 +40,34 @@ logger = logging.getLogger("satyasetu.agents")
 MAX_CHUNK_CHARS_FOR_GRADER = 1200
 EVIDENCE_PER_MODE = {"quick": None, "pro": 6, "deep": 8}  # None -> settings.rerank_top_k
 SUB_QUERIES_PER_MODE = {"pro": (2, 3), "deep": (3, 5)}
+
+ROUTES = ("vectorstore", "web_search", "direct_answer")
+ROUTE_ALIASES = {"general_ai": "direct_answer", "general": "direct_answer", "direct": "direct_answer",
+                 "web": "web_search", "kb": "vectorstore", "knowledge_base": "vectorstore"}
+GENERAL_NOTES = {"kb_gap": P.KB_GAP_NOTE, "kb_unverified": P.KB_UNVERIFIED_NOTE,
+                 "web_unavailable": P.WEB_UNAVAILABLE_NOTE, "web_unverified": P.WEB_UNVERIFIED_NOTE}
+GENERAL_HISTORY_TURNS = 4
+GENERAL_HISTORY_CHARS = 1500
+
+# Keyword router, used only when the LLM router fails or returns nothing usable.
+_KB_HINT_RE = re.compile(
+    r"\b(?:polic(?:y|ies)|sops?|handbook|leave|payroll|reimburse\w*|appraisal|notice period|code of conduct"
+    r"|compliance|kyc|aml|incident report\w*|access control|data retention|benefits?|employees?|hr"
+    r"|our (?:company|organi[sz]ation|team|rules?|process)|my (?:company|organi[sz]ation|employer)"
+    r"|company'?s|internal|uploaded|attached|this (?:pdf|document|file|resume|cv)|the (?:pdf|document|resume)"
+    r"|resume|contract)\b",
+    re.IGNORECASE,
+)
+_LIVE_HINT_RE = re.compile(
+    r"\b(?:today|tonight|yesterday|tomorrow|latest|current(?:ly)?|right now|news|headlines?|this (?:week|month|year)"
+    r"|live|score|weather|stock price|share price|price of|exchange rate|election results?|recent(?:ly)?|breaking"
+    r"|trending|aaj|abhi|20[2-9]\d)\b",
+    re.IGNORECASE,
+)
+# Indian scripts (Devanagari .. Malayalam) or an explicit translation request -> the translation chain.
+_REGIONAL_RE = re.compile(r"[ऀ-ൿ]|\btranslat\w*\b|\banuvad\b|\b(?:in|into|mein|me) (?:hindi|bengali|bangla"
+                          r"|marathi|tamil|telugu|kannada|malayalam|gujarati|punjabi|odia|bhojpuri|maithili)\b",
+                          re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +177,29 @@ def _yes(value: Any) -> Optional[bool]:
 def _question(state: AgentState) -> str:
     """The question the agents work on: the standalone form when thread memory rewrote it."""
     return state.get("standalone_question") or state["question"]
+
+
+def heuristic_route(question: str, has_documents: bool = False) -> str:
+    """Keyword fallback for the router (used only when the LLM router fails): organisation documents ->
+    vectorstore, live / current facts -> web_search, everything else -> direct_answer (General AI)."""
+    if _KB_HINT_RE.search(question or ""):
+        return "vectorstore"
+    if _LIVE_HINT_RE.search(question or ""):
+        return "web_search"
+    if has_documents and re.search(r"\b(?:this|these|it|summari[sz]e|document|file|pdf)\b", question or "", re.I):
+        return "vectorstore"
+    return "direct_answer"
+
+
+def general_task(question: str, mode: str = "quick") -> str:
+    """Routing task for a General AI answer: Deep Research -> long-context chain (gemini-helium first),
+    translation / Indian-script messages -> translation chain (gemini-3.5-flash-lite first), everything else ->
+    the standard chain (gpt-oss-120b first), which moves coding and long input to gemini-helium by itself."""
+    if mode == "deep":
+        return TASK_LONG
+    if _REGIONAL_RE.search(question or ""):
+        return TASK_TRANSLATE
+    return TASK_RAG
 
 
 def trust_label(meta: Dict[str, Any]) -> str:
@@ -277,15 +335,20 @@ def contextualize(state: AgentState) -> Dict[str, Any]:
 def route_question(state: AgentState) -> Dict[str, Any]:
     t0 = time.perf_counter()
     question = _question(state)
+    has_documents = bool(state.get("source_filter"))
     try:
-        parsed, raw = call_llm_json(P.ROUTER_SYSTEM, P.ROUTER_USER.format(question=question), fast=True)
-        route = str((parsed or {}).get("datasource", "")).strip().lower()
+        parsed, raw = call_llm_json(
+            P.ROUTER_SYSTEM, P.ROUTER_USER.format(question=question, attached="yes" if has_documents else "no"),
+            fast=True)
+        route = str((parsed or {}).get("datasource", "")).strip().lower().replace(" ", "_")
+        route = ROUTE_ALIASES.get(route, route)
         reasoning = (parsed or {}).get("reasoning", "")
-        if route not in {"vectorstore", "web_search", "direct_answer"}:
-            reasoning = f"Unparseable router output; defaulting to vectorstore. Raw: {raw[:120]}"
-            route = "vectorstore"
+        if route not in ROUTES:
+            route = heuristic_route(question, has_documents)
+            reasoning = f"Unparseable router output; keyword router picked '{route}'. Raw: {raw[:120]}"
     except Exception as exc:
-        route, reasoning = "vectorstore", f"Router error ({exc.__class__.__name__}: {exc}); defaulting to vectorstore."
+        route = heuristic_route(question, has_documents)
+        reasoning = f"Router error ({exc.__class__.__name__}: {exc}); keyword router picked '{route}'."
     return {
         "route": route,
         "rewritten_question": question,
@@ -400,7 +463,10 @@ def rewrite_query(state: AgentState) -> Dict[str, Any]:
 
 
 def web_search(state: AgentState) -> Dict[str, Any]:
-    """Web as the evidence source (external questions, or after retrieval retries are exhausted)."""
+    """Tier 2: live web evidence for current / time-sensitive questions.
+
+    With no usable result (0 hits, an error or a rate limit, common for DuckDuckGo on cloud hosts) the question
+    goes to the General AI writer with an honest notice, never to an "insufficient evidence" refusal."""
     t0 = time.perf_counter()
     query = _question(state)
     docs: List[Dict[str, Any]] = []
@@ -410,12 +476,13 @@ def web_search(state: AgentState) -> Dict[str, Any]:
     except Exception as exc:
         msg = f"Web search failed: {exc.__class__.__name__}: {exc}"
         logger.warning(msg)
-    return {
-        "documents": docs,
-        "web_searched": True,
-        "trace": [_trace("web_search", msg, t0, query=query,
-                         results=[f"{citation_tag(d)} ({trust_label(d['metadata'])})" for d in docs])],
-    }
+    update: Dict[str, Any] = {"documents": docs, "web_searched": bool(docs)}
+    if not docs:
+        update["general_reason"] = "web_unavailable"
+        msg += " -> answering with General AI"
+    update["trace"] = [_trace("web_search", msg, t0, query=query,
+                              results=[f"{citation_tag(d)} ({trust_label(d['metadata'])})" for d in docs])]
+    return update
 
 
 def web_augment(state: AgentState) -> Dict[str, Any]:
@@ -487,12 +554,16 @@ def check_hallucination(state: AgentState) -> Dict[str, Any]:
     retry = state.get("retry_count", 0)
     max_retries = get_settings().max_retries
 
+    unverified_reason = "web_unverified" if state.get("route") == "web_search" else "kb_unverified"
+
     if not docs or answer == P.FALLBACK_ANSWER:
         return {
             "is_grounded": False,
             "answer_relevant": False,
             "hallucination_decision": "fallback",
-            "trace": [_trace("hallucination_check", "No evidence to verify against -> safe fallback", t0,
+            "general_reason": unverified_reason if docs else ("web_unavailable" if state.get("route") == "web_search"
+                                                              else "kb_gap"),
+            "trace": [_trace("hallucination_check", "No verifiable answer -> General AI answer with a notice", t0,
                              unsupported_claims=[])],
         }
 
@@ -513,14 +584,15 @@ def check_hallucination(state: AgentState) -> Dict[str, Any]:
 
     update: Dict[str, Any] = {"is_grounded": bool(grounded), "answer_relevant": bool(relevant)}
     if grounded:
-        update["hallucination_decision"] = "end"
+        all_web = all(d.get("metadata", {}).get("type") == "web" for d in docs)
+        update.update(hallucination_decision="end", answer_type="web" if all_web else "verified", general_reason="")
         msg = f"Answer verified as grounded (answers question: {'yes' if relevant else 'no'})"
     elif retry < max_retries:
         update.update(hallucination_decision="regenerate", retry_count=retry + 1, strict_mode=True)
         msg = f"Hallucination detected -> regenerating with strict grounding (retry {retry + 1}/{max_retries})"
     else:
-        update["hallucination_decision"] = "fallback"
-        msg = "Hallucination persists and retry budget exhausted -> safe fallback"
+        update.update(hallucination_decision="fallback", general_reason=unverified_reason)
+        msg = "Hallucination persists and retry budget exhausted -> General AI answer with a notice"
     update["trace"] = [
         _trace("hallucination_check", msg, t0, grounded=bool(grounded), answers_question=relevant,
                unsupported_claims=unsupported, reasoning=reasoning)
@@ -550,29 +622,71 @@ def suggest_related(state: AgentState) -> Dict[str, Any]:
     return {"related_questions": questions[:3], "trace": [_trace("related", msg, t0, questions=questions[:3])]}
 
 
-def fallback(state: AgentState) -> Dict[str, Any]:
-    return {
-        "generation": P.FALLBACK_ANSWER,
-        "citations": [],
-        "is_grounded": False,
-        "trace": [_trace("fallback", "Returned safe fallback: insufficient verified evidence.")],
-    }
+def general_reason(state: AgentState) -> str:
+    """Why the General AI writer is answering ("" = the router sent the question here)."""
+    reason = state.get("general_reason") or ""
+    if not reason and state.get("route") == "vectorstore":  # retrieval retries exhausted: the documents lack it
+        reason = "kb_gap"
+    return reason
+
+
+def general_messages(state: AgentState, reason: str) -> list:
+    """System prompt + the thread's earlier turns + the question as typed (so follow-ups keep their context)."""
+    system = P.GENERAL_SYSTEM.format(today=datetime.now().strftime("%A, %d %B %Y"))
+    if reason.startswith("kb_"):
+        system += P.GENERAL_KB_GAP_ADDENDUM
+    elif reason.startswith("web_"):
+        system += P.GENERAL_WEB_ADDENDUM
+    if state.get("space_instructions"):
+        system += P.GENERAL_SPACE_ADDENDUM.format(instructions=state["space_instructions"][:1500])
+    messages: list = [SystemMessage(content=system)]
+    for turn in (state.get("chat_history") or [])[-GENERAL_HISTORY_TURNS:]:
+        if turn.get("question"):
+            messages.append(HumanMessage(content=str(turn["question"])[:GENERAL_HISTORY_CHARS]))
+        if turn.get("answer"):
+            messages.append(AIMessage(content=str(turn["answer"])[:GENERAL_HISTORY_CHARS]))
+    messages.append(HumanMessage(content=state["question"]))
+    return messages
 
 
 def direct_answer(state: AgentState) -> Dict[str, Any]:
+    """Tier 3, General AI: a full answer from the auto-routed model, with no retrieval and no citations.
+
+    Reached when the router picks it (general knowledge, coding, writing, career, chat), and as the no-dead-end
+    path when the documents don't cover a question, the web is unavailable or an answer could not be verified.
+    Then a one-line notice comes first. Never labelled as grounded, and never cached."""
     t0 = time.perf_counter()
+    reason = general_reason(state)
+    task = general_task(state["question"], state.get("mode", "quick"))
     try:
-        parsed, raw = call_llm_json(P.DIRECT_SYSTEM, P.DIRECT_USER.format(question=state["question"]), temperature=0.3, fast=True)
-        answer = str((parsed or {}).get("answer", "")).strip() or raw.strip()
+        response = get_llm(temperature=0.4, task=task).invoke(general_messages(state, reason))
+        record_usage(response)
+        body = _message_text(response).strip()
+        failed = not body
+        msg = "Answered with General AI" + (f" ({reason.replace('_', ' ')})" if reason else "")
     except Exception as exc:
-        answer = ("Namaste! I am SatyaSetu AI. Ask me anything about your enterprise policies and SOPs, "
-                  "and I will answer with verified citations.")
-        logger.warning("Direct answer failed: %s", exc)
+        body, failed = "", True
+        msg = f"General AI answer failed: {exc.__class__.__name__}: {exc}"
+        logger.warning(msg)
+    if failed:
+        answer = P.MODELS_BUSY_ANSWER
+    else:
+        parts = []
+        if reason in GENERAL_NOTES:
+            parts.append(GENERAL_NOTES[reason])
+        if reason.startswith("kb_"):
+            parts.append(P.GENERAL_GUIDANCE_HEADING)
+        answer = "\n\n".join(parts + [body])
     return {
         "generation": answer,
         "citations": [],
-        "is_grounded": True,
-        "trace": [_trace("direct_answer", "Answered directly (no retrieval needed)", t0)],
+        "documents": [],  # nothing was verified against sources: show none, so no citation can look real
+        "is_grounded": False,
+        "answer_relevant": not failed,
+        "web_searched": False,
+        "answer_type": "general",
+        "general_reason": reason,
+        "trace": [_trace("direct_answer", msg, t0, general_reason=reason, task=task)],
     }
 
 
@@ -596,8 +710,13 @@ def decide_after_grading(state: AgentState) -> str:
         return "web_augment" if state.get("mode") == "deep" else "generate"
     if state.get("retry_count", 0) < get_settings().max_retries:
         return "rewrite_query"
-    return "web_search"
+    return "direct_answer"  # the documents don't cover it: General AI guidance with a one-line notice
+
+
+def decide_after_web_search(state: AgentState) -> str:
+    return "generate" if state.get("documents") else "direct_answer"
 
 
 def decide_after_hallucination(state: AgentState) -> str:
+    """end -> related questions, regenerate -> generate (strict), fallback -> General AI with a notice."""
     return state.get("hallucination_decision") or "fallback"
