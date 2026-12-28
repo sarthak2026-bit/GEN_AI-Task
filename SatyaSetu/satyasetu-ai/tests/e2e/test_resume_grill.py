@@ -20,7 +20,7 @@ import io
 import re
 import sys
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 import pymupdf
 import pytest
@@ -43,6 +43,8 @@ GRILL_WAIT = 90_000  # ms: the whole batched grill with the offline fake (0.4 s 
 PT = {"A4": (595.28, 841.89), "Letter": (612.0, 792.0)}
 DEMO_NAME = tpl.DEMO_PROFILE["personal"]["full_name"]
 CARDS = "[class*='st-key-rg_card_']"
+TABLET = {"width": 820, "height": 1180}
+WIDE = {"width": 1920, "height": 1080}
 QCARDS = "[class*='st-key-rg_q_']"
 TEMPLATES, EDITOR, GRILL = "Templates", "Edit & Customize", "Resume Grill"
 
@@ -177,14 +179,14 @@ def assert_sheet(page: Page, where: str, size: str = "A4") -> int:
 # --------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("viewport,theme", [(DESKTOP, "dark"), (DESKTOP, "light"), (MOBILE, "dark"),
-                                            (MOBILE, "light")],
-                         ids=["1366-dark", "1366-light", "390-dark", "390-light"])
+                                            (MOBILE, "light"), (TABLET, "dark"), (WIDE, "light")],
+                         ids=["1366-dark", "1366-light", "390-dark", "390-light", "820-dark", "1920-light"])
 def test_resume_grill_page_fits(page: Page, app_server: str, shots: Path, console_errors: List[str], viewport,
                                 theme) -> None:
     page.set_viewport_size(viewport)
     page.emulate_media(color_scheme=theme)
     open_resume_grill(page, app_server)
-    phone = viewport["width"] < 768
+    phone = viewport["width"] < 992   # below 992px the editor shows one side at a time (Edit | Live Preview)
     for name in (TEMPLATES, EDITOR, GRILL):
         expect(page.get_by_role("tab", name=name, exact=True)).to_be_visible()
     expect(page.locator(CARDS)).to_have_count(10)
@@ -237,6 +239,70 @@ def test_resume_grill_page_fits(page: Page, app_server: str, shots: Path, consol
         assert_fits(page, f"Resume Grill tab {theme}")
     else:
         assert_no_sideways_scroll(page)
+    no_errors(console_errors)
+
+
+GALLERY_GEOMETRY = """() => {
+  const vis = e => e.getBoundingClientRect().width > 0;
+  const cards = [...document.querySelectorAll("[class*='st-key-rg_card_']")].filter(vis).map(c => {
+    const r = c.getBoundingClientRect(), b = c.querySelector('button').getBoundingClientRect();
+    return {left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width),
+            buttonBottom: Math.round(b.bottom)}; });
+  const strip = document.querySelector('.st-key-rg_cat [data-testid=stButtonGroup] > div:last-child');
+  const s = strip.getBoundingClientRect();
+  const pills = [...strip.querySelectorAll('button')].map(p => { const r = p.getBoundingClientRect();
+    return {name: p.innerText.trim(), left: r.left, right: r.right, height: r.height}; });
+  const papers = [...document.querySelectorAll('.st-key-rg_preview .rg-paper')].filter(vis).map(p => {
+    const r = p.getBoundingClientRect(); return {width: r.width, height: r.height, right: r.right}; });
+  return {cards, pills, strip: {left: s.left, right: s.right, scroll: strip.scrollWidth, client: strip.clientWidth},
+          papers, vw: innerWidth};
+}"""
+
+# Template gallery columns per width: 1 on a 360px phone, 2 on tablets (portrait and landscape), 3 on a laptop,
+# 4 on a wide monitor (capped: the page content is at most 1500px wide there).
+GALLERY_COLUMNS = {360: 1, 768: 2, 1024: 2, 1366: 3, 1920: 4}
+
+
+@pytest.mark.parametrize("width,height,theme", [(360, 740, "dark"), (768, 1024, "light"), (1024, 768, "dark"),
+                                                (1366, 768, "light"), (1920, 1080, "dark")],
+                         ids=["360-dark", "768-light", "1024-dark", "1366-light", "1920-dark"])
+def test_gallery_grid_adapts(page: Page, app_server: str, shots: Path, console_errors: List[str], width: int,
+                             height: int, theme: str) -> None:
+    """The 50-template gallery is an auto-fit grid of equal cards whose Preview buttons line up across each row;
+    the category pills wrap inside their own strip (every pill whole, nothing scrolls); the dummy A4 sheet keeps
+    its exact 210 x 297 proportions inside the screen."""
+    page.set_viewport_size({"width": width, "height": height})
+    page.emulate_media(color_scheme=theme)
+    open_resume_grill(page, app_server)
+    expect(page.locator(CARDS)).to_have_count(10)
+    expect(page.locator(".rg-thumb").first).to_be_visible()
+    g = page.evaluate(GALLERY_GEOMETRY)
+    first_top = min(c["top"] for c in g["cards"])
+    first_row = [c for c in g["cards"] if abs(c["top"] - first_top) <= 2]
+    assert len(first_row) == GALLERY_COLUMNS[width], f"{width}px: {len(first_row)} gallery columns: {g['cards']}"
+    widths = [c["width"] for c in g["cards"]]
+    assert max(widths) - min(widths) <= 2, f"{width}px: gallery cards differ in width: {widths}"
+    rows: Dict[int, List[int]] = {}
+    for c in g["cards"]:
+        rows.setdefault(round(c["top"] / 4), []).append(c["buttonBottom"])
+    for bottoms in rows.values():
+        assert max(bottoms) - min(bottoms) <= 2, f"{width}px: Preview buttons are not aligned in a row: {bottoms}"
+    strip = g["strip"]
+    assert strip["scroll"] <= strip["client"] + 1, f"{width}px: the category pills scroll sideways: {strip}"
+    for pill in g["pills"]:
+        assert strip["left"] - 1 <= pill["left"] and pill["right"] <= min(strip["right"], g["vw"]) + 1, \
+            f"{width}px: category pill {pill['name']!r} is cut off: {pill} in {strip}"
+        if width < 1024:
+            assert pill["height"] >= 40, f"{width}px: category pill {pill['name']!r} is under 40px: {pill}"
+    assert g["papers"], f"{width}px: no preview sheet"
+    for paper in g["papers"]:
+        assert abs(paper["height"] / paper["width"] - 297 / 210) < 0.01, f"{width}px: sheet is not A4: {paper}"
+        assert paper["right"] <= g["vw"] + 1, f"{width}px: sheet leaves the screen: {paper}"
+    if width < 1024:
+        assert_fits(page, f"ResumeGrill gallery at {width}px")
+    else:
+        assert_no_sideways_scroll(page)
+    page.screenshot(path=str(shots / f"resume_grill_gallery_{width}_{theme}.png"), full_page=True)
     no_errors(console_errors)
 
 
@@ -844,7 +910,7 @@ def replies(page: Page):
     return page.locator(".st-key-rg_chat_log [data-testid='stChatMessage']")
 
 
-@pytest.mark.parametrize("viewport", [DESKTOP, MOBILE], ids=["1366", "390"])
+@pytest.mark.parametrize("viewport", [DESKTOP, MOBILE, TABLET], ids=["1366", "390", "820"])
 def test_grill_assistant_chat_and_prep_kit(page: Page, app_server: str, shots: Path, tmp_path: Path,
                                            console_errors: List[str], viewport) -> None:
     page.set_viewport_size(viewport)
@@ -860,6 +926,9 @@ def test_grill_assistant_chat_and_prep_kit(page: Page, app_server: str, shots: P
     box.fill("5")
     box.press("Tab")
     settle(page)
+    # settle() can return before the rerun that applies the new count starts; wait for it, or Grill's label
+    # (read by start_and_wait) can still say the old total.
+    expect(page.locator(".st-key-rg_total")).to_contain_text("Total: 5 questions")
     start_and_wait(page)
 
     tab(page, "Ask Grill Assistant (Chat)")
@@ -894,8 +963,8 @@ def test_grill_assistant_chat_and_prep_kit(page: Page, app_server: str, shots: P
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
         text = " ".join(p.get_text() for p in doc)
     assert "SAVED FROM GRILL ASSISTANT" in text and "your resume lists Python" in text
-    if viewport["width"] < 768:
-        assert_fits(page, "Grill Assistant on a phone")
+    if viewport["width"] < 1024:
+        assert_fits(page, f"Grill Assistant on a {viewport['width']}px screen")
     else:
         assert_no_sideways_scroll(page)
     page.screenshot(path=str(shots / f"resume_grill_chat_{viewport['width']}.png"), full_page=True)

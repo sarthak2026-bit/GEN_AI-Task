@@ -20,7 +20,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_responsive import expect_drawer_closed, open_drawer, phone_go_to, phone_sign_in
-from test_ui import SIDEBAR, TIMEOUT, assert_no_sideways_scroll, enter_guest, go_to, no_errors, settle, sign_in
+from test_ui import SIDEBAR, drawer_mode, TIMEOUT, assert_no_sideways_scroll, enter_guest, go_to, no_errors, settle, sign_in
 
 VIEWPORTS = {
     "laptop-1366x768-dark": ({"width": 1366, "height": 768}, "dark"),
@@ -51,7 +51,8 @@ def frame(page: Page, group: str = "chat") -> Dict[str, float]:
 
 
 def is_phone(page: Page) -> bool:
-    return (page.viewport_size or {"width": 1366})["width"] < 768
+    """Phones and tablets: the sidebar is a drawer (test_ui.DRAWER_BELOW)."""
+    return drawer_mode(page)
 
 
 def open_long_session(page: Page, base_url: str, account: Dict[str, str]) -> None:
@@ -194,7 +195,7 @@ def test_vaanisetu_new_turn_scrolls_into_view(page: Page, app_server: str, shots
                                               console_errors: List[str], viewport) -> None:
     page.set_viewport_size(viewport)
     enter_guest(page, app_server)
-    if viewport["width"] < 768:
+    if drawer_mode(page):
         phone_go_to(page, "voice")
     else:
         go_to(page, "voice")

@@ -116,6 +116,18 @@ VIEW_KEYS = ("rg_tab", "rg_etab", "rg_gtab", "rg_mview")   # the switches that s
 
 PAGE_CSS = """<style>
 .st-key-rg_gallery [data-testid="stCaptionContainer"] p { line-height: 1.3; }
+/* Template gallery: an auto-fit grid of equal cards (1 column on a 360px phone, 2 on phones from 390px and on
+   tablets, 3 on laptops, 4 on wide monitors), each card's Preview button on one line across the row. In rem, so a
+   larger base font gets fewer, still readable, columns. */
+.st-key-rg_gallery { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr));
+  align-content: start; align-items: stretch; }
+.st-key-rg_gallery > [data-testid="stLayoutWrapper"] { width: auto !important; min-width: 0 !important;
+  max-width: none !important; }
+.st-key-rg_gallery [class*="st-key-rg_card_"] { width: 100% !important; height: 100%; }
+.st-key-rg_gallery [class*="st-key-rg_card_"] > :last-child { margin-top: auto; }
+.st-key-rg_gallery .rg-thumb { max-width: 13rem; margin-inline: auto; }
+/* Category pills wrap onto a second line instead of running off their strip mid-word. */
+.st-key-rg_cat [data-testid="stButtonGroup"] > div:last-child { flex-wrap: wrap; overflow-x: visible; row-gap: .4rem; }
 .st-key-rg_colors [data-testid="stColorPicker"] button, .st-key-rg_colors [data-testid="stColorPickerBlock"] {
   min-width: 40px; min-height: 40px; }  /* full-size touch targets */
 .rg-zoom { overflow-x: auto; max-width: 100%; }

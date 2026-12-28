@@ -70,7 +70,7 @@ else:
     if not ours.empty and metrics:
         st.subheader("SatyaSetu AI scorecard", anchor=False)
         st.caption("Deltas compare against the best baseline for each metric.")
-        with st.grid(4, gap="medium"):
+        with st.grid(4, gap="medium", min_column_width=140):  # 2 columns on a phone
             for m in metrics:
                 label, help_text = QUALITY_METRICS[m]
                 value = float(ours.iloc[0][m])

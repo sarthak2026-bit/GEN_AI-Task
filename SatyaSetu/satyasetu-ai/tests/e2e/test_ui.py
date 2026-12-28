@@ -18,9 +18,69 @@ DESKTOP = {"width": 1366, "height": 768}
 MOBILE = {"width": 390, "height": 844}
 SIDEBAR = "[data-testid='stSidebar']"
 TIMEOUT = 30_000  # ms: the first page load builds caches
+FIRST_RUN_TIMEOUT = 120_000  # ms: the first sign-in of a fresh server builds the sample knowledge base
+# Below this width the sidebar is a drawer over the page: Streamlit's own below 768px (toggle stExpandSidebarButton),
+# the theme's from 768 to 1023px (toggle ssDrawerToggle, glass_theme.RESPONSIVE_CSS). From 1024px it stays open.
+DRAWER_BELOW = 1024
+STREAMLIT_DRAWER_BELOW = 768
+MIN_TAP = 40  # px
 
 
 # --- helpers ----------------------------------------------------------------------------------------------
+
+def width_of(page: Page) -> int:
+    return (page.viewport_size or DESKTOP)["width"]
+
+
+def drawer_mode(page: Page) -> bool:
+    return width_of(page) < DRAWER_BELOW
+
+
+# How far the drawer reaches into the screen (0 when closed: it slides out to the left).
+DRAWER_RIGHT = ("() => { const s = document.querySelector(\"[data-testid='stSidebar']\");"
+                " return s ? Math.max(0, s.getBoundingClientRect().right) : 0; }")
+
+
+def drawer_toggle(page: Page):
+    test_id = "stExpandSidebarButton" if width_of(page) < STREAMLIT_DRAWER_BELOW else "ssDrawerToggle"
+    return page.get_by_test_id(test_id)
+
+
+def drawer_open(page: Page) -> bool:
+    return page.evaluate(DRAWER_RIGHT) > 50
+
+
+def open_drawer(page: Page) -> None:
+    toggle = drawer_toggle(page)
+    expect(toggle).to_be_visible()
+    box = toggle.bounding_box()
+    assert box and box["width"] >= MIN_TAP and box["height"] >= MIN_TAP, f"drawer toggle is too small: {box}"
+    toggle.click()
+    page.wait_for_function(f"({DRAWER_RIGHT})() > 200", timeout=5_000)
+    page.wait_for_timeout(350)  # slide-in
+
+
+def expect_drawer_closed(page: Page, after: str) -> None:
+    try:
+        page.wait_for_function(f"({DRAWER_RIGHT})() <= 1", timeout=5_000)
+    except Exception:
+        raise AssertionError(f"the drawer still covers the page after {after} "
+                             f"(reaches {page.evaluate(DRAWER_RIGHT)}px in)") from None
+    expect(drawer_toggle(page)).to_be_visible()
+
+
+def drawer_go_to(page: Page, url_path: str) -> None:
+    """Open the drawer, follow a page link and check the drawer closed itself and left the page uncovered."""
+    open_drawer(page)
+    link = page.locator(f"{SIDEBAR} a[data-testid='stPageLink-NavLink'][href='{url_path}']").first
+    if not link.is_visible():
+        page.locator(SIDEBAR).locator("[data-testid='stExpander'] summary").filter(has_text="More").click()
+    expect(link).to_be_visible()
+    link.click()
+    page.wait_for_url(re.compile(rf"/{url_path}(\?|$)"), timeout=TIMEOUT)
+    settle(page)
+    expect_drawer_closed(page, f"opening {url_path}")
+
 
 def open_sign_in(page: Page, base_url: str) -> None:
     page.goto(base_url)
@@ -53,8 +113,8 @@ def enter_guest(page: Page, base_url: str) -> None:
     open_sign_in(page, base_url)
     page.locator(".st-key-guest_go").get_by_role("button", name=re.compile("Continue as Guest")).filter(
         visible=True).first.click()
-    expect(page.locator(".st-key-auth_card")).to_have_count(0, timeout=TIMEOUT)
-    if (page.viewport_size or DESKTOP)["width"] >= 768:  # on phones the sidebar is a closed drawer
+    expect(page.locator(".st-key-auth_card")).to_have_count(0, timeout=FIRST_RUN_TIMEOUT)
+    if not drawer_mode(page):  # on phones and tablets the sidebar is a closed drawer
         expect(page.locator(SIDEBAR)).to_be_visible(timeout=TIMEOUT)
     settle(page)
 
@@ -64,13 +124,19 @@ def sign_in(page: Page, base_url: str, account: Dict[str, str]) -> None:
     page.locator(".st-key-signin_username input").fill(account["username"])
     page.locator(".st-key-signin_password input").fill(account["password"])
     page.locator("[data-testid='stForm']").get_by_role("button", name=re.compile("Sign in")).click()
-    expect(page.locator(SIDEBAR)).to_be_visible(timeout=TIMEOUT)
+    expect(page.locator(".st-key-auth_card")).to_have_count(0, timeout=FIRST_RUN_TIMEOUT)
+    if not drawer_mode(page):
+        expect(page.locator(SIDEBAR)).to_be_visible(timeout=TIMEOUT)
     settle(page)
 
 
 def go_to(page: Page, url_path: str) -> None:
     """Navigate with the sidebar's page links (a fresh page load would start a new, signed-out session).
-    Links like Usage sit in the collapsed "More" expander, which is opened first when needed."""
+    Links like Usage sit in the collapsed "More" expander, which is opened first when needed. On phones and
+    tablets the sidebar is a drawer: it is opened first, and must close itself after the link."""
+    if drawer_mode(page):
+        drawer_go_to(page, url_path)
+        return
     link = page.locator(f"{SIDEBAR} a[data-testid='stPageLink-NavLink'][href='{url_path}']").first
     if not link.is_visible():
         page.locator(SIDEBAR).locator("[data-testid='stExpander'] summary").filter(has_text="More").click()

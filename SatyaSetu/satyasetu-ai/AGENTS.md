@@ -40,7 +40,7 @@ the indexer or the benchmark.
 | `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
 | `tests/test_answer_routing.py` | Unit tests for 3-tier answer routing through the real graph (fake LLM / retriever / DuckDuckGo): verified KB answers, General AI, web failure hand-off, "not in your documents", cache rules |
-| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py` |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (every page at 360-1920 px, phones, tablet drawer), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py` |
 | `src/e2e_fake.py` | Offline fake chat model for the E2E suite only (on only with `SATYASETU_E2E_FAKE_LLM=1` **and** a temp `satyasetu_e2e_` SQLite DB); web search returns nothing while it is on |
 | `ui/glass_theme.py` → `_TURN_SCROLL` | Smart auto-scroll for new turns in chat and VaaniSetu. Each user turn is wrapped in `satya_ui.turn_anchor()` (`.st-key-ssq_<group>_<id>`, `ssnew_` in the run that adds it). Keep `tests/test_page_script.py` passing: `st.html` drops a script silently if it contains `<` before a letter, `/` or `!` |
 | `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
@@ -351,7 +351,7 @@ python -m playwright install chromium     # the browser (~150 MB, stored outside
 **Run:**
 
 ```bash
-pytest tests/e2e                          # headless Chromium, ~8 min (56 tests)
+pytest tests/e2e                          # headless Chromium, ~30 min (87 tests)
 pytest tests/e2e -k vaanisetu             # just one area
 pytest tests/e2e --headed --slowmo 300    # watch it
 E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
@@ -393,12 +393,23 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_image_studio_renders` | Page title, no exception, no sideways scroll |
 | `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
 
-**Phones (`tests/e2e/test_responsive.py`, 3 tests):**
+**Responsive layout (`tests/e2e/test_responsive.py`, 26 tests):**
+
+Breakpoints (all in `RESPONSIVE_CSS`, `ui/glass_theme.py`): below **640 px** `st.columns` stack; below **768 px**
+Streamlit's own sidebar drawer; **768-1023 px** the theme's tablet drawer (`.ss-drawer-toggle` in the header's corner
++ `.ss-drawer-scrim`, state in `body[data-ss-drawer]`, added by the page script, which also closes it after a page
+link, a session or a settings-menu link, on Escape and on a tap on the scrim); below **1024 px** touch targets
+≥ 40 px and the home quick row is a 2 x 2 grid; **1024-1279 px** Streamlit's 5rem wide-mode side padding is trimmed to
+2rem; from **1600 px** the content is capped at 1500 px and centred.
 
 | Test | Checks |
 |---|---|
+| `test_every_page_fits` ×14 | 360, 390, 768, 1024, 1366, 1440 and 1920 px, dark and light; sign-in plus every page a signed-in user can open (Ask, VaaniSetu, Image Studio, ResumeGrill, Automations, Artifacts, Plugins, Teammates, Library, Profile, Usage, Knowledge base, Observability) and each top-level tab: no sideways page scroll, nothing off the screen, touch targets ≥ 40 px below 1024 px (inline links in a sentence excepted), no text under 11 px (the ResumeGrill paper preview excepted); sidebar locked open from 1024 px, a closed drawer with a ≥ 40 px toggle below that **closes itself** after every link (Profile is opened from the settings menu); home top bar on one row just under the header and not covered; Ask pickers inside the box beside the mic (empty, typed, multi-line); quick row one aligned row from 1024 px, a 2 x 2 grid of equal 40 px pills below; KPI cards two to a row on phones, ≥ 3 on laptops; content ≤ 1500 px and centred on wide monitors |
 | `test_phone_pages_fit` ×2 | 360×800 dark and 390×844 light, on sign-in, Ask, VaaniSetu hub, Live Translator (setup and live), Image Studio and Usage: no sideways page scroll, no element off the screen (own scroll areas such as tab strips and tables allowed), every touch target ≥ 40 px (chart/table toolbars, "?" help icons and a selectbox's inner chevron excepted). Also: full-width sign-in card; one-row home top bar; pickers beside the mic; compact one-row mode cards (≤ 90 px); stacked full-width translator pickers; Rocket Orb on screen; Usage KPIs in two columns; the drawer toggle is ≥ 40 px and the drawer **closes itself** after every page link |
 | `test_phone_drawer_closes_after_picking_a_session` | Opening "More" keeps the drawer open; opening a saved session from it closes it and leaves the page uncovered |
+| `test_tablet_drawer` ×2 | 820 dark, 768 light: the page is full width, the theme's toggle (not Streamlit's) with `aria-expanded` / `aria-label`; opens with a scrim that catches taps beside it; closes on Escape, on a scrim tap, after a session, a page link and the settings menu's Profile link; "More" keeps it open; at 1024 px the sidebar is locked open again, no toggle |
+| `test_top_bar_clear_of_header_on_tablets_and_wide` ×4 | 768 / 820 / 1920, empty and Community Cloud header, both themes: the top bar starts 0-24 px under the header and is not covered; on tablets the drawer toggle sits inside the header |
+| `test_pickers_clear_of_mic_on_tablets` ×3 | 820 with Geist 14 px and Source Sans 16 / 18 px: depth and model pickers beside the 40 px mic and send, never over typed text, `assert_fits` |
 
 **Smart auto-scroll (`tests/e2e/test_autoscroll.py`, 7 tests; questions answered by the offline fake):**
 
@@ -421,14 +432,15 @@ new questions out of view); the script shows their latest messages when a box fi
 | Test | Checks |
 |---|---|
 | `test_home_row_one_line_on_laptops` ×3 | 1366 dark, 1440 light, 1366 light: Assistant, Image Studio, ResumeGrill in that order on one aligned row, links the same height (and as tall as the Assistant pill in dark), even 0-16 px gaps, nothing clipped, no overlap with the ask box, the model picker still inside the box; ResumeGrill has exactly Image Studio's computed style at rest and on hover; the ResumeGrill link opens `/resume_grill` |
-| `test_home_row_wraps_on_tablets_and_phones` ×3 | 820 dark, 390 light, 360 dark: every item 40-48 px tall, no overlaps, reading order kept, the Assistant's tools arrow beside its switch; phones: a 2 x 2 grid of equal columns and `assert_fits`; tablet: no sideways scroll; the link opens `/resume_grill` |
+| `test_home_row_wraps_on_tablets_and_phones` ×3 | 820 dark, 390 light, 360 dark: every item 40-48 px tall, no overlaps, reading order kept, the Assistant's tools arrow beside its switch; a 2 x 2 grid of equal columns (light mode: each link a white pill like the Assistant's) and `assert_fits`; the link opens `/resume_grill` |
 
-**ResumeGrill (`tests/e2e/test_resume_grill.py`, 15 tests, as a Guest; grill and chat answered by the offline fake,
+**ResumeGrill (`tests/e2e/test_resume_grill.py`, 23 tests, as a Guest; grill and chat answered by the offline fake,
 which waits 0.4 s per grill batch on the E2E server so the live progress can be seen):**
 
 | Test | Checks |
 |---|---|
-| `test_resume_grill_page_fits` ×4 | 1366 and 390 wide, dark and light: the 3 tabs, 10 gallery cards with thumbnails, the labelled dummy preview before any data, the sample profile; the preview is N separate white sheets with dark text, each exactly one page tall for its width, none blank (N = the PDF's page count, shown by the fit estimate and the page bar). Laptop: editor and preview side by side (editor 40-50 % of the width), no sideways scroll. Phone: the Edit / Live Preview switch shows one side at a time, `assert_fits` on the gallery, the editor, the live preview and a two-column template (kept side by side as a scaled page) |
+| `test_resume_grill_page_fits` ×6 | 1366 and 390 wide, dark and light, plus 820 dark and 1920 light: the 3 tabs, 10 gallery cards with thumbnails, the labelled dummy preview before any data, the sample profile; the preview is N separate white sheets with dark text, each exactly one page tall for its width, none blank (N = the PDF's page count, shown by the fit estimate and the page bar). Laptop: editor and preview side by side (editor 40-50 % of the width), no sideways scroll. Below 992 px (phone, tablet): the Edit / Live Preview switch shows one side at a time, `assert_fits` on the gallery, the editor, the live preview and a two-column template (kept side by side as a scaled page) |
+| `test_gallery_grid_adapts` ×5 | 360, 768, 1024, 1366, 1920: the gallery is an auto-fit grid of equal cards (1, 2, 2, 3, 4 columns), the Preview buttons line up across each row, the category pills wrap inside their strip (every pill whole, 40 px below 1024 px, nothing scrolls), the dummy sheet is exactly 210 x 297 and on screen |
 | `test_gallery_filters_search_and_dummy_preview` ×2 | 1366 and 390: "All 50" shows 50 unique cards, each category pill 10; live search ("fresher", no match message, clear); Preview on new templates shows each instantly with dummy data while the form stays empty; live accent; "My resume" placeholder; the dummy never overwrites the user's form; downloads only for the user's own resume; full-size zoom is 794 px (210 mm) wide |
 | `test_live_editor_text_sections_design_and_downloads` | 1366: inline text edit shows in the preview, a renamed heading, "+ Add Custom Section", ↑ / ↓ reorder, hide / show, delete with Undo, the Burgundy accent, the Georgia font (Gelasio in the PDF), the body-size slider, switches to other templates that keep every edit, US Letter (PDF 612 x 792 pt with Gelasio embedded, DOCX 215.9 x 279.4 mm in Georgia), back to A4, Compact 1-Page Fit, zoom 100 % = 794 px, Reset Style, AI bullet polish (offline fake); the form survives Content → Design → Content |
 | `test_live_editor_on_a_phone` | 390 dark: section rows (move, hide, more) as full-size touch targets, the Design tab, US Letter, the Live Preview side (sheet in Letter proportions, hidden section gone, downloads), `assert_fits` on each |
@@ -437,7 +449,7 @@ which waits 0.4 s per grill batch on the E2E server so the live progress can be 
 | `test_grill_sections_progress_filters_more_and_practice` | Scanned (empty) PDF gives a clear error; a resume PDF with no internships: recommended 15-25 per section, Experience "0 questions, nothing is invented" (checkbox disabled); untick Technical and set Skills 10 / HR 6 (total and button follow); live progress "Generating Section (n/target)..."; filter counts exact incl. "Experience (0)"; Projects filter; "+10" adds 10 new Projects questions with zero repeats; search; Hard filter; Hide answers / Reveal answer; Prep Kit PDF and Markdown (grouped by section) |
 | `test_grill_txt_upload_on_phone` | 390x844: TXT upload, `assert_fits` on the section picker (number steppers 40 px), recommended grill with progress, first 30 cards then "Show more", `assert_fits` on the results |
 | `test_grill_this_resume_hands_over_the_built_resume` | A hidden section is left out; "Grill This Resume →" switches to the Grill tab with the built resume (no upload), the hidden section is not offered, Experience count equals its recommendation; the form survives a trip to another page |
-| `test_grill_assistant_chat_and_prep_kit` ×2 | 1366 and 390: after a 5-question grill, the chat header counts the questions, 4 quick chips; a chip reply quotes the resume ("Python"); "Make Q2's answer shorter" sends Q2's full answer; a Hindi message gets Devanagari, a Hinglish one gets Hinglish; "Quiz me" gives one mock question, the answer gets "Score: 6/10"; Save Reply to Prep Kit puts the reply in the Markdown and the PDF kit; Clear Chat empties the chat but keeps saved replies; phone `assert_fits` |
+| `test_grill_assistant_chat_and_prep_kit` ×3 | 1366, 390 and 820: after a 5-question grill, the chat header counts the questions, 4 quick chips; a chip reply quotes the resume ("Python"); "Make Q2's answer shorter" sends Q2's full answer; a Hindi message gets Devanagari, a Hinglish one gets Hinglish; "Quiz me" gives one mock question, the answer gets "Score: 6/10"; Save Reply to Prep Kit puts the reply in the Markdown and the PDF kit; Clear Chat empties the chat but keeps saved replies; `assert_fits` on the phone and the tablet |
 
 Every test also fails on any **JS console error or uncaught page error**.
 
@@ -456,9 +468,12 @@ Every test also fails on any **JS console error or uncaught page error**.
   the browser via `<html data-ss-theme>`. Never pick CSS, colours or images from `st.context.theme.type`: it can
   be stale on a session's first run and right after a theme change (no rerun happens), which once left dark
   styles on a light page. Check both themes, and a live switch between them (`page.emulate_media`).
-- Phone and tablet rules that are the same in both themes go into `RESPONSIVE_CSS` in `ui/glass_theme.py` (added
-  after each theme's rules, so it wins). Below 768 px the sidebar is a drawer: navigate with
-  `phone_go_to()` from `test_responsive.py`, which also checks that the drawer closed itself.
+- Responsive rules that are the same in both themes go into `RESPONSIVE_CSS` in `ui/glass_theme.py` (added
+  after each theme's rules, so it wins); page-specific ones (the ResumeGrill gallery and editor) stay in the page.
+  The theme's rules are nested inside `html[data-ss-theme=...]`, so a state attribute must live on `body` (or
+  deeper), never on `html`. Below 1024 px the sidebar is a drawer: `go_to()` opens it and checks that it closed
+  itself (`drawer_go_to()`); `open_drawer()` / `drawer_toggle()` pick Streamlit's toggle below 768 px and the
+  theme's from 768 to 1023 px. Add new pages to `PAGES` in `test_responsive.py` so the width matrix covers them.
 - `settle()` waits until no element is `data-stale="true"` (a run in progress). The "Running..." status widget
   never appears with `toolbarMode = "minimal"`, so don't wait on it alone.
 - Add a test with every new page or flow you build, and update the table above.

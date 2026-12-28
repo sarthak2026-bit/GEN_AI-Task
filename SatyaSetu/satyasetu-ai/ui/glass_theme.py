@@ -280,6 +280,11 @@ CSS = f"""
 }}
 .st-key-nav_new_chat_on [data-testid="stIconMaterial"] {{ color: #FFFFFF !important; }}
 
+/* Tablet drawer toggle (glass_theme.RESPONSIVE_CSS): a frosted tile like the top bar's pills */
+.ss-drawer-toggle {{ --ss-drawer-bg: rgba(18, 21, 38, 0.80); --ss-drawer-fg: #E2E8F0;
+  --ss-drawer-line: rgba({LAVENDER}, 0.38); --ss-drawer-focus: #38BDF8;
+  box-shadow: 0 0 12px -5px rgba({AQUA}, 0.55), 0 0 10px -6px rgba({LAVENDER}, 0.5); }}
+
 /* Profile row: pinned to the bottom, plain row under a full-width divider */
 .st-key-user_card {{
   padding: 0.75rem 0.25rem 0.25rem !important;
@@ -356,6 +361,8 @@ LIGHT_CSS = """
 .status-pill .sp-extra { display: inline-flex; align-items: center; gap: .55rem; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #0284C7; }
 .status-dot.off { background: #DC2626; }
+.ss-drawer-toggle { --ss-drawer-bg: rgba(255, 255, 255, 0.92); --ss-drawer-fg: #334155;
+  --ss-drawer-line: #E4E4EC; --ss-drawer-focus: #4F46E5; box-shadow: 0 1px 3px rgba(15, 23, 42, .08); }
 </style>
 """
 
@@ -559,6 +566,14 @@ def _ask_css(*, dark: bool) -> str:
         box_hover = "border-color: rgba(79, 70, 229, 0.45);"
         box_on = "background: rgba(79, 70, 229, 0.10); border-color: #4F46E5;"
         text, text_on, divider = "#14151C", "#4F46E5", "rgba(15, 23, 42, 0.12)"
+    # In the 2 x 2 grid of tablets and phones the light theme's plain links would float in their cells beside the
+    # Assistant pill, so there they get the same white pill (dark mode's frosted pills already have one).
+    grid_links = "" if dark else f"""
+@media (max-width: 1023.98px) {{
+  .st-key-home_controls a[data-testid="stPageLink-NavLink"] {{ {box} border-radius: 999px;
+    transition: border-color .18s ease, background-color .18s ease; }}
+  .st-key-home_controls a[data-testid="stPageLink-NavLink"]:hover {{ {box_hover} background: #F5F5FF; }}
+}}"""
     inner = ".st-key-assistant_box button"
     return f"""
 <style>
@@ -620,6 +635,7 @@ def _ask_css(*, dark: bool) -> str:
 }}
 .st-key-home_controls {inner}:hover, .st-key-ask_controls {inner}:hover {{ background: {hover_bg} !important; }}
 .st-key-assistant_tools [data-testid="stIconMaterial"] {{ font-size: 1.15rem; }}
+{grid_links}
 </style>"""
 
 
@@ -631,16 +647,100 @@ LIGHT_ASK_CSS = _ask_css(dark=False)
 _MAIN = '[data-testid="stMain"]'
 # Mic and send at 40px plus Streamlit's rem-sized margins take the last 80px + 1.5625rem (102px at a 14px base,
 # 105px at 16px); the picker sits 5px left of that.
+_CHEVRONS = ("url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath "
+             "d='M6.41 6 5 7.41 9.58 12 5 16.59 6.41 18l6-6zM13 6l-1.41 1.41L16.17 12l-4.58 4.59L13 18l6-6z'/%3E"
+             "%3C/svg%3E\")")  # Material "keyboard_double_arrow_right", like Streamlit's own phone toggle
 _MODEL_RIGHT_TOUCH = "calc(85px + 1.5625rem)"
 _TOUCH_EXTRA = "(81px - 3.2575rem)"  # = _MODEL_RIGHT_TOUCH - _MODEL_RIGHT, used inside calc()
+_CLOUD_HEADER = ('header[data-testid="stHeader"] :is([data-testid="stToolbarActionButton"], '
+                 '[data-testid="stMainMenu"])')
 RESPONSIVE_CSS = f"""
 <style>
 /* Home top bar below Streamlit's header (3.75rem high). When the header shows buttons (Community Cloud: "Fork",
    GitHub, menu) Streamlit paints it solid and already pads the page by its height; phones always get that room.
-   Only an empty header on a wider screen leaves just the theme's 1rem, so then the bar adds the rest. */
-@media (min-width: 768px) {{
-  .stApp:not(:has(header[data-testid="stHeader"] :is([data-testid="stToolbarActionButton"],
-      [data-testid="stMainMenu"]))) .st-key-top_bar {{ margin-top: 3.75rem; }}
+   Only an empty header on a desktop leaves just the theme's 1rem, so then the bar adds the rest (tablets get the
+   room for every page below, because the drawer toggle sits in the header there). */
+@media (min-width: 1024px) {{
+  .stApp:not(:has({_CLOUD_HEADER})) .st-key-top_bar {{ margin-top: 3.75rem; }}
+}}
+
+/* ---- Every screen: content never pushes the page sideways --------------------------------------------- */
+/* Long words and URLs wrap inside their block; links and inline code may break anywhere (an unbroken URL is the
+   usual culprit). Plain text keeps break-word, which does not shrink a flex item's minimum width, so rows of
+   pills and cards still wrap as whole items instead of breaking their labels mid-word. */
+{_MAIN} :is([data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"]) :is(p, li, blockquote, td, th) {{
+  overflow-wrap: break-word; }}
+{_MAIN} :is([data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"]) :is(a, code) {{
+  overflow-wrap: anywhere; }}
+/* Code blocks and markdown tables scroll inside their own box, never the page. */
+{_MAIN} [data-testid="stCode"], {_MAIN} [data-testid="stMarkdownContainer"] pre {{ max-width: 100%; overflow-x: auto; }}
+{_MAIN} [data-testid="stMarkdownContainer"] table {{ display: block; max-width: 100%; overflow-x: auto; }}
+{_MAIN} [data-testid="stMarkdownContainer"] code {{ font-size: max(.85em, 12px); }}
+{_MAIN} [data-testid="stImage"] img {{ max-width: 100%; height: auto; }}
+/* Badges (answer tiers, the resume page estimate) wrap onto a second line instead of being cut off. */
+{_MAIN} [data-testid="stMarkdownBadge"] {{ white-space: normal; max-width: 100%; height: auto; }}
+/* An uploaded file's size ("2.3KB", next to its name) is 10.5px in Streamlit: raise it to the 12px floor. */
+{_MAIN} [data-testid="stFileChipName"] + * {{ font-size: max(.8rem, 12px); }}
+/* Menus, popovers, dialogs and toasts stay on a narrow phone's screen. */
+[data-testid="stPopoverBody"], [data-baseweb="popover"] > div, [data-testid="stToast"],
+div[role="dialog"][aria-modal="true"] {{ max-width: calc(100vw - 24px) !important; }}
+/* Fluid page titles: about 22px on a 360px phone, growing to the theme's own 28px (config.toml headingFontSizes)
+   from about 900px wide, never larger. */
+{_MAIN} h1 {{ font-size: clamp(1.6rem, 1.2rem + 1.3vw, 28px); }}
+
+/* ---- Small laptops and landscape tablets (1024-1279px): Streamlit's wide-mode side padding (5rem) next to the
+   open sidebar wasted a fifth of the width, so it is trimmed to 2rem (the ask bar's dock follows). ---------- */
+@media (min-width: 1024px) and (max-width: 1279.98px) {{
+  [data-testid="stMainBlockContainer"], [data-testid="stBottomBlockContainer"] {{
+    padding-left: 2rem !important; padding-right: 2rem !important; }}
+}}
+
+/* ---- Wide monitors: content stays a readable width, centred, instead of running edge to edge ---------- */
+@media (min-width: 1600px) {{
+  [data-testid="stMainBlockContainer"], [data-testid="stBottomBlockContainer"] {{
+    max-width: 1500px !important; margin-inline: auto !important; }}
+}}
+
+/* ---- Tablets (768-1023px): the sidebar is an overlay drawer, as on phones --------------------------------
+   Streamlit only turns the sidebar into a drawer below 768px (its own breakpoint, set in its JS). Between 768 and
+   1023px the "locked" sidebar would take a third of the screen, so it slides in over the page instead, from a
+   toggle in the header's corner (.ss-drawer-toggle, added by the page script, which also closes it after a page
+   link or a session is picked, on Escape and on a tap outside). Desktop (1024px and up) keeps it locked open. */
+.ss-drawer-toggle, .ss-drawer-scrim {{ display: none; }}
+@media (min-width: 768px) and (max-width: 1023.98px) {{
+  [data-testid="stSidebar"] {{
+    position: fixed !important; top: 0; left: 0; bottom: 0; height: 100dvh !important; z-index: 999995;
+    width: min(20rem, 85vw) !important; min-width: 0 !important; max-width: 85vw !important;
+    transform: translateX(-105%); visibility: hidden;
+    transition: transform .26s cubic-bezier(.2, .8, .2, 1), visibility 0s linear .26s; }}
+  body[data-ss-drawer="open"] [data-testid="stSidebar"] {{ transform: none; visibility: visible;
+    transition: transform .26s cubic-bezier(.2, .8, .2, 1), visibility 0s; }}
+  [data-testid="stSidebar"] div:has(> [data-testid="stSidebarResizeHandle"]) {{ pointer-events: none; }}
+  [data-testid="stSidebarResizeHandle"]::before, [data-testid="stSidebarResizeHandle"]::after {{ display: none; }}
+  body:has([data-testid="stSidebar"]):not(:has(.st-key-auth_card)) .ss-drawer-toggle {{ display: inline-flex; }}
+  body[data-ss-drawer="open"] .ss-drawer-scrim {{ display: block; }}
+  /* Room for the header (and the toggle in it) above every page, as Streamlit gives phones. */
+  .stApp:not(:has({_CLOUD_HEADER})):not(:has(.st-key-auth_card)) [data-testid="stMainBlockContainer"] {{
+    padding-top: 4.75rem; }}
+}}
+.ss-drawer-toggle {{
+  position: fixed; z-index: 999996; top: calc((3.75rem - 40px) / 2); left: .75rem; width: 40px; height: 40px;
+  align-items: center; justify-content: center; padding: 0; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--ss-drawer-line); background: var(--ss-drawer-bg); color: var(--ss-drawer-fg);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); transition: left .26s cubic-bezier(.2, .8, .2, 1); }}
+.ss-drawer-toggle::before {{  /* chevrons drawn with a mask, so they take the theme's text colour */
+  content: ""; width: 22px; height: 22px; background: currentColor;
+  -webkit-mask: {_CHEVRONS} center / contain no-repeat; mask: {_CHEVRONS} center / contain no-repeat;
+  transition: transform .26s ease; }}
+.ss-drawer-toggle:focus-visible {{ outline: 2px solid var(--ss-drawer-focus); outline-offset: 2px; }}
+body[data-ss-drawer="open"] .ss-drawer-toggle {{ left: calc(min(20rem, 85vw) + .6rem); }}
+body[data-ss-drawer="open"] .ss-drawer-toggle::before {{ transform: scaleX(-1); }}
+.ss-drawer-scrim {{ position: fixed; inset: 0; z-index: 999994; background: rgba(2, 6, 23, .45);
+  animation: ss-fade .2s ease; }}
+@keyframes ss-fade {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
+@media (prefers-reduced-motion: reduce) {{
+  [data-testid="stSidebar"], .ss-drawer-toggle, .ss-drawer-toggle::before {{ transition: none !important; }}
+  .ss-drawer-scrim {{ animation: none; }}
 }}
 
 /* Home top bar on tablets and phones: the status pill keeps only the dot and the version and Share becomes an
@@ -651,10 +751,17 @@ RESPONSIVE_CSS = f"""
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }}
 }}
 
-@media (max-width: 767.98px) {{
-  /* Touch targets: at least 40px (chart and table toolbars and the small "?" help icons excepted). */
+@media (max-width: 1023.98px) {{
+  /* Touch targets on phones and tablets: at least 40px (chart and table toolbars and the small "?" help icons
+     excepted). */
   [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] button,
-  [data-testid="stLogoLink"] {{ min-width: 40px !important; min-height: 40px !important; }}
+  [data-testid="stLogoLink"], [data-testid="stSidebar"] [data-testid="stPopoverButton"] {{
+    min-width: 40px !important; min-height: 40px !important; }}
+  [data-testid="stExpander"] summary {{ min-height: 40px; }}
+  /* A heading's "#" link only shows on hover, which touch screens don't have: a 14px target that can't be seen. */
+  {_MAIN} [data-testid="stHeaderActionElements"] a[href^="#"] {{ display: none; }}
+  {_MAIN} [data-testid="stRadio"] label {{ min-height: 40px; align-items: center; }}
+  {_MAIN} [data-baseweb="select"] > div {{ min-height: 40px; }}
   {_MAIN} [data-testid^="stBaseButton-"]:not([data-testid="stBaseButton-elementToolbar"]),
   {_MAIN} [data-testid="stPopoverButton"], {_MAIN} [data-testid="stMenuButtonButton"],
   {_MAIN} [data-testid="stTab"], {_MAIN} [data-testid^="stTabsScroll"],
@@ -794,14 +901,41 @@ _THEME_WATCH = """<script>
     sync();
   }, 400);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => requestAnimationFrame(sync));
-  // Phones: the sidebar is a drawer over the page. Streamlit leaves it open after a page link or a session is
-  // picked, covering the page just opened, so close it then (other sidebar controls keep it open).
+  // Tablets (768-1023px): the sidebar is an overlay drawer drawn by RESPONSIVE_CSS (Streamlit itself only makes it
+  // one below 768px). This adds its toggle in the header's corner and a scrim behind it; body[data-ss-drawer] holds
+  // the state (on body, not html: the theme's rules are nested inside html[data-ss-theme]), so reruns and page
+  // switches keep it.
+  const TABLET = window.matchMedia('(min-width: 768px) and (max-width: 1023.98px)');
+  const root = document.body;
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'ss-drawer-toggle';
+  toggle.dataset.testid = 'ssDrawerToggle';
+  const scrim = document.createElement('div');
+  scrim.className = 'ss-drawer-scrim';
+  const isOpen = () => root.dataset.ssDrawer === 'open';
+  const setDrawer = (open) => {
+    if (open) root.dataset.ssDrawer = 'open'; else delete root.dataset.ssDrawer;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+  };
+  setDrawer(false);
+  toggle.addEventListener('click', () => setDrawer(!isOpen()));
+  scrim.addEventListener('click', () => setDrawer(false));
+  document.body.append(scrim, toggle);
+  TABLET.addEventListener('change', () => setDrawer(false));
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && isOpen()) setDrawer(false); });
+  // Phones and tablets: Streamlit leaves its drawer open after a page link or a session is picked, covering the
+  // page just opened, so close it then (other sidebar controls, such as the "More" expander, keep it open). Page
+  // links in the sidebar's settings menu render outside the sidebar, so they are listed too.
   const NAV = ['a[data-testid="stPageLink-NavLink"]', '[class*="st-key-thread_"] button',
                '[class*="st-key-mate_"] button', '[class*="st-key-proj_"] button']
-    .map(s => '[data-testid="stSidebar"] ' + s).join(', ');
+    .map(s => '[data-testid="stSidebar"] ' + s)
+    .concat(['[data-testid="stPopoverBody"] a[data-testid="stPageLink-NavLink"]']).join(', ');
   document.addEventListener('click', (ev) => {
-    if (window.innerWidth >= 768 || !ev.target.closest || !ev.target.closest(NAV)) return;
+    if (window.innerWidth >= 1024 || !ev.target.closest || !ev.target.closest(NAV)) return;
     setTimeout(() => {
+      if (TABLET.matches) { setDrawer(false); return; }
       const close = document.querySelector('[data-testid="stSidebarCollapseButton"] button');
       if (close && window.innerWidth < 768) close.click();
     }, 80);

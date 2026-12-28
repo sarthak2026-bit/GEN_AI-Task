@@ -142,7 +142,7 @@ def test_home_row_wraps_on_tablets_and_phones(page: Page, app_server: str, shots
     for mid in rows:
         if not lines or mid - lines[-1] > 4:
             lines.append(mid)
-    if viewport["width"] < 768:   # phones: a clean 2 x 2 grid of equal pills
+    if viewport["width"] < 1024:   # phones and tablets: a clean 2 x 2 grid of equal pills
         assert len(lines) == 2, f"expected 2 rows of 2, got {len(lines)} rows: {items}"
         widths = [i["width"] for i in items]
         assert max(widths) - min(widths) <= 2, f"pills in the grid differ in width: {widths}"
@@ -161,10 +161,7 @@ def test_home_row_wraps_on_tablets_and_phones(page: Page, app_server: str, shots
     assert arrow and switch and abs((arrow["y"] + arrow["height"] / 2) - (switch["y"] + switch["height"] / 2)) <= 2 \
         and arrow["x"] >= switch["x"] + switch["width"] - 1, f"tools arrow is not beside the switch: {switch} {arrow}"
     assert_same_style(page, f"{viewport['width']} {theme}")
-    if viewport["width"] < 768:
-        assert_fits(page, f"home row {viewport['width']}")   # the whole phone page: nothing off screen, 40px targets
-    else:
-        assert_no_sideways_scroll(page)   # tablets: the row's own 40px targets are checked above
+    assert_fits(page, f"home row {viewport['width']}")   # the whole page: nothing off screen, 40px targets
     assert_model_in_box(page, "home row on a narrow screen", depth=True)
 
     link(page, "ResumeGrill").click()

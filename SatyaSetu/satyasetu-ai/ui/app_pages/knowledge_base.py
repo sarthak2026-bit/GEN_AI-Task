@@ -87,7 +87,7 @@ if st.session_state.pop("kb_confirm_reset", False):
 docs = ui.documents_frame()
 chunks = ui.chunks_frame()
 
-with st.grid(4, gap="medium"):
+with st.grid(4, gap="medium", min_column_width=140):  # 2 columns on a phone
     st.metric("Documents", len(docs), border=True, height="stretch", icon=":material/description:")
     st.metric("Pages indexed", int(docs["pages"].sum()) if len(docs) else 0, border=True, height="stretch", icon=":material/menu_book:")
     st.metric("Chunks", f"{len(chunks):,}", border=True, height="stretch", icon=":material/segment:")
@@ -206,7 +206,7 @@ with playground_tab:
 
     if result := st.session_state.get("pg_result"):
         q, table, n_dense, n_sparse = result
-        with st.grid(4, gap="medium"):
+        with st.grid(4, gap="medium", min_column_width=140):  # 2 columns on a phone
             st.metric("Dense hits", n_dense, border=True, height="stretch", icon=":material/hub:",
                       help="Nearest neighbours from Qdrant (bge-small embeddings)")
             st.metric("BM25 hits", n_sparse, border=True, height="stretch", icon=":material/text_fields:",

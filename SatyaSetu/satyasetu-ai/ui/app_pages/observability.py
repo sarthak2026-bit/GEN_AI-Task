@@ -27,7 +27,7 @@ n = len(df)
 p50, p95 = df["latency_s"].quantile(0.5), df["latency_s"].quantile(0.95)
 grounded_rate = df["grounded"].mean()
 
-with st.grid(5, gap="medium"):
+with st.grid(5, gap="medium", min_column_width=140):  # 2 columns on a phone
     st.metric("Questions", n, border=True, height="stretch", icon=":material/forum:", chart_data=df["evidence"].tolist(), chart_type="bar",
               help="Sparkline: evidence passages used per question")
     st.metric("Grounded answers", f"{grounded_rate:.0%}", border=True, height="stretch", icon=":material/verified:",
