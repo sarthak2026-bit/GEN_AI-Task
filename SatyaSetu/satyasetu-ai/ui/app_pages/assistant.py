@@ -200,6 +200,9 @@ def controls(show_project: bool) -> tuple:
                               "English, Bhojpuri, Maithili, Bengali or Marathi")
             st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:",
                          help="Turn a description into an image with free FLUX models")
+            st.page_link("app_pages/resume_grill.py", label="**ResumeGrill**", icon=":material/local_fire_department:",
+                         help="Build an ATS-friendly resume from 50 templates, then practise the interview "
+                              "questions it will bring")
         if show_project and projects:
             st.session_state.space_picker = st.session_state.active_space or NO_PROJECT
             st.selectbox(

@@ -686,7 +686,26 @@ RESPONSIVE_CSS = f"""
   .st-key-ask_wrap:has(.st-key-ask_depth) [data-testid="stChatInputTextArea"] {{
     padding-right: calc({_MODEL_ROOM} + {_DEPTH_ROOM} + {_TOUCH_EXTRA}) !important; }}
 
-  /* Assistant pill with its tools arrow: 40px inside */
+  /* Home quick row (Assistant, VaaniSetu, Image Studio, ResumeGrill): a 2 x 2 grid of equal pills, each filling
+     its cell, in reading order; a project picker, when shown, takes the next cell. */
+  .st-key-home_controls {{ display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem !important; align-items: center; }}
+  .st-key-home_controls > * {{ width: auto !important; min-width: 0 !important; max-width: none !important;
+    flex: none !important; }}
+  .st-key-home_controls .st-key-assistant_box {{ width: 100% !important; flex-wrap: nowrap !important; }}
+  .st-key-home_controls .st-key-ask_assistant {{ flex: 1 1 0 !important; width: auto !important;
+    min-width: 0 !important; }}
+  .st-key-home_controls .st-key-ask_assistant [data-testid="stButtonGroup"],
+  .st-key-home_controls .st-key-ask_assistant [data-testid="stButtonGroup"] > div,
+  .st-key-home_controls .st-key-ask_assistant button {{ width: 100% !important; min-width: 0 !important; }}
+  .st-key-home_controls .st-key-ask_assistant button {{ justify-content: center; }}
+  .st-key-home_controls [data-testid="stPageLink"], .st-key-home_controls [data-testid="stPageLink"] > div,
+  .st-key-home_controls [data-testid="stPageLink"] > div > div {{ width: 100% !important; }}
+  .st-key-home_controls a[data-testid="stPageLink-NavLink"] {{ width: 100%; justify-content: center; }}
+}}
+
+@media (max-width: 1023.98px) {{
+  /* Assistant pill with its tools arrow and the home row's links: 40px touch targets on tablets and phones */
   .st-key-assistant_box {{ height: 42px; }}
   .st-key-home_controls .st-key-assistant_box button, .st-key-ask_controls .st-key-assistant_box button {{
     height: 40px !important; min-height: 40px !important; }}

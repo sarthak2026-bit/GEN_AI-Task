@@ -144,9 +144,13 @@ class PageSizeTests(unittest.TestCase):
         t = tpl.get(tpl.DEFAULT_ID)
         self.assertEqual(tpl.MARGIN_PRESETS, {"Narrow": 10.0, "Balanced": 13.0, "Spacious": 17.0})
         for mm in tpl.MARGIN_PRESETS.values():
-            self.assertEqual(tpl.look(t, StyleConfig(margin_mm=mm)).margin, mm)
-            doc = Document(io.BytesIO(render_docx.render_resume_docx(Resume.from_dict(SAMPLE), t.id,
-                                                                     style=StyleConfig(margin_mm=mm))))
+            style = StyleConfig(margin_mm=mm)
+            self.assertEqual(tpl.look(t, style).margin, mm)
+            doc = Document(io.BytesIO(render_docx.render_resume_docx(Resume.from_dict(SAMPLE), t.id, style=style)))
+            # A margin the user picked is never changed by the page-fit steps (they only tighten template
+            # defaults); Word uses exactly that margin, like the PDF and the preview.
+            fit = render_pdf.paginate(Resume.from_dict(SAMPLE), t.id, style=style).fit
+            self.assertEqual(tpl.look(t, style, fit=fit).margin, mm)
             self.assertAlmostEqual(doc.sections[0].left_margin, Mm(mm), delta=Mm(0.2))
         compact = tpl.look(t, StyleConfig(compact_fit=True))
         normal = tpl.look(t, StyleConfig())
@@ -414,6 +418,176 @@ class AssistantTests(unittest.TestCase):
         self.assertTrue(render_pdf.drawable("Plain English, café"))
         self.assertFalse(render_pdf.drawable("मैं"))
         self.assertNotIn("Saved from Grill Assistant", render_docx.prep_kit_markdown(self.result))
+
+
+# --------------------------------------------------------------------------------------------------------
+# Pages: auto fit, + Add Page / - Remove Page (target_pages) and "Start on a new page" (page_break_before)
+# --------------------------------------------------------------------------------------------------------
+
+def docx_pages(data: bytes) -> int:
+    """Pages of a DOCX as the export lays them out: 1 + its explicit page breaks."""
+    xml = Document(io.BytesIO(data)).element.xml
+    return 1 + xml.count("<w:pageBreakBefore/>") + xml.count('w:type="page"')
+
+
+def words(text: str) -> set:
+    return {w.strip(".,;:()|·•") for w in text.split()} - {""}
+
+
+# One template of each layout: single column, side-label headings, sidebar (tinted), sidebar (solid, name in it),
+# top grid.
+LAYOUTS = [tpl.DEFAULT_ID, "side_label_professional", "cloud_architect_sidebar", "accent_sidebar_pro",
+           "strategy_top_grid"]
+
+
+class PagePlanTests(unittest.TestCase):
+    def outputs(self, resume: Resume, template_id: str, style: StyleConfig):
+        """(plan, PDF bytes, HTML, DOCX bytes) for one resume / template / style."""
+        return (render_pdf.paginate(resume, template_id, style=style),
+                render_pdf.render_resume_pdf(resume, template_id, style=style),
+                render_html.render_resume(resume, template_id, style=style),
+                render_docx.render_resume_docx(resume, template_id, style=style))
+
+    def assert_pages(self, resume: Resume, template_id: str, style: StyleConfig, pages: int) -> tuple:
+        plan, pdf, html, docx = self.outputs(resume, template_id, style)
+        self.assertEqual(plan.pages, pages)
+        self.assertEqual(len(pdf_pages(pdf)), pages)                                  # PDF
+        self.assertEqual(html.count('role="document"'), pages)                        # one HTML sheet per page
+        self.assertIn(f'data-pages="{pages}"', html)
+        self.assertEqual(docx_pages(docx), pages)                                     # DOCX
+        return plan, pdf, html, docx
+
+    def test_style_round_trip_and_limits(self):
+        style = StyleConfig.from_dict({"target_pages": "3", "page_break_before": ["projects", 7]})
+        self.assertEqual((style.target_pages, style.page_break_before), (3, ["projects", "7"]))
+        self.assertEqual(StyleConfig.from_dict(style.to_dict()), style)
+        self.assertEqual(StyleConfig.from_dict({"target_pages": 9}).target_pages, 4)    # at most 4 pages
+        self.assertEqual(StyleConfig.from_dict({"target_pages": 0}).target_pages, 1)
+        self.assertIsNone(StyleConfig.from_dict({"target_pages": "auto"}).target_pages)
+        self.assertIsNone(StyleConfig.from_dict({}).target_pages)
+
+    def test_a_standard_one_page_resume_is_one_a4_page(self):
+        resume = Resume.from_dict(SAMPLE)
+        for template_id in LAYOUTS:
+            with self.subTest(template=template_id):
+                _, pdf, html, _ = self.assert_pages(resume, template_id, StyleConfig(), 1)
+                self.assertEqual(tuple(round(x, 1) for x in pdf_pages(pdf)[0]), (595.3, 841.9))   # A4
+                self.assertNotIn("Page 1 of", html)   # no page labels, no second (blank) sheet
+        one = sum(render_pdf.paginate(resume, t.id).pages == 1 for t in tpl.TEMPLATES)
+        self.assertGreaterEqual(one, 40, "the sample profile should fit one A4 page in nearly every template")
+        demo = Resume.from_dict(tpl.DEMO_PROFILE)   # the dummy preview of the default template: one page too
+        self.assertEqual(render_pdf.paginate(demo, tpl.DEFAULT_ID).pages, 1)
+
+    def test_a_nearly_empty_last_page_is_tightened_away_without_losing_text(self):
+        resume = Resume.from_dict(SAMPLE)
+        writer = render_pdf.ResumeWriter(resume, tpl.DEFAULT_ID)   # the user's spacing, no fit step
+        writer.render()
+        self.assertEqual(writer.pages, 2)
+        self.assertLess(writer.last_fill, render_pdf.NEAR_EMPTY)    # only a few lines spill onto page 2
+        plan = render_pdf.paginate(resume, tpl.DEFAULT_ID)
+        self.assertEqual((plan.pages, plan.natural), (1, 2))
+        self.assertGreater(plan.fit, 0)
+        lk = tpl.look(tpl.get(tpl.DEFAULT_ID), None, fit=plan.fit)
+        self.assertGreaterEqual(lk.margin, 10.0)
+        self.assertGreaterEqual(lk.lh, tpl.LINE_HEIGHT_RANGE[0])
+        self.assertGreaterEqual(lk.size, 9.0)
+        self.assertEqual(words(pdf_text(render_pdf.render_resume_pdf(resume, tpl.DEFAULT_ID))),
+                         words(pdf_text(bytes(writer.pdf.output()))))
+
+    def test_the_users_own_size_and_spacing_are_never_tightened(self):
+        t = tpl.get(tpl.DEFAULT_ID)
+        style = StyleConfig(body_pt=11.0, line_height=1.3, margin_mm=17.0, section_gap_pt=12.0)
+        mine = tpl.look(t, style)
+        for fit in range(1, len(tpl.FIT_STEPS)):
+            with self.subTest(fit=fit):
+                lk = tpl.look(t, style, fit=fit)
+                self.assertEqual((lk.size, lk.lh, lk.margin, lk.gap), (mine.size, mine.lh, mine.margin, mine.gap))
+                auto = tpl.look(t, StyleConfig(), fit=fit)   # template defaults: tightened
+                self.assertLess(auto.margin, tpl.look(t, StyleConfig()).margin)
+        # A bigger text size the user asked for stays bigger, even when it needs more room (a page more if need be).
+        resume = Resume.from_dict(SAMPLE)
+        plan = render_pdf.paginate(resume, tpl.DEFAULT_ID, style=StyleConfig(body_pt=11.0))
+        self.assertEqual(tpl.look(t, StyleConfig(body_pt=11.0), fit=plan.fit).size, 11.0)
+
+    def test_target_two_pages_and_a_manual_break_give_exactly_two_pages_everywhere(self):
+        resume = Resume.from_dict(SAMPLE)
+        base_text = words(pdf_text(render_pdf.render_resume_pdf(resume, tpl.DEFAULT_ID)))
+        for template_id in LAYOUTS:
+            for style in (StyleConfig(target_pages=2), StyleConfig(page_break_before=["projects"])):
+                with self.subTest(template=template_id, style=style):
+                    plan, pdf, html, docx = self.assert_pages(resume, template_id, style, 2)
+                    self.assertTrue(plan.breaks)
+                    first = plan.breaks[0]
+                    self.assertEqual(plan.page_of(first), 2)            # that section opens page 2
+                    sheets = html.split('role="document"')[1:]
+                    self.assertIn(f'data-sec="{first}">', sheets[1])    # with its heading, on the second sheet
+                    self.assertNotIn(f'data-sec="{first}"', sheets[0])
+                    if template_id == tpl.DEFAULT_ID:
+                        self.assertEqual(words(pdf_text(pdf)), base_text)   # same text, just on two pages
+                        self.assertIn("Page 2 of 2", html)
+        style = StyleConfig(page_break_before=["projects"])
+        self.assertEqual(render_pdf.paginate(resume, tpl.DEFAULT_ID, style=style).breaks, ("projects",))
+
+    def test_remove_page_returns_to_one_page_with_every_word_and_section(self):
+        resume = Resume.from_dict(SAMPLE)
+        for template_id in LAYOUTS:
+            with self.subTest(template=template_id):
+                two = StyleConfig(target_pages=2, page_break_before=["projects"])
+                _, pdf2, html2, docx2 = self.assert_pages(resume, template_id, two, 2)
+                # - Remove Page: target 1, the user's breaks that no longer fit are dropped (ui remove_page)
+                one = StyleConfig(target_pages=1, page_break_before=[])
+                _, pdf1, html1, docx1 = self.assert_pages(resume, template_id, one, 1)
+                self.assertEqual(words(pdf_text(pdf1)), words(pdf_text(pdf2)))
+                self.assertEqual(words(docx_text(docx1)), words(docx_text(docx2)))
+                sections = set(build_blocks(resume))
+                for html in (html1, html2):
+                    for key in sections:
+                        self.assertIn(f'data-sec="{key}"', html)
+
+    def test_add_page_up_to_four(self):
+        resume = Resume.from_dict(SAMPLE)
+        pages = []
+        for target in (1, 2, 3, 4):
+            plan = render_pdf.paginate(resume, tpl.DEFAULT_ID, style=StyleConfig(target_pages=target))
+            pages.append(plan.pages)
+            self.assertFalse(plan.overflow)
+        self.assertEqual(pages, [1, 2, 3, 4])
+        self.assertFalse(render_pdf.paginate(resume, tpl.DEFAULT_ID, style=StyleConfig(target_pages=4)).can_add)
+        self.assertTrue(render_pdf.paginate(resume, tpl.DEFAULT_ID, style=StyleConfig(target_pages=2)).can_add)
+        self.assert_pages(resume, tpl.DEFAULT_ID, StyleConfig(target_pages=4), 4)
+
+    def test_content_that_cannot_fit_the_target_is_never_cut(self):
+        big = copy.deepcopy(SAMPLE)
+        big["experience"] = big["experience"] * 8
+        big["projects"] = big["projects"] * 4
+        resume = Resume.from_dict(big)
+        natural = render_pdf.paginate(resume, tpl.DEFAULT_ID)
+        plan = render_pdf.paginate(resume, tpl.DEFAULT_ID, style=StyleConfig(target_pages=1))
+        self.assertTrue(plan.overflow)                      # the UI shows a notice
+        self.assertGreater(plan.pages, 1)
+        self.assertLessEqual(plan.pages, natural.pages)     # tightened as far as it goes
+        self.assertEqual(plan.fit, len(tpl.FIT_STEPS) - 1)
+        tight = render_pdf.render_resume_pdf(resume, tpl.DEFAULT_ID, style=StyleConfig(target_pages=1))
+        self.assertEqual(words(pdf_text(tight)), words(pdf_text(render_pdf.render_resume_pdf(resume, tpl.DEFAULT_ID))))
+
+    def test_pieces_are_kept_whole_and_headings_stay_with_their_first_piece(self):
+        big = copy.deepcopy(SAMPLE)
+        big["projects"] = big["projects"] * 6
+        resume = Resume.from_dict(big)
+        plan = render_pdf.paginate(resume, tpl.DEFAULT_ID)
+        self.assertGreater(plan.pages, 1)
+        projects = plan.plan["projects"]
+        self.assertEqual(list(projects), sorted(projects))          # pieces run forward, page by page
+        self.assertGreater(len(set(projects)), 1)                   # the section continues on the next page
+        html = render_html.render_resume(resume, tpl.DEFAULT_ID)
+        self.assertIn('data-sec="projects" data-cont="1"', html)    # carried over without its heading
+        pdf = render_pdf.render_resume_pdf(resume, tpl.DEFAULT_ID)
+        with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+            for page_no, page in enumerate(doc, 1):                 # each entry's title is on the page planned
+                titles = [i for i, p in enumerate(projects) if p == page_no]
+                text = page.get_text()
+                for i in titles:
+                    self.assertIn(Resume.from_dict(big).projects[i].title.split(":")[0], text)
 
 
 if __name__ == "__main__":

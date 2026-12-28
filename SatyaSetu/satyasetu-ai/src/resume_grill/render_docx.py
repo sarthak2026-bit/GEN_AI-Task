@@ -7,8 +7,10 @@ Office fonts the bundled preview / PDF fonts are metric-compatible with (Carlito
 Caladea = Cambria), so Word lays the text out the same way. The DOCX keeps each template's header style, heading
 style, date placement and skills style. Two-column templates use one borderless two-cell table (side cell shaded
 for "tint"/"solid" sidebars), top-grid templates a borderless row of cells, side-label headings a borderless
-label | content table per section; everything else is plain paragraphs, the most ATS-friendly form. Unicode text
-(including non-Latin names) is kept as is.
+label | content table per section; everything else is plain paragraphs, the most ATS-friendly form. Pages follow
+`render_pdf.paginate` (the same fit level, and an explicit page break before each page's first piece; a two-column
+template gets one table per page), so Word breaks where the PDF and the preview do. Unicode text (including
+non-Latin names) is kept as is.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Mm, Pt, RGBColor
 
+from src.resume_grill import render_pdf
 from src.resume_grill import templates as tpl
 from src.resume_grill.schema import (QA_SECTIONS, Entry, GrillResult, Resume, Section, StyleConfig, clean, contacts,
                                      visible_blocks)
@@ -125,11 +128,11 @@ def _run_shade(run, fill_hex: str) -> None:
 
 class DocxWriter:
     def __init__(self, resume: Resume, template_id: str, accent: str = "", compact: bool = False,
-                 style: Optional[StyleConfig] = None):
+                 style: Optional[StyleConfig] = None, fit: int = 0):
         self.resume = resume
         self.style = style
         self.t = tpl.get(template_id)
-        self.look = lk = tpl.look(self.t, style, accent, compact)
+        self.look = lk = tpl.look(self.t, style, accent, compact, fit)
         self.m = tpl.Metrics(lk.margin, lk.lh, lk.gap, lk.size)
         self.acc_hex = lk.accent
         self.acc = _rgb(self.acc_hex)
@@ -443,21 +446,24 @@ class DocxWriter:
                 self.add(p, label + ": ", bold=True)
             self.add(p, ", ".join(items))
 
-    def section(self, container, sec: Section, width, narrow: bool = False) -> None:
-        self.number += 1
+    def section(self, container, sec: Section, width, narrow: bool = False, number: int = 0,
+                cont: bool = False) -> None:
+        """A section, or (`cont`) the part of it carried over from the previous page, without its heading."""
+        self.number = number or self.number + 1
         style = self.t.side_heading if narrow else self.t.heading
         body, body_w = container, width
         if style == "side_label":
             label_w = int(width * 0.22)
             label, body = self.table(container, 2, [label_w, int(width - label_w)])
-            _cell_border(label, "top", self.acc_hex.lstrip("#"), 12)
-            lp = label.paragraphs[0]
-            _spacing(lp, 6 * self.g, 0)
-            self.add(lp, sec.title, bold=True, color=self.hc or self.acc, size=(self.size - 0.4) * self.hs, caps=True,
-                     font=self.head_font)
+            if not cont:
+                _cell_border(label, "top", self.acc_hex.lstrip("#"), 12)
+                lp = label.paragraphs[0]
+                _spacing(lp, 6 * self.g, 0)
+                self.add(lp, sec.title, bold=True, color=self.hc or self.acc, size=(self.size - 0.4) * self.hs,
+                         caps=True, font=self.head_font)
             _spacing(body.paragraphs[0], 4 * self.g, 0)
             body_w = int(width - label_w) - Mm(2)
-        else:
+        elif not cont:
             self.heading(container, sec.title, style, width)
         if sec.kind == "text":
             self.add(self.para(body), sec.text)
@@ -471,47 +477,77 @@ class DocxWriter:
         else:
             self.bullets(body, sec.items)
 
-    def render(self) -> bytes:
+    def page_break(self) -> None:
+        """Start a new page: an empty 1 pt paragraph with "page break before" (works before a table too)."""
+        p = self.doc.add_paragraph()
+        pf = p.paragraph_format
+        pf.page_break_before = True
+        pf.space_before = pf.space_after = Pt(0)
+        pf.line_spacing = Pt(1)
+        rpr = OxmlElement("w:rPr")
+        sz = OxmlElement("w:sz")
+        sz.set(qn("w:val"), "2")
+        rpr.append(sz)
+        _insert(p._p.get_or_add_pPr(), rpr, "w:rPr", _PPR_SEQ)
+
+    def on_page(self, container, blocks, keys: Sequence[str], page: int, width, numbers, narrow: bool = False):
+        """The pieces of `keys` the page plan puts on `page` (see templates.pieces)."""
+        for key in keys:
+            sec = blocks[key]
+            parts = tpl.pieces(sec, self.t, narrow)
+            idx = [i for i in range(len(parts)) if self.layout.page_of(key, i) == page]
+            if idx:
+                self.section(container, tpl.sub_section(sec, [parts[i] for i in idx]), width, narrow,
+                             number=numbers[key], cont=idx[0] != 0)
+
+    def render(self, layout=None) -> bytes:
+        """`layout`: render_pdf.paginate's page plan; each of its pages starts with an explicit page break, so Word
+        breaks where the PDF and the preview do."""
         t = self.t
+        if layout is None:
+            layout = render_pdf.paginate(self.resume, t.id, self.look.compact, self.style)
+        self.layout = layout
         blocks = visible_blocks(self.resume, self.style)
         main_keys, side_keys = tpl.arrange(t, list(blocks), self.look.order)
-        layout = tpl.layout_of(t, side_keys)
-        sidebar = layout in ("sidebar_left", "sidebar_right")
+        kind = tpl.layout_of(t, side_keys)
+        sidebar = kind in ("sidebar_left", "sidebar_right")
         header_in_side = t.header == "sidebar" and sidebar
+        drawn = side_keys + main_keys if kind == "top_grid" else main_keys + (side_keys if sidebar else [])
+        numbers = {k: i for i, k in enumerate(drawn, 1)}
         if not header_in_side:
             self.header(self.doc)
-        if layout == "top_grid":
-            n = len(side_keys)
-            cell_w = int(self.text_w / n)
-            cells = self.table(self.doc, n, [cell_w] * n)
-            for cell, key in zip(cells, side_keys):
-                self.section(cell, blocks[key], cell_w - Mm(3), narrow=True)
-                _cell_border(cell, "bottom", "D5D9DE", 6)
-            for key in main_keys:
-                self.section(self.doc, blocks[key], self.text_w)
-        elif sidebar:
-            side_w = int(self.text_w * t.side_w)
-            main_w = int(self.text_w - side_w)
-            left_w, right_w = (side_w, main_w) if t.layout == "sidebar_left" else (main_w, side_w)
-            left, right = self.table(self.doc, 2, [left_w, right_w])
-            side_cell, main_cell = (left, right) if t.layout == "sidebar_left" else (right, left)
-            if t.side_fill in ("tint", "solid"):
-                _shade(side_cell._tc, self.acc_hex.lstrip("#") if t.side_fill == "solid"
-                       else self.tint_hex)
-            elif t.side_fill == "line":
-                _cell_border(side_cell, "right" if t.layout == "sidebar_left" else "left",
-                             self.acc_hex.lstrip("#"), 12)
-            for key in main_keys:
-                self.section(main_cell, blocks[key], main_w - Mm(4))
-            self.light = t.side_fill == "solid"
-            if header_in_side:
-                self.header(side_cell, in_side=True)
-            for key in side_keys:
-                self.section(side_cell, blocks[key], side_w - Mm(4), narrow=True)
-            self.light = False
-        else:
-            for key in main_keys:
-                self.section(self.doc, blocks[key], self.text_w)
+        for page in range(1, layout.pages + 1):
+            if page > 1:
+                self.page_break()
+            if kind == "top_grid":
+                if page == 1:
+                    n = len(side_keys)
+                    cell_w = int(self.text_w / n)
+                    cells = self.table(self.doc, n, [cell_w] * n)
+                    for cell, key in zip(cells, side_keys):
+                        self.section(cell, blocks[key], cell_w - Mm(3), narrow=True, number=numbers[key])
+                        _cell_border(cell, "bottom", "D5D9DE", 6)
+                self.on_page(self.doc, blocks, main_keys, page, self.text_w, numbers)
+            elif sidebar:   # one borderless two-cell table per page
+                side_w = int(self.text_w * t.side_w)
+                main_w = int(self.text_w - side_w)
+                left_w, right_w = (side_w, main_w) if t.layout == "sidebar_left" else (main_w, side_w)
+                left, right = self.table(self.doc, 2, [left_w, right_w])
+                side_cell, main_cell = (left, right) if t.layout == "sidebar_left" else (right, left)
+                if t.side_fill in ("tint", "solid"):
+                    _shade(side_cell._tc, self.acc_hex.lstrip("#") if t.side_fill == "solid"
+                           else self.tint_hex)
+                elif t.side_fill == "line":
+                    _cell_border(side_cell, "right" if t.layout == "sidebar_left" else "left",
+                                 self.acc_hex.lstrip("#"), 12)
+                self.on_page(main_cell, blocks, main_keys, page, main_w - Mm(4), numbers)
+                self.light = t.side_fill == "solid"
+                if header_in_side and page == 1:
+                    self.header(side_cell, in_side=True)
+                self.on_page(side_cell, blocks, side_keys, page, side_w - Mm(4), numbers, narrow=True)
+                self.light = False
+            else:
+                self.on_page(self.doc, blocks, main_keys, page, self.text_w, numbers)
         buf = io.BytesIO()
         self.doc.save(buf)
         return buf.getvalue()
@@ -520,8 +556,9 @@ class DocxWriter:
 def render_resume_docx(resume: Resume, template_id: str, accent: str = "", compact: bool = False,
                        style: Optional[StyleConfig] = None) -> bytes:
     """The resume as an editable Word document in the chosen template, on the StyleConfig's page size (A4 by
-    default)."""
-    return DocxWriter(resume, template_id, accent, compact, style).render()
+    default), on the same pages as the PDF and the preview (render_pdf.paginate)."""
+    layout = render_pdf.paginate(resume, template_id, compact, style)
+    return DocxWriter(resume, template_id, accent, compact, style, fit=layout.fit).render(layout)
 
 
 def prep_kit_markdown(result: GrillResult, notes: Sequence[Tuple[str, str]] = ()) -> str:

@@ -97,8 +97,15 @@ def preview_template(page: Page) -> str:
     return next((c[5:] for c in cls.split() if c.startswith("rg-t-")), "")
 
 
+def sheets(page: Page):
+    """The preview's page sheets (one `.rg-paper` per PDF page)."""
+    return page.locator(".st-key-rg_preview .rg-sheets").filter(visible=True).first.locator(":scope > .rg-paper")
+
+
 def sections_in_preview(page: Page) -> List[str]:
-    return preview(page).locator("[data-sec]").evaluate_all("els => els.map(e => e.dataset.sec)")
+    """Section keys in reading order across every sheet; a section carried over to the next sheet counts once."""
+    return page.locator(".st-key-rg_preview .rg-sheets").filter(visible=True).first.locator(
+        "[data-sec]:not([data-cont])").evaluate_all("els => els.map(e => e.dataset.sec)")
 
 
 def fill(page: Page, selector: str, value: str) -> None:
@@ -135,23 +142,29 @@ def load_sample(page: Page) -> None:
 
 
 def assert_sheet(page: Page, where: str, size: str = "A4") -> int:
-    """The preview sheet is white, its text dark, and it is exactly N pages of `size` tall for its width (N = the
-    PDF's page count, which the fit indicator shows). Returns N."""
+    """The preview is N separate white sheets with dark text, each exactly one `size` page tall for its width, none of
+    them blank (N = the PDF's page count, which the fit indicator and the page bar show). Returns N."""
     _, short, w, h = tpl.PAGE_SIZES[size]
-    info = preview(page).evaluate(
-        """e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    expect(sheets(page).first).to_be_visible(timeout=TIMEOUT)
+    info = page.locator(".st-key-rg_preview .rg-sheets").filter(visible=True).first.evaluate(
+        """box => [...box.querySelectorAll(':scope > .rg-paper')].map(e => {
+                  const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+                  const body = e.querySelector('.rg-main .rg-sec .rg-body');
+                  const text = [...e.querySelectorAll('.rg-sec')].map(x => x.innerText).join('').trim();
                   return {ratio: r.height / r.width, pages: parseInt(s.getPropertyValue('--pages')),
-                          bg: s.backgroundColor,
-                          ink: getComputedStyle(e.querySelector('.rg-main .rg-sec .rg-body')).color}; }""")
-    assert info["bg"] == "rgb(255, 255, 255)", f"{where}: preview paper is not white: {info}"
-    r, g, b = (int(x) for x in re.findall(r"\d+", info["ink"])[:3])
-    assert r + g + b < 200, f"{where}: preview text is not dark: {info}"
-    pages = info["pages"]
-    assert pages >= 1
-    # min-height is pages x the page; the HTML content must not run past it (that would mean the preview is longer
-    # than the PDF the user downloads).
+                          declared: parseInt(box.dataset.pages), bg: s.backgroundColor,
+                          ink: body ? getComputedStyle(body).color : '', text: text.length}; })""")
+    pages = len(info)
+    assert pages >= 1, f"{where}: no sheet"
     ratio = h / w
-    assert pages * ratio - 0.01 <= info["ratio"] <= pages * ratio + 0.03, f"{where}: not {pages} {size} page(s): {info}"
+    for n, sheet in enumerate(info, 1):
+        assert sheet["pages"] == pages and sheet["declared"] == pages, f"{where}: page count mismatch: {info}"
+        assert sheet["bg"] == "rgb(255, 255, 255)", f"{where}: sheet {n} is not white: {sheet}"
+        # min-height is one page; the content must not run past it (the preview would be longer than the PDF).
+        assert ratio - 0.01 <= sheet["ratio"] <= ratio + 0.03, f"{where}: sheet {n} is not one {size} page: {sheet}"
+        assert sheet["text"] > 0, f"{where}: sheet {n} of {pages} is blank: {info}"
+    r, g, b = (int(x) for x in re.findall(r"\d+", info[0]["ink"])[:3])
+    assert r + g + b < 200, f"{where}: preview text is not dark: {info[0]}"
     label = f"1 {short} page (Recruiter Ideal)" if pages == 1 else f"{pages} {short} pages"
     fit = page.locator(".st-key-rg_fit").filter(visible=True).first
     expect(fit).to_contain_text(f"Estimated: {label}")
@@ -324,10 +337,11 @@ def test_live_editor_text_sections_design_and_downloads(page: Page, app_server: 
     fill(page, ".st-key-rg_title_projects input", "Selected Projects")
     page.keyboard.press("Escape")
     expect(preview_box(page)).to_contain_text("Selected Projects")
-    click(page, ".st-key-rg_add_cus button")
     custom = page.locator("[class*='st-key-rg_entry_cus_']")
-    expect(custom).to_have_count(2)
-    new_box = custom.nth(1)
+    before = custom.count()   # the sample (sized as a typical one-page resume) has no custom section of its own
+    click(page, ".st-key-rg_add_cus button")
+    expect(custom).to_have_count(before + 1)
+    new_box = custom.nth(before)
     new_box.get_by_label("Section heading").fill("Patents")
     new_box.get_by_label("Section heading").press("Tab")
     new_box.get_by_label("Entries (one per line)").fill("Low-power sensor patent")
@@ -457,6 +471,145 @@ def test_live_editor_on_a_phone(page: Page, app_server: str, shots: Path, consol
     expect(visible(page, ".st-key-rg_downloads")).to_be_visible()
     assert_fits(page, "phone live preview")
     page.screenshot(path=str(shots / "resume_editor_phone.png"), full_page=True)
+    no_errors(console_errors)
+
+
+# --------------------------------------------------------------------------------------------------------
+# Page controls: + Add Page / - Remove Page / "Start on a new page"
+# --------------------------------------------------------------------------------------------------------
+
+def page_count_label(page: Page) -> str:
+    return visible(page, ".st-key-rg_pagebar").inner_text()
+
+
+def assert_pages(page: Page, n: int, where: str) -> None:
+    """n separate sheets, none blank; the page bar, the fit estimate and the PDF engine agree."""
+    expect(sheets(page)).to_have_count(n, timeout=TIMEOUT)
+    assert assert_sheet(page, where) == n
+    expect(visible(page, ".st-key-rg_pagebar")).to_contain_text(f"{n} A4 page{'s' if n != 1 else ''}")
+    remove = visible(page, ".st-key-rg_b_page_remove button")
+    (expect(remove).to_be_disabled() if n == 1 else expect(remove).to_be_enabled())
+
+
+def snap(page: Page, path: Path) -> None:
+    """A screenshot once the run has finished and no tooltip is open (a capture during a rerun can catch the
+    preview while it is being redrawn)."""
+    page.mouse.move(5, (page.viewport_size or DESKTOP)["height"] - 5)
+    settle(page)
+    page.evaluate("""() => { const r = document.querySelector('.st-key-rg_ed_right');
+                             const col = r && r.closest('[data-testid="stColumn"]'); if (col) col.scrollTop = 0; }""")
+    page.wait_for_timeout(400)
+    page.screenshot(path=str(path), full_page=True)
+
+
+def text_of_preview(page: Page) -> str:
+    return " ".join(page.locator(".st-key-rg_preview .rg-sheets").filter(visible=True).first.locator(
+        ":scope > .rg-paper").all_inner_texts())
+
+
+def test_page_controls_add_remove_and_new_page_break(page: Page, app_server: str, shots: Path, tmp_path: Path,
+                                                     console_errors: List[str]) -> None:
+    page.set_viewport_size(DESKTOP)
+    open_resume_grill(page, app_server)
+    load_sample(page)
+    # A standard one-page resume is one A4 sheet by default (no blank or nearly empty second page).
+    assert_pages(page, 1, "default")
+    expect(visible(page, ".st-key-rg_pagebar")).to_contain_text("auto")
+    # The page bar sits above the split editor, beside nothing that overlaps it, and its buttons are full size.
+    bar = visible(page, ".st-key-rg_pagebar").bounding_box()
+    left = visible(page, ".st-key-rg_ed_left").bounding_box()
+    assert bar and left and bar["y"] + bar["height"] <= left["y"] + 1, (bar, left)
+    for key in ("rg_b_page_remove", "rg_b_page_add"):
+        box = visible(page, f".st-key-{key} button").bounding_box()
+        assert box and box["height"] >= 32, (key, box)
+
+    fill(page, ".st-key-rg_p_title input", "Platform Engineer")
+    expect(preview_box(page)).to_contain_text("Platform Engineer")
+    sections = sections_in_preview(page)
+    words = set(re.findall(r"\w+", text_of_preview(page)))
+
+    # + Add Page: 2, then 3 sheets; every section and word stays, in the same order.
+    click(page, ".st-key-rg_b_page_add button")
+    assert_pages(page, 2, "add 1")
+    expect(visible(page, ".st-key-rg_pagebar")).to_contain_text("set to 2")
+    expect(page.locator(".st-key-rg_fit").filter(visible=True).first).to_contain_text("Estimated: 2 A4 pages")
+    assert sections_in_preview(page) == sections
+    pdf = _download(page, "rg_dl_pdf", tmp_path / "two.pdf")
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        assert doc.page_count == 2, doc.page_count
+        assert "PLATFORM ENGINEER" in " ".join(p.get_text() for p in doc).upper()
+    docx = Document(io.BytesIO(_download(page, "rg_dl_docx", tmp_path / "two.docx")))
+    breaks = sum(1 for p in docx.paragraphs if p.paragraph_format.page_break_before)
+    assert breaks == 1, f"the Word file should have exactly one page break, found {breaks}"
+    click(page, ".st-key-rg_b_page_add button")
+    assert_pages(page, 3, "add 2")
+    assert sections_in_preview(page) == sections
+    snap(page, shots / "resume_pages_desktop_3.png")
+
+    # - Remove Page: back to 2, then 1; nothing is lost (the edit included); at 1 page Remove is disabled.
+    click(page, ".st-key-rg_b_page_remove button")
+    assert_pages(page, 2, "remove 1")
+    click(page, ".st-key-rg_b_page_remove button")
+    assert_pages(page, 1, "remove 2")
+    assert sections_in_preview(page) == sections
+    assert words <= set(re.findall(r"\w+", text_of_preview(page))), "Remove Page lost text"
+    expect(visible(page, ".st-key-rg_p_title input")).to_have_value("Platform Engineer")
+    expect(page.get_by_text("Nothing was deleted")).to_have_count(0)   # it fits: no overflow notice
+
+    # "Start on a new page" (section menu): Projects heads page 2; turning it off brings back one page.
+    click(page, ".st-key-rg_b_more_projects button")
+    click(page, ".st-key-rg_b_break_projects button")
+    page.keyboard.press("Escape")
+    expect(page.locator(".st-key-rg_srow_projects")).to_contain_text("New page")
+    expect(sheets(page)).to_have_count(2, timeout=TIMEOUT)
+    # The break is the user's own choice: the count goes back to auto (no stale "set to 1" overflow warning).
+    expect(visible(page, ".st-key-rg_pagebar")).to_contain_text("auto")
+    expect(page.get_by_text("Nothing was deleted")).to_have_count(0)
+    first = sheets(page).nth(1).locator("[data-sec]").first
+    expect(first).to_have_attribute("data-sec", "projects")
+    expect(first).not_to_have_attribute("data-cont", "1")
+    assert_sheet(page, "manual break")
+    snap(page, shots / "resume_pages_desktop_break.png")
+    click(page, ".st-key-rg_b_page_remove button")   # Remove Page drops the user's break first
+    assert_pages(page, 1, "break removed")
+    expect(page.locator(".st-key-rg_srow_projects")).not_to_contain_text("New page")
+    assert sections_in_preview(page) == sections
+    assert_no_sideways_scroll(page)
+    snap(page, shots / "resume_pages_desktop.png")
+    no_errors(console_errors)
+
+
+def test_page_controls_on_a_phone(page: Page, app_server: str, shots: Path, console_errors: List[str]) -> None:
+    page.set_viewport_size(MOBILE)
+    page.emulate_media(color_scheme="dark")
+    open_resume_grill(page, app_server)
+    load_sample(page)
+    # Edit side: the page bar is there, fits the screen, buttons are touch-size.
+    expect(visible(page, ".st-key-rg_pagebar")).to_contain_text("1 A4 page")
+    expect(visible(page, ".st-key-rg_b_page_remove button")).to_be_disabled()
+    fill(page, ".st-key-rg_p_title input", "Platform Engineer")
+    click(page, ".st-key-rg_b_page_add button")
+    expect(visible(page, ".st-key-rg_pagebar")).to_contain_text("2 A4 pages")
+    # The count on its own line, then Remove Page and Add Page side by side at equal width, 40 px tall.
+    label = visible(page, ".st-key-rg_pagebar [data-testid='stMarkdownContainer'] p").bounding_box()
+    rem = visible(page, ".st-key-rg_b_page_remove button").bounding_box()
+    add = visible(page, ".st-key-rg_b_page_add button").bounding_box()
+    assert label and rem and add, (label, rem, add)
+    assert rem["y"] >= label["y"] + label["height"] - 1, f"buttons are not below the count: {label} {rem}"
+    assert abs(rem["y"] - add["y"]) < 2 and add["x"] > rem["x"] + rem["width"], f"not side by side: {rem} {add}"
+    assert abs(rem["width"] - add["width"]) < 2 and rem["height"] >= 40 and add["height"] >= 40, (rem, add)
+    assert_fits(page, "phone page bar (edit)")
+    snap(page, shots / "resume_pages_phone_edit.png")
+    # Live Preview side: the same bar, two separate sheets in A4 proportions.
+    segment(page, "rg_mview_bar", "Live Preview")
+    assert_pages(page, 2, "phone add")
+    assert_fits(page, "phone page bar (preview)")
+    snap(page, shots / "resume_pages_phone_preview.png")
+    click(page, ".st-key-rg_b_page_remove button")
+    assert_pages(page, 1, "phone remove")
+    expect(preview_box(page)).to_contain_text("Platform Engineer")
+    segment(page, "rg_mview_bar", "Edit")
+    expect(visible(page, ".st-key-rg_p_title input")).to_have_value("Platform Engineer")
     no_errors(console_errors)
 
 

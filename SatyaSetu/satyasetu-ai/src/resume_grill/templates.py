@@ -29,6 +29,7 @@ selectable and ATS-parseable.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -512,6 +513,7 @@ class Look:
     order: Tuple[str, ...]
     hidden: Tuple[str, ...]
     compact: bool
+    fit: int = 0            # page-fit level applied (0 = the user's own spacing)
 
     @property
     def page_name(self) -> str:
@@ -526,9 +528,23 @@ def template_section_gap_pt(template: Template) -> float:
     return round(SECTION_GAP_MM * DENSITY[template.density] / PT_MM, 1)
 
 
-def look(template: Template, style: Any = None, accent: str = "", compact: bool = False) -> Look:
+# Page-fit levels (render_pdf.paginate): each step tightens a little more, never below readable floors.
+# (gap multiplier, line-height reduction, margin reduction mm, body size reduction pt)
+FIT_STEPS: Tuple[Tuple[float, float, float, float], ...] = (
+    (1.0, 0.0, 0.0, 0.0),
+    (0.8, 0.04, 1.0, 0.0),
+    (0.65, 0.08, 2.0, 0.0),
+    (0.5, 0.12, 3.0, 0.5),
+)
+FIT_FLOOR_MARGIN, FIT_FLOOR_PT = 10.0, 9.0
+
+
+def look(template: Template, style: Any = None, accent: str = "", compact: bool = False, fit: int = 0) -> Look:
     """Merge a template with a StyleConfig (or None) into a Look. `accent` / `compact` are the older arguments of
-    the renderers and still work; the StyleConfig wins where it sets a value."""
+    the renderers and still work; the StyleConfig wins where it sets a value. `fit` (0-3, chosen by
+    render_pdf.paginate) tightens gaps, line height, margins and, at the last step only, the text by 0.5 pt, so a
+    resume can drop a nearly empty last page or meet the page count the user asked for. It tightens only the values
+    the StyleConfig leaves on the template's own (a size, line height, margin or gap the user set stays exact)."""
     t = template
     s = style
     page = getattr(s, "page_size", "A4") if s else "A4"
@@ -541,7 +557,18 @@ def look(template: Template, style: Any = None, accent: str = "", compact: bool 
     if compact:  # never touches the font size, so text stays readable and ATS-safe
         floor = LINE_HEIGHT_RANGE[0] if (s and s.line_height) else 1.18   # a template's own spacing stays >= 1.18
         margin, lh, gap = max(10.0, margin - 2.5), max(floor, round(lh - 0.05, 2)), gap * 0.6
-    family = FONT_FAMILIES.get(getattr(s, "font_family", "") or "")
+    fit = max(0, min(len(FIT_STEPS) - 1, int(fit or 0)))
+    if fit:   # only what the user left on the template's own value: an explicit choice is never overridden
+        g_mul, lh_cut, m_cut, pt_cut = FIT_STEPS[fit]
+        if not (s and s.section_gap_pt):
+            gap *= g_mul
+        if not (s and s.line_height):
+            lh = max(min(lh, LINE_HEIGHT_RANGE[0]), round(lh - lh_cut, 2))
+        if not (s and s.margin_mm):
+            margin = max(min(margin, FIT_FLOOR_MARGIN), margin - m_cut)
+        if not (s and s.body_pt):
+            size = max(min(size, FIT_FLOOR_PT), size - pt_cut)
+    family =FONT_FAMILIES.get(getattr(s, "font_family", "") or "")
     if family:
         body, name, heading = (FONTS_BY_KEY[k] for k in family[1:])
     else:
@@ -560,7 +587,39 @@ def look(template: Template, style: Any = None, accent: str = "", compact: bool 
         ink=ink or INK, muted=mix(ink, "#FFFFFF", 0.32) if ink else MUTED,
         tint=tint or mix(acc, "#FFFFFF", 0.9), tint2=mix(tint, acc, 0.3) if tint else mix(acc, "#FFFFFF", 0.7),
         order=tuple(getattr(s, "section_order", []) or []), hidden=tuple(getattr(s, "hidden_sections", []) or []),
-        compact=compact)
+        compact=compact, fit=fit)
+
+
+def pieces(sec: Any, template: Template, narrow: bool = False) -> List[Any]:
+    """The pieces of a section that a page break may fall between: each entry, each list item, each skill group
+    (a pair of groups in the two-column skills layout), or the whole section (a paragraph, a chip cloud, one-line
+    skills). The PDF records the page each piece starts on, and the HTML preview and the DOCX put the same pieces on
+    the same pages, so all three break in the same places."""
+    if sec.kind == "entries":
+        return list(sec.entries)
+    if sec.kind == "list":
+        return list(sec.items)
+    if sec.kind == "skills":
+        style = template.skills
+        groups = list(sec.groups)
+        if style in ("compact", "inline") or not groups:
+            return [groups]
+        if style == "columns" and not narrow:
+            return [groups[i:i + 2] for i in range(0, len(groups), 2)]
+        return [[g] for g in groups]
+    return [None]   # text, chips: one piece
+
+
+def sub_section(sec: Any, chosen: Sequence[Any]) -> Any:
+    """A copy of `sec` holding only the `chosen` pieces (from `pieces()`), drawn by the usual section code."""
+    out = copy.copy(sec)
+    if sec.kind == "entries":
+        out.entries = list(chosen)
+    elif sec.kind == "list":
+        out.items = list(chosen)
+    elif sec.kind == "skills":
+        out.groups = [g for piece in chosen for g in piece]
+    return out
 
 
 def readability_warnings(lk: Look) -> List[str]:
@@ -654,14 +713,12 @@ SAMPLE_PROFILE: Dict = {
          "date": "2023"},
         {"title": "Top 5% in LeetCode weekly contests", "detail": "", "date": "2024"},
     ],
-    "leadership": ["Coordinator, Coding Club: ran weekly DSA sessions for juniors",
-                   "Volunteer, NSS: digital literacy drive in nearby villages"],
+    # Sized like a typical one-page fresher resume (it fits one page in the templates; see
+    # tests/test_resume_grill_editor.py). Leadership and custom sections are left for the user to add.
+    "leadership": [],
     "languages": "English, Hindi, Tamil",
     "interests": "Open source, Chess, Trekking",
-    "custom_sections": [
-        {"heading": "Open Source", "items": ["Contributed documentation fixes and a bug fix to LangChain",
-                                             "Maintainer of a small Python CLI for PDF text extraction"]},
-    ],
+    "custom_sections": [],
 }
 
 # --------------------------------------------------------------------------------------------------------
@@ -710,9 +767,6 @@ DEMO_PROFILE: Dict = {
          "link": "", "start": "Aug 2023", "end": "Dec 2023",
          "bullets": ["Built a weekly forecasting pipeline scheduled in Airflow with retries and alerts",
                      "Compared baseline and gradient-boosting models with time-based cross-validation"]},
-        {"title": "OpenNotes: collaborative study notes", "tech": "TypeScript, React, Redis",
-         "link": "", "start": "Jan 2023", "end": "Apr 2023",
-         "bullets": ["Implemented real-time presence and note locking with Redis pub/sub"]},
     ],
     "experience": [
         {"role": "Data Engineering Intern", "company": "Kestrel Logistics (fictional)", "location": "Hyderabad",
@@ -734,11 +788,8 @@ DEMO_PROFILE: Dict = {
          "date": "2023"},
         {"title": "Merit scholarship", "detail": "Awarded for academic performance", "date": "2022"},
     ],
-    "leadership": ["Lead, Data Science Club: organised workshops on SQL and Pandas",
-                   "Mentor for first-year students in the coding mentorship programme"],
+    "leadership": [],     # one page in the templates, like the sample profile
     "languages": "English, Telugu, Hindi",
     "interests": "Running, Board games, Open data",
-    "custom_sections": [
-        {"heading": "Volunteer Work", "items": ["Built a simple stock tracker for a local food bank"]},
-    ],
+    "custom_sections": [],
 }

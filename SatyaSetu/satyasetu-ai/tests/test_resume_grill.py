@@ -147,11 +147,15 @@ class TemplateLibraryTests(unittest.TestCase):
         html_set = set()
         for t in tpl.TEMPLATES:
             with self.subTest(template=t.id):
-                html = render_html.render_resume(resume, t.id, pages=2)
+                layout = render_pdf.paginate(resume, t.id)
+                margin = tpl.look(t, None, fit=layout.fit).margin   # the template's own, less any page-fit step
+                self.assertLessEqual(margin, tpl.metrics(t).margin)
+                html = render_html.render_resume(resume, t.id)
                 self.assertIn("Aarav Sharma", html)
                 self.assertIn(f"rg-t-{t.id}", html)
-                self.assertIn("--pages:2", html)
-                self.assertIn(f"--m:{tpl.metrics(t).margin}", html)
+                self.assertIn(f"--pages:{layout.pages}", html)
+                self.assertEqual(html.count('role="document"'), layout.pages)   # one sheet per page
+                self.assertIn(f"--m:{margin}", html)
                 self.assertIn("A4", html)
                 html_set.add(html)
 
@@ -176,7 +180,7 @@ class TemplateLibraryTests(unittest.TestCase):
                 self.assertAlmostEqual(section.page_height, Mm(297), delta=Mm(0.1))
                 for side in ("left_margin", "right_margin", "top_margin", "bottom_margin"):
                     self.assertTrue(Mm(10) - 1 <= getattr(section, side) <= Mm(16) + 1, (side, t.margin))
-                self.assertAlmostEqual(section.left_margin, Mm(tpl.metrics(t).margin), delta=Mm(0.1))
+                self.assertAlmostEqual(section.left_margin, Mm(margin), delta=Mm(0.1))
                 self.assertTrue(render_html.thumbnail(t.id).startswith('<div class="rg-thumb"'))
         self.assertEqual(len(html_set), 50)
 
@@ -186,7 +190,7 @@ class TemplateLibraryTests(unittest.TestCase):
         self.assertIn("--u: calc(100cqw / var(--pw))", css)           # 1 mm of the sheet = width / page width
         self.assertIn("--page: calc(var(--ph) * var(--u))", css)      # page height in sheet millimetres
         self.assertIn("--pw:210.0;--ph:297.0;", html)                 # the default page is A4
-        self.assertIn("min-height: calc(var(--pages) * var(--page))", css)
+        self.assertIn("min-height: var(--page)", css)                  # each sheet is one page tall
         self.assertIn("aspect-ratio: 210 / 297", render_html.THUMB_CSS)
 
     def test_dummy_preview_for_every_template_never_touches_user_data(self):

@@ -9,7 +9,11 @@ Tabs:
     delete with undo, custom sections, AI polish) and "Design & Layout" (template switch, page size, margins, compact
     fit, fonts, sizes, colours with a readability check, reset); right, the sticky live preview with the page-fit
     estimate, Dummy / My data, zoom, downloads and "Grill This Resume →". Below 992 px wide, an Edit / Live Preview
-    switch shows one side at a time.
+    switch shows one side at a time. Above both sides, the page bar: the page count ("1 A4 page · auto"),
+    - Remove Page (disabled at 1 page; drops the user's page breaks first, then tightens the spacing, never deletes
+    text, and shows a notice if the content still needs more pages) and + Add Page (up to 4: a section near the
+    middle of the fullest page starts the new one). Each section's ⋮ menu has "Start on a new page". The preview
+    shows one white sheet per PDF page (render_pdf.paginate is the one page plan for the preview, PDF and DOCX).
   * Resume Grill: one pipeline for a built and an uploaded resume (src/resume_grill/griller.py), then "Interview
     Questions" and "Ask Grill Assistant (Chat)" (src/resume_grill/assistant.py).
 
@@ -23,7 +27,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import time
 from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,8 +36,8 @@ import streamlit as st
 import satya_ui as ui
 from src.resume_grill import assistant, griller, parser, render_docx, render_html, render_pdf
 from src.resume_grill import templates as tpl
-from src.resume_grill.schema import (QA_SECTIONS, SKILL_GROUPS, SECTION_TITLES, GrillResult, InterviewQA, Resume,
-                                     StyleConfig, build_blocks, clean, resume_to_text, visible_blocks)
+from src.resume_grill.schema import (MAX_PAGES, QA_SECTIONS, SKILL_GROUPS, SECTION_TITLES, GrillResult, InterviewQA,
+                                     Resume, StyleConfig, build_blocks, clean, resume_to_text, visible_blocks)
 
 ss = st.session_state
 TEMPLATES_TAB, EDITOR, GRILL = "Templates", "Edit & Customize", "Resume Grill"
@@ -130,6 +133,15 @@ PAGE_CSS = """<style>
   [data-testid="stHorizontalBlock"]:has(.st-key-rg_ed_left):has(.st-key-rg_ed_right) > [data-testid="stColumn"] {
     width: 100% !important; flex: 1 1 100% !important; min-width: 0; }
 }
+/* Page bar on phones: the page count on its own line, then Remove Page and Add Page side by side, equal width. */
+@media (max-width: 767.98px) {
+  .st-key-rg_pagebar { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem !important; align-items: center; }
+  .st-key-rg_pagebar > * { width: auto !important; min-width: 0 !important; max-width: none !important;
+    flex: none !important; }
+  .st-key-rg_pagebar > :first-child { grid-column: 1 / -1; }
+  .st-key-rg_pagebar button { width: 100%; min-height: 40px; }
+}
 /* Grill Assistant: glass chat bubbles that read well in both themes. */
 .st-key-rg_chat_log [data-testid="stChatMessage"] { background: rgba(127,127,127,.07); border: 1px solid
   rgba(127,127,127,.22); border-radius: 14px; padding: .65rem .8rem; backdrop-filter: blur(8px);
@@ -179,6 +191,8 @@ def init_state() -> None:
     ss.setdefault("rg_touched", set())
     ss.setdefault("rg_order", [])
     ss.setdefault("rg_hidden", [])
+    ss.setdefault("rg_target_pages", None)   # None = auto; 1-4 from + Add Page / - Remove Page
+    ss.setdefault("rg_breaks", [])           # sections that start on a new page
     ss.setdefault("rg_chat", [])
     ss.setdefault("rg_notes", [])
 
@@ -263,7 +277,8 @@ def style_from_state() -> StyleConfig:
         section_gap_pt=val("rg_st_gap"),
         accent_color=val("rg_st_acc") or accent_choice(),
         heading_color=val("rg_st_hc") or "", body_color=val("rg_st_ink") or "", tint_color=val("rg_st_tint") or "",
-        section_order=list(ss.get("rg_order", [])), hidden_sections=list(ss.get("rg_hidden", [])))
+        section_order=list(ss.get("rg_order", [])), hidden_sections=list(ss.get("rg_hidden", [])),
+        target_pages=ss.get("rg_target_pages"), page_break_before=list(ss.get("rg_breaks", [])))
 
 
 def clear_form() -> None:
@@ -271,7 +286,7 @@ def clear_form() -> None:
     _drop(FORM_PREFIXES)
     ss.rg_ids = _new_ids()
     ss.rg_generated = False
-    ss.rg_order, ss.rg_hidden = [], []
+    ss.rg_order, ss.rg_hidden, ss.rg_breaks = [], [], []
     ss.pop("rg_undo", None)
     _set("rg_pv_mode", PV_DUMMY)
 
@@ -380,7 +395,31 @@ def move_section(key: str, delta: int) -> None:
 
 
 def reset_order() -> None:
-    ss.rg_order, ss.rg_hidden = [], []
+    ss.rg_order, ss.rg_hidden, ss.rg_breaks = [], [], []
+
+
+def toggle_break(key: str) -> None:
+    """Start this section on a new page (or stop doing so). Only the layout changes, never the text. The page count
+    goes back to auto: the user's breaks now say where pages start, so an older Add / Remove Page target must not
+    fight them (a target of 1 plus a break would only show an overflow warning)."""
+    breaks = list(ss.get("rg_breaks", []))
+    ss.rg_breaks = [k for k in breaks if k != key] if key in breaks else breaks + [key]
+    ss.rg_target_pages = None
+
+
+def add_page(pages: int) -> None:
+    """+ Add Page: one more page (at most MAX_PAGES); a section boundary near the middle of the fullest page
+    starts the new one (render_pdf.paginate)."""
+    ss.rg_target_pages = min(MAX_PAGES, pages + 1)
+
+
+def remove_page(pages: int, breaks_by_page: List[str]) -> None:
+    """- Remove Page: one page fewer. The user's last page breaks go first, then the spacing is tightened step by
+    step; nothing is ever deleted (a notice says so if the content still needs more pages)."""
+    target = max(1, pages - 1)
+    keep = breaks_by_page[:target - 1]
+    ss.rg_breaks = [k for k in ss.get("rg_breaks", []) if k in keep]
+    ss.rg_target_pages = target
 
 
 def toggle_hidden(key: str) -> None:
@@ -445,6 +484,7 @@ def reset_style() -> None:
     for key, value in (("rg_st_page", "A4"), ("rg_st_margin", TEMPLATE_MARGIN), ("rg_compact", False),
                        ("rg_st_font", ""), ("rg_accent", DEFAULT_ACCENT)):
         _set(key, value)
+    ss.rg_target_pages = None   # page count back to auto (sections set to start a new page keep that)
     st.toast("Style reset to the template's defaults. Your text and sections are unchanged.",
              icon=":material/format_paint:")
 
@@ -504,29 +544,63 @@ def file_stem(resume: Resume, template_id: str) -> str:
     return f"{base}_{template_id}"
 
 
-def page_count(resume: Resume, template_id: str, style: StyleConfig) -> int:
-    """Pages of the real PDF (the same layout engine as the download), cached per resume / template / style."""
-    key = hashlib.sha1(json.dumps([resume.to_dict(), template_id, style.to_dict()], sort_keys=True,
-                                  default=str).encode()).hexdigest()
-    cache: Dict[str, int] = ss.setdefault("rg_fit_cache", {})
-    if key not in cache:
-        if len(cache) > 64:
-            cache.clear()
-        try:
-            cache[key] = render_pdf.count_pages(resume, template_id, style=style)
-        except Exception:  # never let the estimate break the preview
-            cache[key] = 1
-    return cache[key]
+def page_layout(resume: Resume, template_id: str, style: StyleConfig) -> Optional[render_pdf.Pagination]:
+    """The page plan of the real PDF (the same layout engine as the downloads; cached in render_pdf), or None if it
+    could not be made (the preview then still shows, as one page)."""
+    try:
+        return render_pdf.paginate(resume, template_id, style=style)
+    except Exception:  # never let the page plan break the preview
+        return None
 
 
-def fit_indicator(pages: int, lk: tpl.Look) -> None:
+def fit_indicator(layout: Optional[render_pdf.Pagination], lk: tpl.Look) -> None:
+    pages = layout.pages if layout else 1
     with st.container(key="rg_fit", gap="xsmall"):
         if pages <= 1:
             st.markdown(f":green-badge[:material/check_circle: Estimated: 1 {lk.page_name} page (Recruiter Ideal)]")
         else:
             st.markdown(f":orange-badge[:material/description: Estimated: {pages} {lk.page_name} pages]")
         st.caption(f"{lk.page_name} {lk.page_w:g} × {lk.page_h:g} mm · margins {lk.margin:g} mm · {lk.size:g} pt text "
-                   f"· line height {lk.lh:g}")
+                   f"· line height {lk.lh:g}" + (" · spacing tightened to fit" if lk.fit else ""))
+
+
+def page_bar(resume: Resume) -> None:
+    """Page controls above the split editor (desktop) and above Edit / Live Preview (phone): the page count, then
+    - Remove Page and + Add Page. Neither ever deletes text."""
+    shown, _ = shown_resume(resume)
+    if shown is None:
+        return
+    style = style_from_state()
+    t = tpl.get(ss.rg_template)
+    layout = page_layout(shown, ss.rg_template, style)
+    if layout is None:
+        return
+    lk = tpl.look(t, style, fit=layout.fit)
+    pages = layout.pages
+    mode = f"set to {layout.target}" if layout.target else "auto"
+    user_breaks = sorted(style.page_break_before, key=layout.page_of)   # earliest page first
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", key="rg_pagebar"):
+        st.markdown(f":material/description: **{pages} {lk.page_name} page{'s' * (pages != 1)}** :gray[· {mode}]",
+                    width="content")
+        st.button("Remove Page", key="rg_b_page_remove", icon=":material/remove:", disabled=pages <= 1,
+                  on_click=remove_page, args=(pages, user_breaks),
+                  help="One page fewer: your page breaks go first, then the spacing is tightened. No text is "
+                       "ever deleted.")
+        st.button("Add Page", key="rg_b_page_add", icon=":material/add:",
+                  disabled=not layout.can_add,
+                  on_click=add_page, args=(pages,),
+                  help=(f"Up to {MAX_PAGES} pages: a section near the middle of the fullest page moves to the new "
+                        "page." if layout.can_add else
+                        f"{MAX_PAGES} pages is the most." if pages >= MAX_PAGES else
+                        "Every section already starts a page; add content first."))
+    if layout.overflow:
+        st.warning(f"Your content needs {pages} pages even with the tightest spacing (sizes and spacing you set "
+                   f"yourself are kept), so it can't fit on {layout.target}. Nothing was deleted: shorten or hide "
+                   "a section, or use a smaller text size or Compact 1-Page Fit.",
+                   icon=":material/info:")
+    elif layout.target and pages < layout.target:
+        st.caption(f":material/info: {pages} page{'s' * (pages != 1)} for now: every section already starts a "
+                   f"page, so there is nothing to move to page {pages + 1}.")
 
 
 def shown_resume(resume: Resume) -> Tuple[Optional[Resume], str]:
@@ -536,17 +610,22 @@ def shown_resume(resume: Resume) -> Tuple[Optional[Resume], str]:
     return demo_resume(), tpl.DEMO_LABEL
 
 
-def sheet(resume: Resume, banner: str, style: StyleConfig, zoom: str = ZOOMS[0]) -> Tuple[str, int]:
-    """(HTML of the live preview, page count)."""
+def sheet(resume: Resume, banner: str, style: StyleConfig,
+          zoom: str = ZOOMS[0]) -> Tuple[str, Optional[render_pdf.Pagination]]:
+    """(HTML of the live preview: one sheet per page, page plan)."""
     template_id = ss.rg_template
-    pages = page_count(resume, template_id, style)
-    html = render_html.render_resume(resume, template_id, pages=pages, banner=banner, style=style)
+    layout = page_layout(resume, template_id, style)
+    if layout is None:
+        style = copy.copy(style)
+        style.target_pages, style.page_break_before = None, []
+        layout = render_pdf.Pagination(1, 0, (), {}, 1, None, False, False)
+    html = render_html.render_resume(resume, template_id, banner=banner, style=style, layout=layout)
     if zoom != ZOOMS[0]:
         lk = tpl.look(tpl.get(template_id), style)
         width = lk.page_w * MM_PX * (0.85 if zoom == "85%" else 1.0)
         html = (f'<div class="rg-zoom"><div class="rg-zoom-in" style="width:{width:.0f}px">'
                 + html.replace('<div class="rg-wrap">', '<div class="rg-wrap rg-wide">', 1) + "</div></div>")
-    return html, pages
+    return html, layout
 
 
 def empty_mine() -> None:
@@ -610,10 +689,10 @@ def templates_tab() -> None:
         if shown is None:
             empty_mine()
             return
-        html, pages = sheet(shown, banner, style)
+        html, layout = sheet(shown, banner, style)
         with st.container(key="rg_preview"):
             st.html(html)
-        fit_indicator(pages, tpl.look(t, style))
+        fit_indicator(layout, tpl.look(t, style, fit=layout.fit if layout else 0))
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -653,9 +732,12 @@ def entries_editor(kind: str) -> None:
     st.button(spec["add"], key=f"rg_add_{kind}", icon=":material/add:", on_click=add_entry, args=(kind,))
 
 
-def section_row(key: str, title: str, where: str, pos: int, size: int, hidden: bool) -> None:
+def section_row(key: str, title: str, where: str, pos: int, size: int, hidden: bool,
+                breakable: bool = False) -> None:
+    new_page = breakable and key in ss.get("rg_breaks", [])
     with st.container(horizontal=True, vertical_alignment="center", gap="xsmall", key=f"rg_srow_{key}"):
-        label = f"**{ui.escape_md(title)}**" + (" :gray-badge[Hidden]" if hidden else "")
+        label = (f"**{ui.escape_md(title)}**" + (" :gray-badge[Hidden]" if hidden else "")
+                 + (" :blue-badge[New page]" if new_page else ""))
         if where:
             label += f" :gray[· {where}]"
         st.markdown(label, width="stretch")
@@ -666,7 +748,12 @@ def section_row(key: str, title: str, where: str, pos: int, size: int, hidden: b
         st.button("", key=f"rg_b_hide_{key}", icon=":material/visibility:" if hidden else ":material/visibility_off:",
                   help="Show this section again" if hidden else "Hide this section (its text is kept)",
                   on_click=toggle_hidden, args=(key,))
-        with st.popover("", icon=":material/more_vert:", key=f"rg_b_more_{key}", help="Rename or delete"):
+        with st.popover("", icon=":material/more_vert:", key=f"rg_b_more_{key}",
+                        help="Rename, start on a new page, or delete"):
+            if breakable:
+                st.button("Don't start on a new page" if new_page else "Start on a new page",
+                          key=f"rg_b_break_{key}", icon=":material/insert_page_break:", on_click=toggle_break,
+                          args=(key,), help="Only the page layout changes; the preview, PDF and Word file follow.")
             if key.startswith("custom_"):
                 st.caption("Rename this custom section in its **Section heading** field below.")
             else:
@@ -695,11 +782,13 @@ def section_manager(resume: Resume) -> None:
         side_name = "top row" if t.grid else "sidebar"
         hidden = set(ss.get("rg_hidden", []))
         with st.container(key="rg_sections_list", gap="xsmall"):
-            for column, where in ((main, "main" if side else ""), (side, side_name)):
+            for column, where, can_break in ((main, "main" if side else "", True), (side, side_name, not t.grid)):
                 for pos, key in enumerate(column):
-                    section_row(key, blocks[key].title, where, pos, len(column), key in hidden)
+                    section_row(key, blocks[key].title, where, pos, len(column), key in hidden,
+                                breakable=can_break and pos > 0)
         st.button("Reset order and show all", key="rg_b_reset_order", icon=":material/restart_alt:", type="tertiary",
-                  on_click=reset_order, disabled=not (ss.get("rg_order") or ss.get("rg_hidden")))
+                  on_click=reset_order,
+                  disabled=not (ss.get("rg_order") or ss.get("rg_hidden") or ss.get("rg_breaks")))
 
 
 def content_tab() -> None:
@@ -818,8 +907,8 @@ def preview_column(resume: Resume) -> None:
     if shown is None:
         empty_mine()
         return
-    html, pages = sheet(shown, banner, style, ss.get("rg_zoom", ZOOMS[0]))
-    fit_indicator(pages, tpl.look(t, style))
+    html, layout = sheet(shown, banner, style, ss.get("rg_zoom", ZOOMS[0]))
+    fit_indicator(layout, tpl.look(t, style, fit=layout.fit if layout else 0))
     with st.container(key="rg_preview"):
         st.html(html)
     if ss.rg_pv_mode == PV_MINE:
@@ -857,6 +946,7 @@ def editor_tab() -> None:
     with st.container(key="rg_mview_bar"):
         st.segmented_control("Show", [MV_EDIT, MV_PREVIEW], key="rg_mview", required=True, on_change=view_switched,
                              label_visibility="collapsed", width="stretch")
+    page_bar(resume_from_state())   # page count, - Remove Page, + Add Page: on both sides and on every screen
     with st.container(key="rg_editor"):
         left, right = st.columns([46, 54], gap="medium")
     with left, st.container(key="rg_ed_left"):

@@ -381,6 +381,9 @@ class StyleConfig:
     tint_color: str = ""                      # header band / sidebar tint; "" = a light tint of the accent
     section_order: List[str] = field(default_factory=list)    # block keys; [] = the template's order
     hidden_sections: List[str] = field(default_factory=list)  # block keys left out of every output
+    target_pages: Optional[int] = None        # 1-4 pages the user asked for; None = auto (natural length, and a
+                                              # nearly empty last page is tightened away)
+    page_break_before: List[str] = field(default_factory=list)  # block keys that start on a new page
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -390,7 +393,21 @@ class StyleConfig:
         style = _from(cls, data)
         style.section_order = [str(k) for k in style.section_order or []]
         style.hidden_sections = [str(k) for k in style.hidden_sections or []]
+        style.page_break_before = [str(k) for k in style.page_break_before or []]
+        style.target_pages = clamp_pages(style.target_pages)
         return style
+
+
+MAX_PAGES = 4
+
+
+def clamp_pages(value: Any) -> Optional[int]:
+    """A target page count: None (auto) or an int 1-MAX_PAGES."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(1, min(MAX_PAGES, n))
 
 
 def resume_to_text(resume: Resume, style: Optional[StyleConfig] = None) -> str:

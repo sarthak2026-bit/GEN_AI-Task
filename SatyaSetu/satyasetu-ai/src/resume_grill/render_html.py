@@ -1,11 +1,11 @@
 """HTML/CSS renderer: the live A4 resume preview and the gallery's mini thumbnails, for all 50 templates.
 
-The preview is an exact sheet of the chosen page size (A4 210 x 297 mm by default, ratio 1 : 1.4142; US Letter,
-Legal, Executive) scaled to the width of its column: every length inside it is in millimetres of that page expressed
-as container-query units (`--u` = 1 mm of the sheet = 100cqw / page width in mm), and
-font sizes are the PDF's point sizes converted the same way. So the preview keeps the PDF's proportions at any width,
-from a 360 px phone to a full-size dialog, with no sideways scrolling. The sheet is at least `pages` A4 pages tall,
-and a faint line marks every page break.
+The preview is one white sheet per page of the chosen size (A4 210 x 297 mm by default, ratio 1 : 1.4142; US
+Letter, Legal, Executive) scaled to the width of its column: every length inside it is in millimetres of that page
+expressed as container-query units (`--u` = 1 mm of the sheet = 100cqw / page width in mm), and font sizes are the
+PDF's point sizes converted the same way. So the preview keeps the PDF's proportions at any width, from a 360 px
+phone to a full-size dialog, with no sideways scrolling. Which section pieces go on which sheet comes from the PDF's
+page plan (`render_pdf.paginate`), so the sheets break where the downloaded PDF and Word file do.
 
 The paper is white with dark text in both the app's light and dark themes (every colour inside it is set with
 !important so the app theme can't leak in). All CSS is scoped to `.rg-wrap` / `.rg-thumb`.
@@ -16,6 +16,7 @@ from __future__ import annotations
 from html import escape
 from typing import Dict, List, Optional
 
+from src.resume_grill import render_pdf
 from src.resume_grill import templates as tpl
 from src.resume_grill.schema import Entry, Resume, Section, StyleConfig, clean, contacts, visible_blocks
 
@@ -44,19 +45,20 @@ BASE_CSS = """
 .rg-banner { display: flex; justify-content: center; margin: 0 0 .5rem; }
 .rg-banner span { font: 600 .78rem/1.2 system-ui, sans-serif; color: #7a4b00 !important; background: #fff4d6 !important;
   border: 1px solid #f0d59a; border-radius: 1rem; padding: .3rem .75rem; text-align: center; }
+.rg-sheets { display: flex; flex-direction: column; gap: 14px; }
+.rg-pnum { font: 600 .72rem/1.2 system-ui, sans-serif; color: #8a929c !important; text-align: center;
+  margin: 0 0 -8px; letter-spacing: .02em; }
 .rg-paper { --u: calc(100cqw / var(--pw)); --pad: calc(var(--m) * var(--u)); --page: calc(var(--ph) * var(--u));
-  background-color: #ffffff !important; color: var(--ink) !important;
-  background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--page) - 1px),
-    #c9ced6 calc(var(--page) - 1px), #c9ced6 var(--page)) !important;
+  background: #ffffff !important; color: var(--ink) !important;
   box-shadow: 0 1px 3px rgba(0,0,0,.2), 0 10px 28px rgba(0,0,0,.14); border-radius: 2px;
-  width: 100%; min-height: calc(var(--pages) * var(--page)); padding: var(--pad);
+  width: 100%; min-height: var(--page); padding: var(--pad);
   font-size: calc(var(--fs) * .3528 * var(--u)); line-height: var(--lh); overflow-wrap: anywhere;
   word-break: normal; box-sizing: border-box; text-align: left; position: relative; }
 .rg-paper * { box-sizing: border-box; color: inherit !important; font-family: inherit; margin: 0; padding: 0;
   letter-spacing: normal; }
 .rg-paper a { text-decoration: none; }
 .rg-paper ul { margin: .2em 0 0 1.15em !important; padding: 0 !important; list-style: disc; font-size: inherit !important; }
-.rg-paper li { margin: .08em 0 !important; padding-left: .1em !important; font-size: inherit !important;
+.rg-paper li { margin: 0 !important; padding-left: .1em !important; font-size: inherit !important;  /* PDF: no gap */
   line-height: inherit !important; }
 .rg-paper li::marker { color: var(--acc); }
 .rg-name { font-size: 2.2em; font-weight: 700; line-height: 1.1; color: var(--acc) !important; }
@@ -90,12 +92,31 @@ BASE_CSS = """
   color: #ffffff !important; display: grid; place-items: center; font-weight: 700; font-size: 1.2em;
   border-radius: 4px; letter-spacing: .05em; }
 .rg-hd-monogram .rg-head-text { min-width: 0; }
-.rg-grid { display: grid; gap: 1.6em; align-items: start; }
+/* Two columns with the PDF's geometry (render_pdf.ResumeWriter.render): the side column is side_w of the content
+   width, 6 mm from the main one, and its text box is exactly as wide as the PDF's; a fill or rule is drawn outside
+   the text box, so the preview wraps every line where the PDF does. A sidebar sheet is a flex column so the side
+   column reaches the page bottom, like the PDF's fill. */
+.rg-grid { display: grid; gap: calc(6 * var(--u)); align-items: start; }
+.rg-paper.rg-l-sidebar_left, .rg-paper.rg-l-sidebar_right { display: flex; flex-direction: column; }
+.rg-l-sidebar_left .rg-grid, .rg-l-sidebar_right .rg-grid { flex: 1 0 auto; }
+.rg-l-sidebar_left .rg-side, .rg-l-sidebar_right .rg-side { align-self: stretch; }
 .rg-l-sidebar_left .rg-grid { grid-template-columns: var(--side) minmax(0, 1fr); }
 .rg-l-sidebar_right .rg-grid { grid-template-columns: minmax(0, 1fr) var(--side); }
 .rg-l-sidebar_left .rg-side { order: 0; } .rg-l-sidebar_left .rg-main { order: 1; }
-.rg-sf-tint .rg-side { background: var(--tint) !important; padding: 1em .95em; border-radius: 4px; }
-.rg-sf-solid .rg-side { background: var(--acc) !important; padding: 1.2em 1em; border-radius: 4px; }
+.rg-l-sidebar_right .rg-side { order: 1; } .rg-l-sidebar_right .rg-main { order: 0; }  /* side in the narrow column */
+/* Tint: a rounded panel 3.5 mm around the text box, from 3.5 mm above the columns to 3.5 mm below the content
+   area; the text starts 2 mm below the main column's top. */
+.rg-sf-tint .rg-side { background: var(--tint) !important; border-radius: calc(1.5 * var(--u));
+  margin: calc(-3.5 * var(--u)); padding: calc(5.5 * var(--u)) calc(3.5 * var(--u)) calc(3.5 * var(--u)); }
+/* Solid: full bleed to the page edge on its side and to the page bottom (and to the page top when nothing is above
+   the columns); the text is inset 3.5 mm on the outer side. */
+.rg-sf-solid .rg-side { background: var(--acc) !important; border-radius: 0;
+  margin: calc(-3.5 * var(--u)) 0 calc(-1 * var(--pad)); padding: calc(5.5 * var(--u)) 0 var(--pad); }
+.rg-sf-solid.rg-l-sidebar_left .rg-side { margin-left: calc(-1 * var(--pad)); margin-right: calc(-3.5 * var(--u));
+  padding-left: calc(var(--pad) + 3.5 * var(--u)); padding-right: calc(3.5 * var(--u)); }
+.rg-sf-solid.rg-l-sidebar_right .rg-side { margin-left: calc(-3.5 * var(--u)); margin-right: calc(-1 * var(--pad));
+  padding-left: calc(7 * var(--u)); padding-right: var(--pad); }
+.rg-sf-solid.rg-gridtop .rg-side { margin-top: calc(-1 * var(--pad)); padding-top: calc(var(--pad) + 2 * var(--u)); }
 .rg-sf-solid .rg-side, .rg-sf-solid .rg-side * { color: #ffffff !important; }
 .rg-sf-solid .rg-side li::marker { color: #ffffff; }
 .rg-sf-solid .rg-side .rg-chip { background: rgba(255,255,255,.16) !important; border-color: rgba(255,255,255,.4); }
@@ -103,10 +124,17 @@ BASE_CSS = """
 .rg-sf-solid .rg-side .rg-contacts { flex-direction: column; }
 .rg-sf-solid .rg-side .rg-contacts span + span::before { content: none; }
 .rg-sf-solid .rg-side .rg-sec.rg-hs-tag > .rg-h { background: #ffffff !important; color: var(--acc) !important; }
-.rg-sf-none.rg-l-sidebar_left .rg-side { border-right: 1px solid __LINE__; padding-right: 1.1em; }
-.rg-sf-none.rg-l-sidebar_right .rg-side { border-left: 1px solid __LINE__; padding-left: 1.1em; }
-.rg-sf-line.rg-l-sidebar_left .rg-side { border-right: 1.5px solid var(--acc); padding-right: 1.1em; }
-.rg-sf-line.rg-l-sidebar_right .rg-side { border-left: 1.5px solid var(--acc); padding-left: 1.1em; }
+/* None / line: a rule in the middle of the 6 mm gap, the text box keeps the full side width. */
+.rg-sf-none.rg-l-sidebar_left .rg-side, .rg-sf-line.rg-l-sidebar_left .rg-side {
+  margin-right: calc(-3 * var(--u)); padding-right: calc(3 * var(--u)); }
+.rg-sf-none.rg-l-sidebar_right .rg-side, .rg-sf-line.rg-l-sidebar_right .rg-side {
+  margin-left: calc(-3 * var(--u)); padding-left: calc(3 * var(--u)); }
+.rg-sf-none.rg-l-sidebar_left .rg-side { border-right: 1px solid __LINE__; padding-right: calc(3 * var(--u) - 1px); }
+.rg-sf-none.rg-l-sidebar_right .rg-side { border-left: 1px solid __LINE__; padding-left: calc(3 * var(--u) - 1px); }
+.rg-sf-line.rg-l-sidebar_left .rg-side { border-right: 1.5px solid var(--acc);
+  padding-right: calc(3 * var(--u) - 1.5px); }
+.rg-sf-line.rg-l-sidebar_right .rg-side { border-left: 1.5px solid var(--acc);
+  padding-left: calc(3 * var(--u) - 1.5px); }
 .rg-topgrid { display: grid; gap: 1.3em; margin-bottom: calc(1em * var(--dg)); padding-bottom: .8em;
   border-bottom: 1px solid __LINE__; }
 .rg-sec { margin-top: calc(.95em * var(--dg)); break-inside: avoid-page; }
@@ -146,6 +174,7 @@ BASE_CSS = """
 .rg-main > .rg-hs-side_label > .rg-h { text-transform: uppercase; letter-spacing: .08em; font-size: calc(.86em * var(--hs));
   margin: 0; padding-top: .1em; border-top: 2px solid var(--acc); }
 .rg-main > .rg-hs-side_label > .rg-body { min-width: 0; }
+.rg-main > .rg-hs-side_label > .rg-h-cont { border-top: 0; }
 .rg-entry { margin-top: calc(.5em * var(--dg)); }
 .rg-entry:first-child { margin-top: 0; }
 .rg-row { display: flex; justify-content: space-between; gap: .9em; align-items: baseline; }
@@ -263,7 +292,8 @@ def _skills(sec: Section, t: tpl.Template, narrow: bool) -> str:
                    for label, items in sec.groups)
 
 
-def _section(sec: Section, t: tpl.Template, number: int, narrow: bool = False) -> str:
+def _section(sec: Section, t: tpl.Template, number: int, narrow: bool = False, cont: bool = False) -> str:
+    """One section (or, with `cont`, the rest of a section carried over from the previous page: no heading)."""
     if sec.kind == "text":
         body = f"<div>{_e(sec.text)}</div>"
     elif sec.kind == "skills":
@@ -279,9 +309,27 @@ def _section(sec: Section, t: tpl.Template, number: int, narrow: bool = False) -
     else:
         body = "<ul>" + "".join(f"<li>{_e(i)}</li>" for i in sec.items) + "</ul>"
     style = t.side_heading if narrow else t.heading
+    if cont:
+        label = '<div class="rg-h rg-h-cont" aria-hidden="true"></div>' if style == "side_label" else ""
+        return (f'<div class="rg-sec rg-hs-{style}" data-sec="{_e(sec.key)}" data-cont="1">{label}'
+                f'<div class="rg-body">{body}</div></div>')
     num = f'<span class="rg-num">{number:02d}</span>' if style == "numbered" else ""
     return (f'<div class="rg-sec rg-hs-{style}" data-sec="{_e(sec.key)}"><div class="rg-h">{num}'
             f'<span>{_e(sec.title)}</span></div><div class="rg-body">{body}</div></div>')
+
+
+def _on_page(blocks: Dict[str, Section], keys: List[str], t: tpl.Template, layout, page: int,
+             numbers: Dict[str, int], narrow: bool = False) -> str:
+    """The pieces of `keys` that the page plan puts on `page`, as sections (carried-over parts without heading)."""
+    out = []
+    for key in keys:
+        sec = blocks[key]
+        parts = tpl.pieces(sec, t, narrow)
+        idx = [i for i in range(len(parts)) if layout.page_of(key, i) == page]
+        if idx:
+            out.append(_section(tpl.sub_section(sec, [parts[i] for i in idx]), t, numbers[key], narrow,
+                                cont=idx[0] != 0))
+    return "".join(out)
 
 
 FONT_URL = "app/static/fonts"   # ui/static/fonts, served by Streamlit (server.enableStaticServing)
@@ -298,21 +346,26 @@ def font_faces(*specs: tpl.FontSpec) -> str:
     return "\n".join(out)
 
 
-def render_resume(resume: Resume, template_id: str, accent: str = "", *, compact: bool = False, pages: int = 1,
-                  banner: str = "", style: Optional[StyleConfig] = None) -> str:
-    """The resume as an HTML fragment (style + paper sheet) for st.html.
+def render_resume(resume: Resume, template_id: str, accent: str = "", *, compact: bool = False,
+                  pages: Optional[int] = None, banner: str = "", style: Optional[StyleConfig] = None,
+                  layout: Optional["render_pdf.Pagination"] = None) -> str:
+    """The resume as an HTML fragment (style + one white sheet per page) for st.html.
 
-    `pages`: how many pages tall the sheet is at least (the PDF's page count), `compact`: the "Compact 1-Page Fit"
-    spacing, `banner`: an optional label shown above the sheet (e.g. the dummy-preview notice), `style`: the live
-    editor's StyleConfig (page size, margins, fonts, sizes, colours, section order, hidden sections)."""
+    `layout`: the page plan from `render_pdf.paginate` (computed when not given): its fit level and the page of every
+    section piece, so each sheet holds exactly what that PDF page holds. `compact`: the "Compact 1-Page Fit"
+    spacing, `banner`: an optional label shown above the sheets (e.g. the dummy-preview notice), `style`: the live
+    editor's StyleConfig (page size, margins, fonts, sizes, colours, section order, hidden sections, target pages,
+    page breaks). `pages` is an older argument and is ignored: the plan decides."""
+    del pages
+    layout = layout or render_pdf.paginate(resume, template_id, compact, style)
     t = tpl.get(template_id)
-    lk = tpl.look(t, style, accent, compact)
+    lk = tpl.look(t, style, accent, compact, layout.fit)
     acc = lk.accent
     blocks: Dict[str, Section] = visible_blocks(resume, style)
     main_keys, side_keys = tpl.arrange(t, list(blocks), lk.order)
-    layout = tpl.layout_of(t, side_keys)
-    sidebar = layout in ("sidebar_left", "sidebar_right")
-    classes = ["rg-paper", f"rg-hd-{t.header}", f"rg-d-{t.dates}", f"rg-l-{layout}",
+    layout_kind = tpl.layout_of(t, side_keys)
+    sidebar = layout_kind in ("sidebar_left", "sidebar_right")
+    classes = ["rg-paper", f"rg-hd-{t.header}", f"rg-d-{t.dates}", f"rg-l-{layout_kind}",
                f"rg-sf-{t.side_fill if sidebar else 'none'}", f"rg-t-{t.id}", f"rg-page-{lk.page.lower()}"]
     if lk.compact:
         classes.append("rg-compact")
@@ -323,7 +376,7 @@ def render_resume(resume: Resume, template_id: str, accent: str = "", *, compact
     css_vars = (f"--acc:{acc};--tint:{lk.tint};--tint2:{lk.tint2};--ink:{lk.ink};--muted:{lk.muted};"
                 f"--hc:{lk.heading_color or acc};--hci:{lk.heading_color or lk.ink};--hs:{lk.heading_scale};"
                 f"--hf:{lk.heading.css.replace(chr(39), chr(34))};--pw:{lk.page_w};--ph:{lk.page_h};"
-                f"--fs:{lk.size};--m:{lk.margin};--lh:{lk.lh};--dg:{round(lk.gap, 3)};--pages:{max(1, int(pages))};"
+                f"--fs:{lk.size};--m:{lk.margin};--lh:{lk.lh};--dg:{round(lk.gap, 3)};--pages:{layout.pages};"
                 f"--side:{round(t.side_w * 100)}%;font-family:{lk.body.css.replace(chr(39), chr(34))};")
     name_css = (f"{font_faces(lk.body, lk.name, lk.heading)}\n"
                 f".rg-t-{t.id} .rg-name, .rg-t-{t.id} .rg-mono {{ font-family: {lk.name.css}; }}")
@@ -331,25 +384,39 @@ def render_resume(resume: Resume, template_id: str, accent: str = "", *, compact
     header_in_side = t.header == "sidebar" and sidebar
     head_html = "" if header_in_side else _header(resume, "left" if t.header == "sidebar" else t.header)
     head = f'<div class="rg-head">{head_html}</div>' if head_html else ""
-    counter = iter(range(1, 100))
-    if layout == "top_grid":
-        cells = "".join(f'<div class="rg-cell">{_section(blocks[k], t, next(counter), narrow=True)}</div>'
-                        for k in side_keys)
-        grid = (f'<div class="rg-topgrid" style="grid-template-columns:repeat({len(side_keys)},minmax(0,1fr))">'
-                f'{cells}</div>')
-        main = "".join(_section(blocks[k], t, next(counter)) for k in main_keys)
-        body = f'{grid}<div class="rg-main">{main}</div>'
-    elif sidebar:
-        main = "".join(_section(blocks[k], t, next(counter)) for k in main_keys)
-        side_head = f'<div class="rg-sec">{_name_block(resume)}{_contacts(resume)}</div>' if header_in_side else ""
-        side = side_head + "".join(_section(blocks[k], t, next(counter), narrow=True) for k in side_keys)
-        body = f'<div class="rg-grid"><div class="rg-side">{side}</div><div class="rg-main">{main}</div></div>'
-    else:
-        body = '<div class="rg-main">' + "".join(_section(blocks[k], t, next(counter)) for k in main_keys) + "</div>"
+    # Section numbers ("numbered" headings) in the order the PDF draws the sections.
+    drawn = side_keys + main_keys if layout_kind == "top_grid" else main_keys + (side_keys if sidebar else [])
+    numbers = {k: i for i, k in enumerate(drawn, 1)}
+    sheets = []
+    for page in range(1, layout.pages + 1):
+        if layout_kind == "top_grid":
+            grid = ""
+            if page == 1:
+                cells = "".join(f'<div class="rg-cell">{_section(blocks[k], t, numbers[k], narrow=True)}</div>'
+                                for k in side_keys)
+                grid = (f'<div class="rg-topgrid" style="grid-template-columns:repeat({len(side_keys)},'
+                        f'minmax(0,1fr))">{cells}</div>')
+            body = f'{grid}<div class="rg-main">{_on_page(blocks, main_keys, t, layout, page, numbers)}</div>'
+        elif sidebar:
+            main = _on_page(blocks, main_keys, t, layout, page, numbers)
+            side_head = (f'<div class="rg-sec">{_name_block(resume)}{_contacts(resume)}</div>'
+                         if header_in_side and page == 1 else "")
+            side = side_head + _on_page(blocks, side_keys, t, layout, page, numbers, narrow=True)
+            body = f'<div class="rg-grid"><div class="rg-side">{side}</div><div class="rg-main">{main}</div></div>'
+        else:
+            body = f'<div class="rg-main">{_on_page(blocks, main_keys, t, layout, page, numbers)}</div>'
+        label = f"page {page} of {layout.pages}"
+        pnum = (f'<div class="rg-pnum" aria-hidden="true">Page {page} of {layout.pages}</div>'
+                if layout.pages > 1 else "")
+        # The columns start at the page's top margin (no header above them): a solid sidebar bleeds to the top edge.
+        gridtop = " rg-gridtop" if sidebar and (page > 1 or not head) else ""
+        sheets.append(f'{pnum}<div class="{" ".join(classes)}{gridtop}" style="{_e(css_vars)}" role="document" '
+                      f'data-page="{page}" aria-label="Resume preview: {_e(t.name)}, {_e(lk.page_name)}, {label}">'
+                      f'{head if page == 1 else ""}{body}</div>')
     top = f'<div class="rg-banner"><span>{_e(banner)}</span></div>' if banner else ""
     return (f"<style>{BASE_CSS}\n{name_css}</style>"
-            f'<div class="rg-wrap">{top}<div class="{" ".join(classes)}" style="{_e(css_vars)}" role="document" '
-            f'aria-label="Resume preview: {_e(t.name)}, {_e(lk.page_name)}">{head}{body}</div></div>')
+            f'<div class="rg-wrap">{top}<div class="rg-sheets" data-pages="{layout.pages}">{"".join(sheets)}</div>'
+            f'</div>')
 
 
 # --------------------------------------------------------------------------------------------------------

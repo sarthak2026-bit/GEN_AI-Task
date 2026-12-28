@@ -11,16 +11,23 @@ A small layout engine sits on top of fpdf2:
   * `Run` / `_wrap_runs`: word-wrapping of mixed bold / italic / coloured / linked text;
   * `Column`: one column of the page with its own cursor and page index. Each column breaks onto the next page by
     itself, so a two-column template flows its main column and its side column independently, and long resumes
-    continue cleanly on page 2+. Paragraphs of up to 4 lines are never split, longer ones never leave a single
-    line at the bottom of a page (orphan) or at the top of the next (widow), and a heading always has at least two
-    lines of its section below it.
+    continue cleanly on page 2+;
+  * `ResumeWriter.block`: each piece of a section (an entry, a list item, a skill group, a paragraph) is measured on
+    a scratch page and kept on one page when it fits on one; a heading stays with its first piece. Only a piece
+    taller than a whole page is split, and then never leaving a single line alone (orphan / widow control);
+  * `paginate`: the page count, page-fit tightening and page breaks (auto, a target of 1-4 pages, sections that
+    start a new page), with the page of every piece, which the HTML preview and the DOCX follow.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
+import threading
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -28,8 +35,8 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from fpdf import FPDF
 
 from src.resume_grill import templates as tpl
-from src.resume_grill.schema import (QA_SECTIONS, Entry, GrillResult, Resume, Section, StyleConfig, clean, contacts,
-                                     visible_blocks)
+from src.resume_grill.schema import (MAX_PAGES, QA_SECTIONS, Entry, GrillResult, Resume, Section, StyleConfig,
+                                     clamp_pages, clean, contacts, visible_blocks)
 
 PAGE_W, PAGE_H = tpl.A4_W_MM, tpl.A4_H_MM  # A4, mm (the Prep Kit; resumes use the Look's page size)
 PT = 0.3528                                # mm per point
@@ -295,12 +302,23 @@ class Column:
 # --------------------------------------------------------------------------------------------------------
 
 class ResumeWriter:
+    """Draws one resume. Each piece of a section (`templates.pieces`: an entry, a list item, a skill group, a
+    paragraph) is kept on one page when it fits on one, and a heading stays with its first piece. The page each
+    piece starts on is recorded in `plan` (section key -> page per piece), which the HTML preview and the DOCX
+    follow. `fit` is a `templates.FIT_STEPS` level, `breaks` the sections that must start a new page."""
+
     def __init__(self, resume: Resume, template_id: str, accent: str = "", compact: bool = False,
-                 style: Optional[StyleConfig] = None):
+                 style: Optional[StyleConfig] = None, fit: int = 0, breaks: Sequence[str] = ()):
         self.resume = resume
         self.style = style
         self.t = tpl.get(template_id)
-        self.look = lk = tpl.look(self.t, style, accent, compact)
+        self.look = lk = tpl.look(self.t, style, accent, compact, fit)
+        self.breaks = set(breaks)
+        self.plan: Dict[str, List[int]] = {}
+        self.starts: Dict[str, Tuple[str, int, float]] = {}   # key -> (column, page, y) where the section starts
+        self.forced: List[str] = []                            # breaks that really started a new page
+        self.main_top = 0.0                                    # where the main column starts on page 1
+        self.last_fill = 1.0                                   # share of the last page's height in use
         self.m = tpl.Metrics(lk.margin, lk.lh, lk.gap, lk.size)
         self.pw, self.ph = lk.page_w, lk.page_h
         self.acc = _rgb(lk.accent)
@@ -317,6 +335,10 @@ class ResumeWriter:
         self.font = self.pdf.family(lk.body)
         self.name_font = self.pdf.family(lk.name)
         self.head_font = self.pdf.family(lk.heading)
+        self.scratch = Doc(size=(self.pw, self.ph))   # blocks are drawn here first to measure their height
+        for spec in (lk.body, lk.name, lk.heading):
+            self.scratch.family(spec)
+        self.scratch.add_page()
         self.pdf.set_title(safe(f"{resume.name} - Resume"))
         self.pdf.set_author(safe(resume.name))
         self.pdf.set_creator("SatyaSetu AI ResumeGrill")
@@ -334,6 +356,30 @@ class ResumeWriter:
     @property
     def lh(self) -> float:
         return self.size * PT * self.m.lh
+
+    # -- keep-together blocks ---------------------------------------------------------------------
+    def measure(self, like: Column, draw: Callable[[Column], None]) -> float:
+        """Height (mm) of what `draw` puts in a column as wide as `like`, drawn on the scratch page."""
+        real_pdf, real_col = self.pdf, getattr(self, "col", like)
+        probe = Column(self.scratch, like.x, like.w, 0.0, 0.0, 1e9, like.fg, like.muted, like.lhf)
+        probe.page = self.scratch.page
+        self.pdf = self.scratch
+        try:
+            draw(probe)
+        finally:
+            self.pdf, self.col = real_pdf, real_col
+        return probe.y
+
+    def block(self, col: Column, draw: Callable[[Column], None]) -> Tuple[int, float]:
+        """Draw a block that is kept on one page: when it does not fit below but fits on a fresh page, it starts on
+        the next page (a block taller than a page flows on, split by `Column.write`). Returns (page, y) of its top."""
+        h = self.measure(col, draw)
+        if h <= col.bottom - col.top_next + 1e-6 and col.y + h > col.bottom + 1e-6:
+            col.break_page()
+        col.activate()
+        start = (col.page, col.y)
+        draw(col)
+        return start
 
     # -- header ----------------------------------------------------------------------------------
     def _contact_runs(self, color, sep: str = "  |  ") -> List[Run]:
@@ -586,8 +632,10 @@ class ResumeWriter:
             x += w + 1.4
         col.y += h + 1.4
 
-    def skills(self, sec: Section, narrow: bool) -> None:
+    def skills(self, sec: Section, narrow: bool, full: Optional[Section] = None) -> None:
+        """`sec` may hold only some groups (one page's piece); `full` is the whole section (label widths)."""
         style, col = self.t.skills, self.col
+        full = full or sec
         if style == "compact":
             col.write([self.run(", ".join(i for _, group in sec.groups for i in group))])
             return
@@ -615,7 +663,7 @@ class ResumeWriter:
             return
         if style == "table" and not narrow:
             label_run = lambda s: self.run(s, "B")  # noqa: E731
-            lw = min(max(_width(self.pdf, label_run(lbl), safe(lbl)) for lbl, _ in sec.groups) + 4, col.w * 0.36)
+            lw = min(max(_width(self.pdf, label_run(lbl), safe(lbl)) for lbl, _ in full.groups) + 4, col.w * 0.36)
             for label, items in sec.groups:
                 col.ensure(self.lh)
                 label_col = col.child(col.x, lw - 2)
@@ -662,7 +710,6 @@ class ResumeWriter:
             head.append(self.run((", " if e.title else "") + e.org, "I"))
         sub = " · ".join(x for x in (e.location, e.detail, e.link) if x)
         col.ensure(lh * (2 if (sub or e.bullets) else 1))
-        gap = 1.3 * self.g
         if self.t.dates == "gutter":
             gw = 22.0
             body = col.child(col.x + gw + 2.5, col.w - gw - 2.5)
@@ -694,7 +741,6 @@ class ResumeWriter:
             self.bullets(e.bullets, mark=mark)
             self.col = outer
             col.page, col.y = body.page, body.y
-            col.gap(gap)
             return
         if self.t.dates in ("inline", "below"):
             if e.date and self.t.dates == "inline":
@@ -718,15 +764,45 @@ class ResumeWriter:
         if sub:
             col.write([self.run(sub, color=col.muted, size=self.size - 0.4)])
         self.bullets(e.bullets)
-        col.gap(gap)
 
-    def section(self, sec: Section, col: Column, narrow: bool = False) -> None:
+    def piece(self, sec: Section, piece, col: Column, narrow: bool) -> None:
+        """Draw one piece of a section (see templates.pieces) at the cursor of `col`."""
+        self.col = col
+        if sec.kind == "text":
+            col.write([self.run(sec.text)])
+        elif sec.kind == "skills":
+            self.skills(tpl.sub_section(sec, [piece]), narrow, full=sec)
+        elif sec.kind == "entries":
+            self.entry(piece)
+        elif sec.kind == "chips":
+            if narrow or self.t.skills == "chips":
+                self.chips(sec.items)
+                col.y -= 1.4
+            else:
+                col.write([self.run(", ".join(sec.items))])
+        else:
+            self.bullets([piece])
+        self.col = col
+
+    def section(self, sec: Section, col: Column, narrow: bool = False, where: str = "main") -> None:
         self.number += 1
+        number = self.number
         style = self.t.side_heading if narrow else self.t.heading
+        if sec.key in self.breaks and where != "grid" and col.y > col.top_next + 0.5:
+            col.break_page()                  # the user (or the page planner) starts this section on a new page
+            self.forced.append(sec.key)
+        parts = tpl.pieces(sec, self.t, narrow)
+        between = 1.3 * self.g if sec.kind == "entries" else 0.0
+        pages: List[int] = []
         body = col
         if style == "side_label":
             label_w = col.w * 0.22
+            probe = col.child(col.x + label_w + 4, col.w - label_w - 4)
+            need = max(self.lh * 3, self.measure(probe, lambda c: self.piece(sec, parts[0], c, narrow)) + 1.2)
+            if need <= col.bottom - col.top_next and col.y + need > col.bottom:
+                col.break_page()
             col.ensure(self.lh * 3)
+            self.starts[sec.key] = (where, col.page, col.y)
             self.pdf.set_fill_color(*self.acc)
             self.pdf.rect(col.x, col.y, label_w, 0.7, style="F")
             label = col.child(col.x, label_w - 1)
@@ -735,26 +811,22 @@ class ResumeWriter:
                              spacing=0.6)])
             body = col.child(col.x + label_w + 4, col.w - label_w - 4)
             body.y += 1.2
+            pages.append(body.page)
+            self.piece(sec, parts[0], body, narrow)
         else:
-            self.col = col
-            self.heading(sec.title, style, self.number)
-        self.col = body
-        if sec.kind == "text":
-            body.write([self.run(sec.text)])
-        elif sec.kind == "skills":
-            self.skills(sec, narrow)
-        elif sec.kind == "entries":
-            for e in sec.entries:
-                self.entry(e)
-            body.y -= 1.3 * self.g
-        elif sec.kind == "chips":
-            if narrow or self.t.skills == "chips":
-                self.chips(sec.items)
-                body.y -= 1.4
-            else:
-                body.write([self.run(", ".join(sec.items))])
-        else:
-            self.bullets(sec.items)
+            def head(c: Column) -> None:
+                self.col = c
+                self.heading(sec.title, style, number)
+                self.piece(sec, parts[0], c, narrow)
+
+            page, y = self.block(col, head)
+            self.starts[sec.key] = (where, page, y)
+            pages.append(page)
+        for part in parts[1:]:
+            body.gap(between)
+            page, _ = self.block(body, lambda c, p=part: self.piece(sec, p, c, narrow))
+            pages.append(page)
+        self.plan[sec.key] = pages
         if body is not col:
             col.sync(body, label)
         col.gap(3.6 * self.g)
@@ -817,7 +889,7 @@ class ResumeWriter:
             cells = []
             for i, key in enumerate(side_keys):
                 cell = full.child(m + i * (cell_w + cell_gap), cell_w)
-                self.section(blocks[key], cell, narrow=True)
+                self.section(blocks[key], cell, narrow=True, where="grid")
                 cells.append(cell)
             full.sync(*cells)
             full.y -= 3.6 * self.g - 1.0
@@ -827,10 +899,14 @@ class ResumeWriter:
             pdf.line(m, full.y, m + content_w, full.y)
             full.y += 4.0
             main = full.child(m, content_w)
+            self.main_top = main.y if main.page == 1 else m
+            columns = [main]
             for key in main_keys:
                 self.section(blocks[key], main)
         else:
             main = self.column(main_x, main_w, full.y, m, bottom)
+            self.main_top = main.y
+            columns = [main]
             for key in main_keys:
                 self.section(blocks[key], main)
             if two:
@@ -842,24 +918,146 @@ class ResumeWriter:
                 if header_in_side:
                     self.side_header(side)
                 for key in side_keys:
-                    self.section(blocks[key], side, narrow=True)
+                    self.section(blocks[key], side, narrow=True, where="side")
+                columns.append(side)
         pdf.page = len(pdf.pages)
         self.pages = len(pdf.pages)
+        if self.pages > 1:   # how much of the last page is used (the tallest column on it)
+            fills = [(c.y - c.top_next) / max(1.0, c.bottom - c.top_next) for c in columns if c.page == self.pages]
+            self.last_fill = max(fills) if fills else 0.0
         return bytes(pdf.output())
+
+    def split_candidates(self) -> List[str]:
+        """Main-column sections that could start a new page (not already first on theirs), best first: on the
+        fullest page, nearest the middle of its content, so an added page splits the resume evenly."""
+        bottom = self.ph - self.margin
+        span = bottom - self.margin
+        scored = []
+        for key, (where, page, y) in self.starts.items():
+            top = self.main_top if page == 1 else self.margin
+            if where != "main" or key in self.breaks or y <= top + 1.0:
+                continue
+            end = bottom if page < self.pages else self.margin + self.last_fill * span
+            scored.append((-(end - top), abs(y - (top + end) / 2), key))
+        return [key for *_, key in sorted(scored)]
+
+
+# --------------------------------------------------------------------------------------------------------
+# Pagination: page count, page-fit tightening and page breaks, shared by the PDF, the HTML preview and the DOCX
+# --------------------------------------------------------------------------------------------------------
+
+NEAR_EMPTY = 0.35   # a last page filled less than this (auto mode, not made by a page break) is tightened away
+
+
+@dataclass
+class Pagination:
+    """How a resume is laid out on pages. Every renderer draws with `fit` and `breaks`, and the HTML preview and the
+    DOCX put each section piece on the page `plan` gives it (key -> page per piece, see templates.pieces)."""
+    pages: int
+    fit: int                          # templates.FIT_STEPS level used (0 = the user's own spacing)
+    breaks: Tuple[str, ...]           # sections that start a new page: the user's, then any added ones
+    plan: Dict[str, Tuple[int, ...]]
+    natural: int                      # pages at the user's spacing with only the user's breaks
+    target: Optional[int]             # the page count asked for (None = auto)
+    overflow: bool                    # the content needs more pages than `target`, even at the tightest fit
+    can_add: bool                     # one more page can be made (a section can still start a new page)
+    last_fill: float = 1.0            # share of the last page's height in use (1.0 for a single page)
+
+    def page_of(self, key: str, index: int = 0) -> int:
+        pages = self.plan.get(key) or (1,)
+        return pages[min(index, len(pages) - 1)]
+
+
+_CACHE: "OrderedDict[str, Pagination]" = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+_CACHE_SIZE = 96
+
+
+def _writer(resume: Resume, template_id: str, compact: bool, style: Optional[StyleConfig], fit: int,
+            breaks: Sequence[str]) -> ResumeWriter:
+    writer = ResumeWriter(resume, template_id, "", compact, style, fit=fit, breaks=breaks)
+    writer.render()
+    return writer
+
+
+def paginate(resume: Resume, template_id: str, compact: bool = False,
+             style: Optional[StyleConfig] = None) -> Pagination:
+    """Lay the resume out on pages (cached per resume / template / style):
+
+    * auto (no target): its natural length; a nearly empty last page that no page break made is removed by
+      tightening the spacing a little (templates.FIT_STEPS), never by dropping text;
+    * a target below the auto count: the gentlest further fit level that meets it; if even the tightest does not,
+      the fewest pages it can make, with `overflow` set (the UI says so; no text is ever removed);
+    * a target above it: at the auto spacing, sections start new pages (the split nearest the middle of the
+      fullest page first) until the target is met or no section is left to move;
+    * the user's `page_break_before` sections always start a new page."""
+    key = hashlib.sha1(json.dumps([resume.to_dict(), template_id, bool(compact), style.to_dict() if style else None],
+                                  sort_keys=True, default=str).encode()).hexdigest()
+    with _CACHE_LOCK:
+        if key in _CACHE:
+            _CACHE.move_to_end(key)
+            return _CACHE[key]
+    target = clamp_pages(style.target_pages) if style else None
+    manual = tuple(dict.fromkeys(style.page_break_before)) if style else ()
+    base = _writer(resume, template_id, compact, style, 0, manual)
+    # Auto: the natural layout, unless its last page is nearly empty and no page break made it; then the gentlest
+    # fit level that drops that page. This is also what + Add Page / - Remove Page start from.
+    auto = base
+    if base.pages > len(base.forced) + 1 and base.last_fill < NEAR_EMPTY:
+        for fit in range(1, len(tpl.FIT_STEPS)):
+            trial = _writer(resume, template_id, compact, style, fit, manual)
+            if trial.pages < base.pages:
+                auto = trial
+                break
+    chosen, breaks = auto, list(manual)
+    if target is not None and target < auto.pages:
+        for fit in range(auto.look.fit + 1, len(tpl.FIT_STEPS)):
+            trial = _writer(resume, template_id, compact, style, fit, manual)
+            if trial.pages < chosen.pages:
+                chosen = trial
+            if trial.pages <= target:
+                break
+    elif target is not None and target > auto.pages:
+        fit = auto.look.fit   # keep the spacing the user saw; sections move to the new pages
+        for _ in range(2 * MAX_PAGES):
+            if chosen.pages >= target:
+                break
+            trials = []
+            for cand in chosen.split_candidates()[:4]:
+                trial = _writer(resume, template_id, compact, style, fit, breaks + [cand])
+                if trial.pages <= target:
+                    trials.append((trial, cand))
+                    if trial.pages > chosen.pages:
+                        break
+            if not trials:
+                break
+            # A split that adds a page, else the first that still fits (it moves content on; the next adds one).
+            trial, cand = max(trials, key=lambda tc: tc[0].pages)
+            chosen, breaks = trial, breaks + [cand]
+    pages = chosen.pages
+    result = Pagination(
+        pages=pages, fit=chosen.look.fit, breaks=tuple(breaks), plan={k: tuple(v) for k, v in chosen.plan.items()},
+        natural=base.pages, target=target, overflow=target is not None and pages > target,
+        can_add=pages < MAX_PAGES and bool(chosen.split_candidates()), last_fill=chosen.last_fill)
+    with _CACHE_LOCK:
+        _CACHE[key] = result
+        while len(_CACHE) > _CACHE_SIZE:
+            _CACHE.popitem(last=False)
+    return result
 
 
 def render_resume_pdf(resume: Resume, template_id: str, accent: str = "", compact: bool = False,
                       style: Optional[StyleConfig] = None) -> bytes:
-    """The resume as PDF bytes in the chosen template, on the StyleConfig's page size (A4 by default)."""
-    return ResumeWriter(resume, template_id, accent, compact, style).render()
+    """The resume as PDF bytes in the chosen template, on the StyleConfig's page size (A4 by default), laid out on
+    the pages `paginate` chose (the same ones the preview and the DOCX show)."""
+    layout = paginate(resume, template_id, compact, style)
+    return ResumeWriter(resume, template_id, accent, compact, style, fit=layout.fit, breaks=layout.breaks).render()
 
 
 def count_pages(resume: Resume, template_id: str, compact: bool = False, style: Optional[StyleConfig] = None) -> int:
-    """How many pages (of the StyleConfig's page size) the PDF of this resume takes: drives the Page Fit indicator and
-    the preview height."""
-    writer = ResumeWriter(resume, template_id, "", compact, style)
-    writer.render()
-    return writer.pages
+    """How many pages (of the StyleConfig's page size) the PDF of this resume takes: drives the page indicator and
+    the preview's sheets."""
+    return paginate(resume, template_id, compact, style).pages
 
 
 # --------------------------------------------------------------------------------------------------------
