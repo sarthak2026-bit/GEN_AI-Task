@@ -1,34 +1,43 @@
-"""The 25 ResumeGrill templates (5 categories x 5), the ATS-safe accent presets and a sample profile.
+"""The 50 ResumeGrill templates (5 categories x 10), the ATS-safe accent presets and two fictional profiles.
 
 A template is a style spec, not a file: the HTML, PDF and DOCX renderers each read the same fields, so a template
-looks the same in the preview and in both downloads. The fields vary the real structure of the page:
+looks the same in the preview and in both downloads. The fields vary the real structure of the page, not just
+its colour:
 
-    layout      single | sidebar_left | sidebar_right   (single column, or a main column plus a side column)
-    side_w      side column share of the width (0.28 - 0.42)
-    side_fill   none | tint | solid                     (side column background; solid = accent with white text)
-    header      center | left | split | band | tint | sidebar   (name block style; "sidebar" puts it in the side column)
+    layout      single | sidebar_left | sidebar_right | top_grid
+                (top_grid = a row of 2-3 short sections side by side under the header, then one column)
+    side_w      side column share of the width (0.26 - 0.42, sidebar layouts)
+    side_fill   none | tint | solid | line   (side column background; solid = accent with white text;
+                line = an accent divider instead of a grey one)
+    header      center | left | split | band | tint | sidebar | right | boxed | rule_stack | monogram
+                ("sidebar" puts the name block in the side column; "monogram" adds an initials badge)
     heading     rule | caps_rule | smallcaps | plain | bar | band | boxed | dot | short | double
+                | numbered | tag | rule_after | side_label   (side_label = headings in a left label column)
     font        sans | serif   (body)       name_font  sans | serif
-    size        body size in pt (9.5 - 11)
-    dates       right | inline | gutter     (gutter = dates in a left column; timeline adds a line and dots)
-    skills      grouped | table | chips | inline | bullets
+    size        body size in pt (9 - 10.5)
+    dates       right | inline | gutter | below   (gutter = dates in a left column; timeline adds a line and dots)
+    skills      grouped | table | chips | inline | bullets | columns | compact
     order       section order; "custom" marks where user-added sections go
-    side        section keys placed in the side column (sidebar layouts only)
+    side        section keys placed in the side column / the top grid
+    margin      page margin in mm (11 - 16), the same in PDF, DOCX and the preview
+    lh          line height (1.22 - 1.35)
+    density     compact | normal | airy   (vertical rhythm between sections and entries)
 
-Every font is a standard PDF core font (Helvetica / Times), so PDFs stay small, selectable and ATS-parseable.
+Every page is A4 (210 x 297 mm). Every font is a standard PDF core font (Helvetica / Times), so PDFs stay small,
+selectable and ATS-parseable.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CATEGORIES = [
     "ATS-Friendly & Classic",
     "Software, Data & AI Tech",
     "Business, Finance & Consulting",
     "Creative, Design & Modern",
-    "Academic, Specialized & Core Eng",
+    "Academic, Core Eng & Freshers",
 ]
 
 # Dark, high-contrast accents only (each passes WCAG AA as text on white), so every pick stays ATS- and print-safe.
@@ -43,6 +52,12 @@ ACCENTS: Dict[str, str] = {
 
 ALL_KEYS = ["summary", "skills", "experience", "projects", "education", "certifications", "achievements",
             "leadership", "custom", "languages", "interests"]
+
+A4_W_MM, A4_H_MM = 210.0, 297.0
+DENSITY = {"compact": 0.72, "normal": 1.0, "airy": 1.25}   # multiplies section / entry gaps
+# The fields that make up a template's structure (what the distinctness test compares).
+STRUCTURE = ("layout", "header", "heading", "font", "name_font", "dates", "skills", "side_fill", "density",
+             "caps_name", "timeline")
 
 
 @dataclass(frozen=True)
@@ -66,11 +81,30 @@ class Template:
     side_fill: str = "none"
     caps_name: bool = False
     timeline: bool = False
+    margin: float = 14.0
+    lh: float = 1.28
+    density: str = "normal"
     tags: Tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def two_column(self) -> bool:
-        return self.layout != "single"
+        return self.layout in ("sidebar_left", "sidebar_right")
+
+    @property
+    def grid(self) -> bool:
+        return self.layout == "top_grid"
+
+    @property
+    def side_heading(self) -> str:
+        """Heading style inside a side column or a top-grid cell (a label column does not fit there)."""
+        return "caps_rule" if self.heading == "side_label" else self.heading
+
+    def signature(self) -> Tuple:
+        return tuple(getattr(self, f) for f in STRUCTURE) + (self.order[:3], round(self.side_w, 2)
+                                                             if self.two_column else 0)
+
+    def searchable(self) -> str:
+        return " ".join([self.name, self.category, self.best_for, *self.tags]).lower()
 
 
 def _t(*args, **kw) -> Template:
@@ -83,123 +117,201 @@ def _t(*args, **kw) -> Template:
 A, T, B, C, R = CATEGORIES
 _NAVY, _INDIGO, _SLATE, _CHAR, _FOREST, _BURG = ACCENTS.values()
 
-TEMPLATES: List[Template] = [
-    # --- ATS-Friendly & Classic --------------------------------------------------------------------------
-    _t("classic_chronological", "Classic Chronological", A, "Any role, any recruiter: the safe default",
-       _CHAR, header="center", heading="caps_rule", font="serif", name_font="serif",
-       order=["summary", "experience", "projects", "education", "skills", "certifications", "achievements",
-              "leadership", "custom", "languages", "interests"]),
-    _t("ats_minimalist", "ATS Minimalist", A, "Online portals and strict ATS parsers",
-       _SLATE, header="left", heading="plain", dates="inline", skills="inline", size=10.0,
-       order=["summary", "skills", "experience", "projects", "education", "certifications", "achievements",
-              "leadership", "custom", "languages", "interests"]),
-    _t("harvard_academic", "Harvard Academic", A, "Students and grads from strong programs",
-       _NAVY, header="center", heading="smallcaps", font="serif", name_font="serif", caps_name=True,
-       order=["education", "experience", "projects", "leadership", "achievements", "certifications", "skills",
-              "custom", "languages", "interests", "summary"]),
-    _t("corporate_executive", "Corporate Executive", A, "Senior and leadership roles",
-       _NAVY, header="band", heading="bar", size=10.5, skills="table",
-       order=["summary", "experience", "achievements", "projects", "education", "certifications", "skills",
-              "leadership", "custom", "languages", "interests"]),
-    _t("simple_freshers", "Simple Freshers", A, "First job, campus placements",
-       _INDIGO, header="center", heading="rule", size=10.5,
-       order=["summary", "education", "skills", "projects", "experience", "certifications", "achievements",
-              "leadership", "custom", "languages", "interests"]),
 
-    # --- Software, Data & AI Tech --------------------------------------------------------------------------
+def _o(*first: str) -> List[str]:
+    """A section order: the given keys first, then the rest in the default order."""
+    return list(first) + [k for k in ALL_KEYS if k not in first]
+
+
+TEMPLATES: List[Template] = [
+    # --- ATS-Friendly & Classic -------------------------------------------------------------------------------
+    _t("classic_chronological", "Classic Chronological", A, "Any role, any recruiter: the safe default",
+       _CHAR, header="center", heading="caps_rule", font="serif", name_font="serif", margin=15, lh=1.3,
+       order=_o("summary", "experience", "projects", "education", "skills")),
+    _t("ats_minimalist", "ATS Minimalist", A, "Online portals and strict ATS parsers",
+       _SLATE, header="left", heading="plain", dates="inline", skills="inline", margin=13, lh=1.26,
+       order=_o("summary", "skills", "experience", "projects", "education")),
+    _t("harvard_academic", "Harvard Academic", A, "Students and grads from strong programs",
+       _NAVY, header="center", heading="smallcaps", font="serif", name_font="serif", caps_name=True, margin=14,
+       lh=1.28, order=_o("education", "experience", "projects", "leadership", "achievements")),
+    _t("corporate_executive", "Corporate Executive", A, "Senior and leadership roles",
+       _NAVY, header="band", heading="bar", size=10.5, skills="table", margin=16, lh=1.32, density="airy",
+       order=_o("summary", "experience", "achievements", "projects", "education")),
+    _t("simple_freshers", "Simple Freshers", A, "First job, campus placements",
+       _INDIGO, header="center", heading="rule", size=10.5, margin=15, lh=1.32,
+       order=_o("summary", "education", "skills", "projects", "experience")),
+    _t("ats_plain_text", "Plain-Text ATS", A, "Portals that strip formatting: pure text, nothing to break",
+       _CHAR, header="rule_stack", heading="rule_after", dates="below", skills="compact", size=9.5, margin=12,
+       lh=1.24, density="compact", order=_o("summary", "experience", "projects", "skills", "education"),
+       tags=["ats", "plain"]),
+    _t("right_aligned_classic", "Right-Aligned Classic", A, "Traditional employers that like a formal look",
+       _NAVY, header="right", heading="rule", font="serif", name_font="serif", caps_name=True, margin=16, lh=1.3,
+       density="airy", order=_o("experience", "education", "projects", "skills", "summary"), tags=["formal"]),
+    _t("boxed_header_professional", "Boxed Header Professional", A, "Clean corporate applications",
+       _SLATE, header="boxed", heading="caps_rule", dates="inline", skills="table", margin=14, lh=1.27,
+       order=_o("summary", "experience", "skills", "projects", "education")),
+    _t("side_label_professional", "Side-Label Professional", A, "Recruiters who skim: headings in a margin",
+       _CHAR, header="left", heading="side_label", name_font="serif", skills="inline", margin=14, lh=1.27,
+       order=_o("summary", "experience", "projects", "education", "skills"), tags=["skim", "label"]),
+    _t("two_line_chronological", "Two-Line Chronological", A, "Long titles and company names",
+       _FOREST, header="center", heading="numbered", font="serif", name_font="serif", dates="below", margin=15,
+       lh=1.3, order=_o("summary", "experience", "education", "projects", "skills")),
+
+    # --- Software, Data & AI Tech -----------------------------------------------------------------------------
     _t("modern_tech_pro", "Modern Tech Pro", T, "Software engineers with a broad stack",
        _INDIGO, layout="sidebar_left", side_fill="tint", header="left", heading="bar", skills="chips",
-       side=["skills", "certifications", "languages", "interests"], side_w=0.32,
-       order=["summary", "experience", "projects", "education", "achievements", "leadership", "custom",
-              "skills", "certifications", "languages", "interests"]),
+       side=["skills", "certifications", "languages", "interests"], side_w=0.32, margin=13, lh=1.28,
+       order=_o("summary", "experience", "projects", "education", "achievements", "leadership", "custom")),
     _t("faang_single", "FAANG Single-Column", T, "Big-tech SWE loops: dense, impact-first",
-       _CHAR, header="split", heading="caps_rule", size=9.5, skills="table",
-       order=["experience", "projects", "education", "skills", "achievements", "certifications", "leadership",
-              "custom", "summary", "languages", "interests"]),
+       _CHAR, header="split", heading="caps_rule", size=9.5, skills="table", margin=11, lh=1.22,
+       density="compact", order=_o("experience", "projects", "education", "skills", "achievements")),
     _t("data_science_ml", "Data Science & ML", T, "Data scientists, ML and AI engineers",
-       _FOREST, header="left", heading="short", skills="chips",
-       order=["summary", "skills", "projects", "experience", "education", "certifications", "achievements",
-              "custom", "leadership", "languages", "interests"]),
+       _FOREST, header="left", heading="short", skills="chips", margin=14, lh=1.3,
+       order=_o("summary", "skills", "projects", "experience", "education")),
     _t("devops_cloud_grid", "DevOps & Cloud Grid", T, "DevOps, SRE and cloud engineers",
        _SLATE, layout="sidebar_right", header="band", heading="boxed", skills="bullets", side_w=0.38,
-       side=["skills", "certifications", "education", "languages", "interests"],
-       order=["summary", "experience", "projects", "achievements", "leadership", "custom", "skills",
-              "certifications", "education", "languages", "interests"]),
+       side=["skills", "certifications", "education", "languages", "interests"], margin=13, lh=1.27,
+       order=_o("summary", "experience", "projects", "achievements", "leadership", "custom")),
     _t("fullstack_two_column", "Full-Stack Two-Column", T, "Full-stack and web developers",
        _INDIGO, layout="sidebar_right", side_fill="tint", header="center", heading="dot", skills="chips",
-       side=["skills", "education", "certifications", "languages", "interests"], side_w=0.34,
-       order=["summary", "projects", "experience", "achievements", "leadership", "custom", "skills",
-              "education", "certifications", "languages", "interests"]),
+       side=["skills", "education", "certifications", "languages", "interests"], side_w=0.34, margin=13, lh=1.28,
+       order=_o("summary", "projects", "experience", "achievements", "leadership", "custom")),
+    _t("sde_monogram", "SDE Monogram", T, "Software developers who want a memorable header",
+       _INDIGO, layout="sidebar_right", side_fill="line", header="monogram", heading="rule_after",
+       skills="columns", side=["education", "certifications", "languages", "interests"], side_w=0.30, margin=13,
+       lh=1.27, order=_o("summary", "skills", "experience", "projects", "achievements"), tags=["developer"]),
+    _t("ml_research_engineer", "ML Research Engineer", T, "ML / AI engineers with research projects",
+       _FOREST, layout="top_grid", header="split", heading="numbered", dates="gutter", skills="bullets",
+       side=["skills", "education", "certifications"], margin=13, lh=1.26, density="compact",
+       order=_o("summary", "projects", "experience", "achievements", "custom"), tags=["ai", "research"]),
+    _t("backend_engineer_compact", "Backend Engineer Compact", T, "Backend and API engineers: one tight page",
+       _SLATE, header="rule_stack", heading="tag", skills="table", size=9.5, margin=11, lh=1.24,
+       density="compact", order=_o("summary", "experience", "projects", "skills", "education"), tags=["api"]),
+    _t("cloud_architect_sidebar", "Cloud Architect Sidebar", T, "Cloud, platform and infra roles",
+       _NAVY, layout="sidebar_left", side_fill="solid", header="left", heading="tag", dates="below",
+       skills="chips", side=["skills", "certifications", "languages", "interests"], side_w=0.28, margin=12,
+       lh=1.28, order=_o("summary", "experience", "projects", "education", "achievements"), tags=["aws", "infra"]),
+    _t("frontend_product_engineer", "Frontend Product Engineer", T, "Frontend, mobile and product engineers",
+       _BURG, layout="sidebar_left", side_fill="tint", header="center", heading="numbered", dates="inline",
+       skills="bullets", side=["skills", "education", "languages", "interests"], side_w=0.40, margin=14,
+       lh=1.3, order=_o("summary", "projects", "experience", "achievements", "certifications"), tags=["ui"]),
 
-    # --- Business, Finance & Consulting -------------------------------------------------------------------
+    # --- Business, Finance & Consulting ------------------------------------------------------------------------
     _t("mckinsey_consulting", "McKinsey Consulting", B, "Consulting and strategy applications",
        _NAVY, header="center", heading="caps_rule", font="serif", name_font="serif", caps_name=True,
-       skills="inline",
-       order=["summary", "experience", "education", "leadership", "achievements", "projects", "certifications",
-              "skills", "custom", "languages", "interests"]),
+       skills="inline", margin=15, lh=1.27,
+       order=_o("summary", "experience", "education", "leadership", "achievements", "projects")),
     _t("wall_street_finance", "Wall Street Finance", B, "IB, PE, equity research, finance",
        _CHAR, header="center", heading="double", font="serif", name_font="serif", size=9.5, skills="inline",
-       order=["education", "experience", "projects", "leadership", "achievements", "certifications", "skills",
-              "custom", "languages", "interests", "summary"]),
+       margin=12, lh=1.22, density="compact",
+       order=_o("education", "experience", "projects", "leadership", "achievements")),
     _t("product_manager_split", "Product Manager Split", B, "Product and program managers",
        _INDIGO, layout="sidebar_left", header="split", heading="bar", skills="bullets", side_w=0.30,
-       side=["skills", "education", "certifications", "languages", "interests"],
-       order=["summary", "experience", "projects", "achievements", "leadership", "custom", "skills", "education",
-              "certifications", "languages", "interests"]),
+       side=["skills", "education", "certifications", "languages", "interests"], margin=13, lh=1.28,
+       order=_o("summary", "experience", "projects", "achievements", "leadership", "custom")),
     _t("business_analyst_clean", "Business Analyst Clean", B, "Business, data and MIS analysts",
-       _SLATE, header="left", heading="short", skills="table",
-       order=["summary", "skills", "experience", "projects", "education", "certifications", "achievements",
-              "leadership", "custom", "languages", "interests"]),
+       _SLATE, header="left", heading="short", skills="table", dates="below", margin=14, lh=1.3,
+       order=_o("summary", "skills", "experience", "projects", "education")),
     _t("operations_supply_chain", "Operations & Supply Chain", B, "Operations, logistics, supply chain",
-       _FOREST, header="tint", heading="band", dates="inline",
-       order=["summary", "experience", "achievements", "projects", "certifications", "education", "skills",
-              "leadership", "custom", "languages", "interests"]),
+       _FOREST, header="tint", heading="band", dates="inline", margin=14, lh=1.3,
+       order=_o("summary", "experience", "achievements", "projects", "certifications")),
+    _t("investment_banking_dense", "Investment Banking Dense", B, "Banking and finance: everything on one page",
+       _NAVY, header="rule_stack", heading="side_label", font="serif", name_font="serif", size=9.0,
+       skills="compact", margin=11, lh=1.22, density="compact",
+       order=_o("education", "experience", "leadership", "achievements", "skills"), tags=["ib", "finance"]),
+    _t("strategy_top_grid", "Strategy Top Grid", B, "Strategy, consulting and general management",
+       _BURG, layout="top_grid", header="center", heading="short", skills="inline",
+       side=["skills", "certifications", "languages"], margin=14, lh=1.28,
+       order=_o("summary", "experience", "projects", "education", "achievements"), tags=["mba"]),
+    _t("sales_marketing_impact", "Sales & Marketing Impact", B, "Sales, growth and marketing roles",
+       _BURG, header="monogram", heading="band", dates="below", skills="chips", size=10.5, margin=15, lh=1.32,
+       density="airy", order=_o("summary", "achievements", "experience", "projects", "skills"),
+       tags=["growth"]),
+    _t("hr_people_partner", "HR & People Partner", B, "HR, talent and people operations",
+       _FOREST, layout="sidebar_right", side_fill="tint", header="boxed", heading="dot", dates="inline",
+       skills="bullets", side=["skills", "certifications", "languages", "interests"], side_w=0.32, margin=14,
+       lh=1.3, order=_o("summary", "experience", "education", "leadership", "achievements"), tags=["talent"]),
+    _t("mba_one_page", "MBA One-Page", B, "MBA and management trainee applications",
+       _CHAR, header="center", heading="rule_after", font="serif", name_font="serif", caps_name=True,
+       dates="inline", skills="table", margin=12, lh=1.24, density="compact",
+       order=_o("education", "experience", "leadership", "achievements", "skills"), tags=["management"]),
 
-    # --- Creative, Design & Modern ----------------------------------------------------------------------
+    # --- Creative, Design & Modern --------------------------------------------------------------------------
     _t("minimalist_editorial", "Minimalist Editorial", C, "Designers, writers, content roles",
-       _CHAR, header="left", heading="plain", name_font="serif", dates="gutter", skills="inline", size=10.0,
-       order=["summary", "experience", "projects", "education", "skills", "achievements", "certifications",
-              "leadership", "custom", "languages", "interests"]),
+       _CHAR, header="left", heading="plain", name_font="serif", dates="gutter", skills="inline", margin=16,
+       lh=1.35, density="airy", order=_o("summary", "experience", "projects", "education", "skills")),
     _t("accent_sidebar_pro", "Accent Sidebar Pro", C, "Stand out while staying parseable",
        _BURG, layout="sidebar_left", side_fill="solid", header="sidebar", heading="caps_rule", skills="bullets",
-       side=["skills", "languages", "interests", "certifications"], side_w=0.33,
-       order=["summary", "experience", "projects", "education", "achievements", "leadership", "custom", "skills",
-              "languages", "interests", "certifications"]),
+       side=["skills", "languages", "interests", "certifications"], side_w=0.33, margin=13, lh=1.3,
+       order=_o("summary", "experience", "projects", "education", "achievements", "leadership", "custom")),
     _t("nordic_clean", "Nordic Clean", C, "Calm, airy look for modern teams",
-       _SLATE, header="left", heading="dot", skills="chips", size=10.0,
-       order=["summary", "experience", "projects", "skills", "education", "certifications", "achievements",
-              "leadership", "custom", "languages", "interests"]),
+       _SLATE, header="left", heading="dot", skills="chips", margin=16, lh=1.35, density="airy",
+       order=_o("summary", "experience", "projects", "skills", "education")),
     _t("bold_header_modern", "Bold Header Modern", C, "Startups and marketing roles",
-       _BURG, header="band", heading="bar", skills="chips", size=10.5,
-       order=["summary", "skills", "experience", "projects", "achievements", "education", "certifications",
-              "leadership", "custom", "languages", "interests"]),
+       _BURG, header="band", heading="bar", skills="chips", size=10.5, margin=14, lh=1.3,
+       order=_o("summary", "skills", "experience", "projects", "achievements")),
     _t("timeline_visual", "Timeline Visual", C, "Showing a clear career progression",
-       _INDIGO, header="left", heading="rule", dates="gutter", timeline=True,
-       order=["summary", "experience", "education", "projects", "skills", "certifications", "achievements",
-              "leadership", "custom", "languages", "interests"]),
+       _INDIGO, header="left", heading="rule", dates="gutter", timeline=True, margin=14, lh=1.3,
+       order=_o("summary", "experience", "education", "projects", "skills")),
+    _t("designer_portfolio", "Designer Portfolio", C, "UI / UX, visual and product designers",
+       _INDIGO, layout="sidebar_left", side_fill="solid", header="sidebar", heading="tag", name_font="serif",
+       dates="below", skills="chips", side=["skills", "education", "languages", "interests"], side_w=0.36,
+       margin=13, lh=1.3, order=_o("summary", "projects", "experience", "achievements", "certifications"),
+       tags=["design", "ux"]),
+    _t("magazine_split", "Magazine Split", C, "Content, media and communication roles",
+       _CHAR, layout="top_grid", header="right", heading="rule_after", name_font="serif", dates="gutter",
+       skills="grouped", side=["skills", "languages", "interests"], margin=15, lh=1.32,
+       order=_o("summary", "experience", "projects", "education", "achievements"), tags=["media", "writer"]),
+    _t("soft_tint_modern", "Soft Tint Modern", C, "Friendly modern look for startups",
+       _FOREST, header="tint", heading="numbered", dates="below", skills="chips", margin=15, lh=1.32,
+       density="airy", order=_o("summary", "skills", "projects", "experience", "education"), tags=["startup"]),
+    _t("monoline_architect", "Monoline Architect", C, "Architects and spatial designers",
+       _SLATE, header="rule_stack", heading="side_label", dates="inline", skills="columns", caps_name=True,
+       margin=15, lh=1.3, density="airy", order=_o("summary", "projects", "experience", "education", "skills"),
+       tags=["architecture"]),
+    _t("startup_builder", "Startup Builder", C, "Founders, generalists and early-stage teams",
+       _BURG, layout="sidebar_right", side_fill="line", header="monogram", heading="bar", skills="compact",
+       side=["skills", "education", "languages", "interests"], side_w=0.30, margin=13, lh=1.27,
+       order=_o("summary", "projects", "experience", "achievements", "leadership"), tags=["founder"]),
 
-    # --- Academic, Specialized & Core Eng -----------------------------------------------------------------
+    # --- Academic, Core Eng & Freshers --------------------------------------------------------------------------
     _t("research_cv", "Research & Publication CV", R, "PhD, research and teaching posts",
-       _NAVY, header="center", heading="smallcaps", font="serif", name_font="serif",
-       order=["summary", "education", "custom", "experience", "projects", "achievements", "certifications",
-              "skills", "leadership", "languages", "interests"]),
+       _NAVY, header="center", heading="smallcaps", font="serif", name_font="serif", dates="gutter", margin=15,
+       lh=1.3,
+       order=_o("summary", "education", "custom", "experience", "projects", "achievements")),
     _t("core_engineering_spec", "Core Engineering Spec", R, "Mechanical, civil, electrical, ECE",
-       _SLATE, header="split", heading="boxed", skills="table",
-       order=["summary", "skills", "experience", "projects", "education", "certifications", "achievements",
-              "leadership", "custom", "languages", "interests"]),
+       _SLATE, header="split", heading="boxed", skills="table", margin=13, lh=1.27,
+       order=_o("summary", "skills", "experience", "projects", "education")),
     _t("functional_skills_first", "Functional Skills-First", R, "Career switchers and gaps",
-       _FOREST, header="center", heading="caps_rule", skills="bullets", size=10.5,
-       order=["summary", "skills", "achievements", "projects", "experience", "education", "certifications",
-              "leadership", "custom", "languages", "interests"]),
+       _FOREST, header="center", heading="caps_rule", skills="bullets", size=10.5, margin=15, lh=1.32,
+       order=_o("summary", "skills", "achievements", "projects", "experience")),
     _t("hybrid_impact", "Hybrid Impact", R, "Experienced hires: skills plus track record",
        _BURG, layout="sidebar_right", header="split", heading="short", skills="grouped", side_w=0.30,
-       side=["skills", "certifications", "languages", "interests"],
-       order=["summary", "achievements", "experience", "projects", "education", "leadership", "custom",
-              "skills", "certifications", "languages", "interests"]),
+       side=["skills", "certifications", "languages", "interests"], margin=13, lh=1.28,
+       order=_o("summary", "achievements", "experience", "projects", "education", "leadership", "custom")),
     _t("intern_entry_compact", "Intern & Entry Compact", R, "Internship applications: one tight page",
-       _INDIGO, header="split", heading="caps_rule", size=9.5, dates="inline", skills="inline",
-       order=["education", "skills", "projects", "experience", "achievements", "certifications", "leadership",
-              "custom", "summary", "languages", "interests"]),
+       _INDIGO, header="split", heading="caps_rule", size=9.5, dates="inline", skills="inline", margin=11,
+       lh=1.22, density="compact", order=_o("education", "skills", "projects", "experience", "achievements")),
+    _t("campus_placement", "Campus Placement One-Pager", R, "College placement drives and mass hiring",
+       _NAVY, header="boxed", heading="band", dates="inline", skills="table", size=9.5, margin=12, lh=1.24,
+       density="compact", order=_o("education", "skills", "projects", "experience", "achievements"),
+       tags=["fresher", "college"]),
+    _t("engineering_fresher_grid", "Engineering Fresher Grid", R, "B.Tech / B.E. freshers with projects",
+       _INDIGO, layout="top_grid", header="center", heading="caps_rule", skills="grouped",
+       side=["education", "skills", "certifications"], margin=13, lh=1.27,
+       order=_o("summary", "projects", "experience", "achievements", "leadership"), tags=["fresher"]),
+    _t("teaching_faculty_cv", "Teaching & Faculty CV", R, "Lecturers, teaching assistants and faculty posts",
+       _CHAR, header="right", heading="side_label", font="serif", name_font="serif", dates="gutter",
+       skills="inline", margin=15, lh=1.3, density="airy",
+       order=_o("summary", "education", "experience", "custom", "achievements"), tags=["teacher", "academic"]),
+    _t("core_mechanical_civil", "Core Mechanical & Civil", R, "Site, design and plant engineering roles",
+       _SLATE, header="monogram", heading="numbered", skills="columns", margin=14, lh=1.28,
+       order=_o("summary", "skills", "projects", "experience", "education"), tags=["mechanical", "civil"]),
+    _t("internship_starter", "Internship Starter", R, "Students applying for their first internship",
+       _FOREST, layout="sidebar_left", side_fill="tint", header="left", heading="rule_after", dates="below",
+       skills="bullets", side=["skills", "languages", "interests", "certifications"], side_w=0.28, margin=13,
+       lh=1.28, order=_o("education", "projects", "experience", "achievements", "leadership"),
+       tags=["student", "fresher"]),
 ]
 
 BY_ID: Dict[str, Template] = {t.id: t for t in TEMPLATES}
@@ -214,6 +326,19 @@ def in_category(category: str) -> List[Template]:
     return [t for t in TEMPLATES if t.category == category]
 
 
+def search(query: str = "", category: str = "") -> List[Template]:
+    """Templates in a category ("" or "All" = every category) whose name / use / tags contain every query word."""
+    words = [w for w in (query or "").lower().split() if w]
+    out = []
+    for t in TEMPLATES:
+        if category and category != "All" and t.category != category:
+            continue
+        hay = t.searchable()
+        if all(w in hay for w in words):
+            out.append(t)
+    return out
+
+
 def accent_for(template: Template, accent: str = "") -> str:
     """The accent hex: a preset name ("Navy"), a hex, or "" for the template's own."""
     if accent in ACCENTS:
@@ -223,11 +348,15 @@ def accent_for(template: Template, accent: str = "") -> str:
     return template.accent
 
 
-def arrange(template: Template, keys: List[str]) -> Tuple[List[str], List[str]]:
-    """(main column keys, side column keys) for the non-empty section keys, in the template's order.
+def arrange(template: Template, keys: List[str], order: Optional[Sequence[str]] = None
+            ) -> Tuple[List[str], List[str]]:
+    """(main column keys, side / grid keys) for the non-empty section keys, in the template's order, or in `order`
+    (the editor's section order) when given.
 
     Custom sections (custom_0, custom_1, ...) go where the template's order says "custom"; a key the order does
-    not name is appended to the main column, so no section is ever lost."""
+    not name is appended to the main column, so no section is ever lost. A custom `order` re-orders sections within
+    their column (a sidebar template keeps its sidebar sections in the sidebar). A top grid holds at most 3
+    sections and needs at least 2 (otherwise everything goes in one column)."""
     present = list(keys)
     customs = [k for k in present if k.startswith("custom_")]
     ordered: List[str] = []
@@ -237,6 +366,16 @@ def arrange(template: Template, keys: List[str]) -> Tuple[List[str], List[str]]:
         elif key in present:
             ordered.append(key)
     ordered += [k for k in present if k not in ordered]
+    if order:
+        rank = {k: i for i, k in enumerate(order)}
+        base = {k: i for i, k in enumerate(ordered)}
+        ordered.sort(key=lambda k: (rank.get(k, len(rank)), base[k]))
+    if template.grid:
+        grid = ([k for k in ordered if k in template.side] if order else
+                [k for k in template.side if k in present])[:3]
+        if len(grid) < 2:
+            return ordered, []
+        return [k for k in ordered if k not in grid], grid
     if not template.two_column:
         return ordered, []
     side = [k for k in ordered if k in template.side]
@@ -246,8 +385,217 @@ def arrange(template: Template, keys: List[str]) -> Tuple[List[str], List[str]]:
     return main, side
 
 
+@dataclass(frozen=True)
+class Metrics:
+    """Page spacing shared by the HTML preview, the PDF and the DOCX, so all three agree."""
+    margin: float       # mm, every side
+    lh: float           # line height (multiple of the font size)
+    gap: float          # multiplier for the space between sections and entries
+    size: float         # body font size, pt
+
+
+def metrics(template: Template, compact: bool = False) -> Metrics:
+    """The template's spacing; `compact` ("Compact 1-Page A4 Fit") gently tightens margins, line height and the
+    gaps between sections, never the font size, so text stays readable and ATS-safe."""
+    lk = look(template, None, "", compact)
+    return Metrics(lk.margin, lk.lh, lk.gap, lk.size)
+
+
 # --------------------------------------------------------------------------------------------------------
-# Sample profile ("Load Sample Profile"): fictional, so every template can be tried in one click
+# Live-editor styling: page sizes, margins, fonts, colours. `look()` merges a template with the user's StyleConfig
+# into the one set of numbers the HTML preview, the PDF and the DOCX all draw with.
+# --------------------------------------------------------------------------------------------------------
+
+# key -> (label, short name for the page-fit estimate, width mm, height mm)
+PAGE_SIZES: Dict[str, Tuple[str, str, float, float]] = {
+    "A4": ("A4 (210 × 297 mm)", "A4", 210.0, 297.0),
+    "Letter": ("US Letter (8.5 × 11 in)", "US Letter", 215.9, 279.4),
+    "Legal": ("US Legal (8.5 × 14 in)", "US Legal", 215.9, 355.6),
+    "Executive": ("Executive (7.25 × 10.5 in)", "Executive", 184.15, 266.7),
+}
+MARGIN_PRESETS: Dict[str, float] = {"Narrow": 10.0, "Balanced": 13.0, "Spacious": 17.0}
+BODY_PT_RANGE = (8.5, 12.0)
+HEADING_SCALE_RANGE = (1.0, 1.45)
+LINE_HEIGHT_RANGE = (1.15, 1.50)
+SECTION_GAP_RANGE = (4.0, 20.0)     # pt
+SECTION_GAP_MM = 3.6                # the PDF's gap between sections at density 1.0 (the rhythm unit)
+PT_MM = 0.3528
+INK, MUTED = "#1F2328", "#555D66"
+
+
+@dataclass(frozen=True)
+class FontSpec:
+    """One typeface as each output names it: CSS stack, PDF family (a core font, or a bundled OFL TTF in
+    ui/static/fonts) and the Word font (a standard Office font the TTF is metric-compatible with)."""
+    key: str
+    css: str
+    pdf: str            # Helvetica | Times | Courier | Carlito | Gelasio | Caladea
+    docx: str
+    ttf: bool = False   # True: the PDF embeds ui/static/fonts/<pdf>-<Style>.ttf
+
+
+FONTS_BY_KEY: Dict[str, FontSpec] = {
+    "helvetica": FontSpec("helvetica", "Helvetica, Arial, 'Liberation Sans', sans-serif", "Helvetica", "Arial"),
+    "times": FontSpec("times", "'Times New Roman', Times, 'Liberation Serif', serif", "Times", "Times New Roman"),
+    "courier": FontSpec("courier", "'Courier New', Courier, 'Liberation Mono', monospace", "Courier", "Courier New"),
+    "carlito": FontSpec("carlito", "Carlito, Calibri, sans-serif", "Carlito", "Calibri", True),
+    "gelasio": FontSpec("gelasio", "Gelasio, Georgia, serif", "Gelasio", "Georgia", True),
+    "caladea": FontSpec("caladea", "Caladea, Cambria, serif", "Caladea", "Cambria", True),
+}
+TEMPLATE_FONTS = {"sans": "helvetica", "serif": "times"}
+
+# Editor choices: key -> (label, body font, name font, heading font)
+FONT_FAMILIES: Dict[str, Tuple[str, str, str, str]] = {
+    "clean_sans": ("Helvetica / Clean Sans", "helvetica", "helvetica", "helvetica"),
+    "classic_serif": ("Times / Classic Serif", "times", "times", "times"),
+    "modern_sans": ("Calibri / Modern Sans", "carlito", "carlito", "carlito"),
+    "editorial_serif": ("Georgia / Editorial Serif", "gelasio", "gelasio", "gelasio"),
+    "executive_serif": ("Cambria / Executive Serif", "caladea", "caladea", "caladea"),
+    "editorial_mix": ("Georgia headings + Calibri body", "carlito", "gelasio", "gelasio"),
+    "mono_accent": ("Courier / Mono Accent", "helvetica", "courier", "courier"),
+}
+
+
+def _hex(value: str) -> str:
+    value = (value or "").strip()
+    if value in ACCENTS:
+        return ACCENTS[value]
+    if len(value) == 7 and value.startswith("#"):
+        try:
+            int(value[1:], 16)
+            return value.upper()
+        except ValueError:
+            return ""
+    return ""
+
+
+def mix(a: str, b: str, amount: float) -> str:
+    """Colour `a` moved `amount` (0-1) of the way to colour `b`."""
+    ra, ga, ba = (int(a[i:i + 2], 16) for i in (1, 3, 5))
+    rb, gb, bb = (int(b[i:i + 2], 16) for i in (1, 3, 5))
+    return "#{:02X}{:02X}{:02X}".format(*(round(x + (y - x) * amount) for x, y in ((ra, rb), (ga, gb), (ba, bb))))
+
+
+def contrast(a: str, b: str) -> float:
+    """WCAG contrast ratio of two #RRGGBB colours (1-21)."""
+    def lum(c: str) -> float:
+        out = []
+        for i in (1, 3, 5):
+            v = int(c[i:i + 2], 16) / 255
+            out.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2]
+    la, lb = sorted((lum(a), lum(b)), reverse=True)
+    return round((la + 0.05) / (lb + 0.05), 2)
+
+
+@dataclass(frozen=True)
+class Look:
+    """Everything a renderer needs to draw one resume, after the template and the StyleConfig are merged."""
+    template: Template
+    page: str
+    page_w: float
+    page_h: float
+    margin: float
+    size: float
+    lh: float
+    gap: float              # rhythm multiplier (sections and entries)
+    heading_scale: float
+    body: FontSpec
+    name: FontSpec
+    heading: FontSpec
+    accent: str
+    heading_color: str      # "" = each heading style's own colour (accent or ink)
+    ink: str
+    muted: str
+    tint: str
+    tint2: str
+    order: Tuple[str, ...]
+    hidden: Tuple[str, ...]
+    compact: bool
+
+    @property
+    def page_name(self) -> str:
+        return PAGE_SIZES[self.page][1]
+
+    @property
+    def section_gap_pt(self) -> float:
+        return round(SECTION_GAP_MM * self.gap / PT_MM, 1)
+
+
+def template_section_gap_pt(template: Template) -> float:
+    return round(SECTION_GAP_MM * DENSITY[template.density] / PT_MM, 1)
+
+
+def look(template: Template, style: Any = None, accent: str = "", compact: bool = False) -> Look:
+    """Merge a template with a StyleConfig (or None) into a Look. `accent` / `compact` are the older arguments of
+    the renderers and still work; the StyleConfig wins where it sets a value."""
+    t = template
+    s = style
+    page = getattr(s, "page_size", "A4") if s else "A4"
+    page = page if page in PAGE_SIZES else "A4"
+    compact = bool(compact or (s and s.compact_fit))
+    margin = float(s.margin_mm) if s and s.margin_mm else t.margin
+    lh = float(s.line_height) if s and s.line_height else t.lh
+    size = float(s.body_pt) if s and s.body_pt else t.size
+    gap = (float(s.section_gap_pt) * PT_MM / SECTION_GAP_MM) if s and s.section_gap_pt else DENSITY[t.density]
+    if compact:  # never touches the font size, so text stays readable and ATS-safe
+        floor = LINE_HEIGHT_RANGE[0] if (s and s.line_height) else 1.18   # a template's own spacing stays >= 1.18
+        margin, lh, gap = max(10.0, margin - 2.5), max(floor, round(lh - 0.05, 2)), gap * 0.6
+    family = FONT_FAMILIES.get(getattr(s, "font_family", "") or "")
+    if family:
+        body, name, heading = (FONTS_BY_KEY[k] for k in family[1:])
+    else:
+        body = FONTS_BY_KEY[TEMPLATE_FONTS[t.font]]
+        name, heading = FONTS_BY_KEY[TEMPLATE_FONTS[t.name_font]], body
+    acc = _hex(getattr(s, "accent_color", "") if s else "") or accent_for(t, accent)
+    ink = _hex(s.body_color) if s else ""
+    tint = _hex(s.tint_color) if s else ""
+    scale = float(s.heading_scale) if s and s.heading_scale else 1.0
+    return Look(
+        template=t, page=page, page_w=PAGE_SIZES[page][2], page_h=PAGE_SIZES[page][3],
+        margin=round(margin, 2), size=size, lh=lh, gap=gap,
+        heading_scale=max(HEADING_SCALE_RANGE[0], min(HEADING_SCALE_RANGE[1], scale)),
+        body=body, name=name, heading=heading, accent=acc,
+        heading_color=(_hex(s.heading_color) if s else ""),
+        ink=ink or INK, muted=mix(ink, "#FFFFFF", 0.32) if ink else MUTED,
+        tint=tint or mix(acc, "#FFFFFF", 0.9), tint2=mix(tint, acc, 0.3) if tint else mix(acc, "#FFFFFF", 0.7),
+        order=tuple(getattr(s, "section_order", []) or []), hidden=tuple(getattr(s, "hidden_sections", []) or []),
+        compact=compact)
+
+
+def readability_warnings(lk: Look) -> List[str]:
+    """Plain-language warnings for colour choices that would be hard to read or print."""
+    t, out = lk.template, []
+    white = "#FFFFFF"
+    if contrast(lk.ink, white) < 4.5:
+        out.append(f"Body text is hard to read on white paper (contrast {contrast(lk.ink, white)}:1, aim for 4.5:1).")
+    heading = lk.heading_color or lk.accent
+    if contrast(heading, white) < 3:
+        out.append(f"Headings are hard to read on white paper (contrast {contrast(heading, white)}:1, aim for 3:1).")
+    uses_tint = (t.header == "tint" or t.side_fill == "tint" or t.heading == "band" or t.side_heading == "band"
+                 or t.skills == "chips")
+    if uses_tint and contrast(lk.ink, lk.tint) < 4.5:
+        out.append(f"Text on the tinted areas is hard to read (contrast {contrast(lk.ink, lk.tint)}:1). Pick a "
+                   "lighter tint or a darker body colour.")
+    uses_solid = (t.header in ("band", "monogram") or t.side_fill == "solid" or "tag" in (t.heading, t.side_heading))
+    if uses_solid and contrast(white, lk.accent) < 4.5:
+        out.append(f"White text on the accent colour is hard to read (contrast {contrast(white, lk.accent)}:1). "
+                   "Pick a darker accent.")
+    return out
+
+
+def initials(name: str) -> str:
+    parts = [p for p in (name or "").replace(".", " ").split() if p[:1].isalpha()]
+    return ((parts[0][0] + (parts[-1][0] if len(parts) > 1 else "")) if parts else "").upper()
+
+
+def layout_of(template: Template, side_keys: List[str]) -> str:
+    """The layout actually used for a resume (a sidebar / grid template with nothing to put there is single)."""
+    return template.layout if side_keys else "single"
+
+
+# --------------------------------------------------------------------------------------------------------
+# Sample profile ("Load sample profile"): fictional, so every template can be tried in one click
 # --------------------------------------------------------------------------------------------------------
 
 SAMPLE_PROFILE: Dict = {
@@ -313,5 +661,84 @@ SAMPLE_PROFILE: Dict = {
     "custom_sections": [
         {"heading": "Open Source", "items": ["Contributed documentation fixes and a bug fix to LangChain",
                                              "Maintainer of a small Python CLI for PDF text extraction"]},
+    ],
+}
+
+# --------------------------------------------------------------------------------------------------------
+# Dummy preview profile: shown in every template BEFORE the user fills the form ("Dummy Preview - your data
+# replaces this"). Fictional person, fictional companies, example.com contacts; it is never written to the form.
+# --------------------------------------------------------------------------------------------------------
+
+DEMO_LABEL = "Dummy Preview — Your data replaces this"
+
+DEMO_PROFILE: Dict = {
+    "personal": {
+        "full_name": "Ishita Rao",
+        "title": "Data & Software Engineer",
+        "email": "ishita.rao@example.com",
+        "phone": "+91 90000 12345",
+        "location": "Hyderabad, India",
+        "linkedin": "linkedin.com/in/ishita-rao-example",
+        "github": "github.com/ishita-example",
+        "website": "",
+    },
+    "summary": ("Engineer who builds data products end to end: clean pipelines, well-tested Python services and "
+                "dashboards people actually use. Enjoys turning messy requirements into simple, reliable systems "
+                "and explaining them clearly to non-technical teams."),
+    "education": [
+        {"degree": "B.E. in Information Technology", "institute": "State Engineering College", "location":
+         "Hyderabad", "start": "2020", "end": "2024", "score": "CGPA 8.9/10",
+         "coursework": "Algorithms, Databases, Distributed Systems, Statistics, Machine Learning"},
+        {"degree": "Class XII", "institute": "Greenfield Junior College", "location": "Hyderabad", "start": "",
+         "end": "2020", "score": "94%", "coursework": ""},
+    ],
+    "skills": {
+        "languages": "Python, SQL, TypeScript, Go",
+        "frameworks": "Pandas, FastAPI, Airflow, React, scikit-learn",
+        "tools": "Docker, Git, Terraform, GitHub Actions, Linux",
+        "databases": "PostgreSQL, BigQuery, Redis",
+        "concepts": "Data Modelling, ETL, REST APIs, A/B Testing, CI/CD",
+        "soft": "Stakeholder communication, Mentoring",
+    },
+    "projects": [
+        {"title": "TrailMetrics: fitness analytics dashboard", "tech": "Python, FastAPI, PostgreSQL, React",
+         "link": "github.com/ishita-example/trailmetrics", "start": "Feb 2024", "end": "May 2024",
+         "bullets": ["Designed a star-schema warehouse for workout events and built daily aggregate tables",
+                     "Wrote a FastAPI service with typed models and pagination for the dashboard",
+                     "Added data-quality checks that block bad loads before they reach the charts"]},
+        {"title": "ShelfSense: library demand forecasting", "tech": "Pandas, scikit-learn, Airflow",
+         "link": "", "start": "Aug 2023", "end": "Dec 2023",
+         "bullets": ["Built a weekly forecasting pipeline scheduled in Airflow with retries and alerts",
+                     "Compared baseline and gradient-boosting models with time-based cross-validation"]},
+        {"title": "OpenNotes: collaborative study notes", "tech": "TypeScript, React, Redis",
+         "link": "", "start": "Jan 2023", "end": "Apr 2023",
+         "bullets": ["Implemented real-time presence and note locking with Redis pub/sub"]},
+    ],
+    "experience": [
+        {"role": "Data Engineering Intern", "company": "Kestrel Logistics (fictional)", "location": "Hyderabad",
+         "start": "Jan 2024", "end": "Jun 2024",
+         "bullets": ["Migrated nightly CSV imports to an Airflow DAG with idempotent, re-runnable loads",
+                     "Wrote SQL models for the delivery-delay report used by the operations team",
+                     "Set up GitHub Actions checks for the data repository"]},
+        {"role": "Software Intern", "company": "Brightlane Studio (fictional)", "location": "Remote",
+         "start": "May 2023", "end": "Jul 2023",
+         "bullets": ["Built React components for the booking flow and fixed accessibility issues",
+                     "Wrote API integration tests for the booking service"]},
+    ],
+    "certifications": [
+        {"name": "Google Data Analytics Certificate", "issuer": "Coursera", "date": "2023", "link": ""},
+        {"name": "Terraform Associate (practice track)", "issuer": "Self-study", "date": "2024", "link": ""},
+    ],
+    "achievements": [
+        {"title": "Winner, college data hackathon", "detail": "Built a bus-arrival predictor for the campus shuttle",
+         "date": "2023"},
+        {"title": "Merit scholarship", "detail": "Awarded for academic performance", "date": "2022"},
+    ],
+    "leadership": ["Lead, Data Science Club: organised workshops on SQL and Pandas",
+                   "Mentor for first-year students in the coding mentorship programme"],
+    "languages": "English, Telugu, Hindi",
+    "interests": "Running, Board games, Open data",
+    "custom_sections": [
+        {"heading": "Volunteer Work", "items": ["Built a simple stock tracker for a local food bank"]},
     ],
 }

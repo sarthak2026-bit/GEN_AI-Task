@@ -265,6 +265,10 @@ def speak(text: str, voice: str = "en-IN-NeerjaNeural", rate: str = "+0%", pitch
     clean = speakable(text)
     if not clean:
         return b""
+    from src import e2e_fake
+
+    if e2e_fake.enabled():  # Playwright E2E server: no call to the voice service (the text is still shown)
+        return b""
 
     async def _run() -> bytes:
         audio = bytearray()

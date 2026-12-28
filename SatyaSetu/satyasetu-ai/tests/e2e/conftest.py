@@ -1,9 +1,9 @@
 """Playwright E2E fixtures: a throwaway SatyaSetu server for real-browser tests.
 
 The server runs on a free scratch port (never 8501) with a temp SQLite database and a temp library folder, so
-the tests never touch library/satyasetu.db or a running dev server. The app still reads .env for API keys
-(read-only); Redis and the Supabase object store are switched off so nothing leaves this machine except the
-page's own requests. Screenshots go to a temp folder that is deleted with the rest after the run unless
+the tests never touch library/satyasetu.db or a running dev server. Every chat model is the offline fake
+(src/e2e_fake.py) and the API keys are dummies, so asking a question costs nothing; Redis and the Supabase object
+store are switched off so nothing leaves this machine except the page's own requests. Screenshots go to a temp folder that is deleted with the rest after the run unless
 E2E_KEEP_ARTIFACTS=1 is set (then its path is printed).
 
     pytest tests/e2e                    # headless Chromium
@@ -32,7 +32,8 @@ DEV_PORT = 8501
 BOOT_TIMEOUT_S = 180
 
 # Switched off for the test server: set to "" so load_dotenv(override=False) cannot fill them from .env.
-DISABLED_ENV = ("REDIS_URL", "SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY")
+DISABLED_ENV = ("REDIS_URL", "SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY",
+                "QDRANT_URL", "QDRANT_API_KEY")
 
 
 def pytest_configure(config) -> None:
@@ -99,6 +100,24 @@ def app_server(e2e_tmp: Path, e2e_account: Dict[str, str]) -> Iterator[str]:
         "E2E_PASSWORD": e2e_account["password"],
         "PYTHONIOENCODING": "utf-8",
         **{name: "" for name in DISABLED_ENV},
+        # Every chat model is the offline fake (src/e2e_fake.py; it also needs the temp DATABASE_URL above), and
+        # the real keys are replaced, so a test can ask a question without any network call or quota.
+        "SATYASETU_E2E_FAKE_LLM": "1",
+        "GROQ_API_KEY": "e2e-fake-groq-key",
+        "GOOGLE_API_KEY": "e2e-fake-google-key",
+        "GEMINI_API_KEY": "",
+        "HF_TOKEN": "",
+        "RATE_LIMIT_PER_MINUTE": "60",  # tests may ask several questions on one account within a minute
+        # The ResumeGrill tests run as Guests: a grill plus several Grill Assistant messages within a minute, and
+        # several Guest tests back to back on the shared "all guests" ceiling.
+        "RATE_LIMIT_GUEST_PER_MINUTE": "60",
+        "RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE": "300",
+        # The Knowledge plugin of a question searches an empty temp index, never the repo's qdrant_db/, and the
+        # embedding models load from the local cache only (no Hugging Face Hub request).
+        "QDRANT_PATH": str(e2e_tmp / "qdrant_db"),
+        "BM25_PATH": str(e2e_tmp / "qdrant_db" / "bm25_index.pkl"),
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
     })
     seeded = subprocess.run([sys.executable, str(HERE / "seed_db.py")], cwd=ROOT, env=env,
                             capture_output=True, text=True, encoding="utf-8", timeout=120)

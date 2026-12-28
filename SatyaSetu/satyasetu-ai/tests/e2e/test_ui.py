@@ -29,8 +29,10 @@ def open_sign_in(page: Page, base_url: str) -> None:
 
 
 def settle(page: Page) -> None:
-    """Wait until Streamlit has finished the current run (no 'Running...' status) and fonts are in."""
-    page.wait_for_function("!document.querySelector('[data-testid=stStatusWidget] [data-testid=stStatusWidgetRunningIcon]')",
+    """Wait until Streamlit has finished the current run and fonts are in. A run marks the previous run's elements
+    stale (data-stale="true") until it ends; the 'Running...' status widget is not shown with toolbarMode="minimal"."""
+    page.wait_for_function("!document.querySelector('[data-stale=\"true\"], "
+                           "[data-testid=stStatusWidget] [data-testid=stStatusWidgetRunningIcon]')",
                            timeout=TIMEOUT)
     page.evaluate("document.fonts.ready")
     page.wait_for_timeout(400)

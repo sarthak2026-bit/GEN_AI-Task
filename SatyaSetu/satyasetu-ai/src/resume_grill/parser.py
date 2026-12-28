@@ -225,13 +225,19 @@ _PHONE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)")
 _URL = re.compile(r"(?:https?://|www\.)\S+|\b(?:linkedin\.com|github\.com)/\S*", re.I)
 
 
+def _not_a_phone(match: str) -> bool:
+    """Year ranges ("2021 - 2025") and short runs like a year next to a score ("2021 · 92.4") are kept: a phone
+    number has at least 9 digits (10 in India, more with a country code)."""
+    text = match.strip()
+    return bool(re.fullmatch(r"(19|20)\d\d\s*[-–]\s*(19|20)\d\d", text)) or sum(ch.isdigit() for ch in text) < 9
+
+
 def redact(text: str, name: str = "") -> str:
     """Text safe to send to an LLM provider: emails, phone numbers, profile links and the candidate's name removed
     (the questions never need them; see PRIVACY.md)."""
     out = _EMAIL.sub("[email]", text)
     out = _URL.sub("[link]", out)
-    out = _PHONE.sub(lambda m: m.group(0) if re.fullmatch(r"(19|20)\d\d\s*[-–]\s*(19|20)\d\d",
-                                                          m.group(0).strip()) else "[phone]", out)
+    out = _PHONE.sub(lambda m: m.group(0) if _not_a_phone(m.group(0)) else "[phone]", out)
     if name:
         out = re.sub(re.escape(name), "[Candidate]", out, flags=re.I)
         for part in name.split():

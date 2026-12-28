@@ -146,6 +146,10 @@ class LLMConfigError(RuntimeError):
 # chain (see RoutedLLM) than to wait out several back-offs on the same one.
 @lru_cache(maxsize=32)
 def _build_groq(model: str, api_key: str, temperature: float):
+    from src import e2e_fake
+
+    if e2e_fake.enabled():  # Playwright E2E server only (temp SQLite DB + flag): offline, no quota
+        return e2e_fake.FakeChatModel(model=model)
     from langchain_groq import ChatGroq
 
     return ChatGroq(model=model, api_key=api_key, temperature=temperature, max_retries=1, timeout=60)
@@ -153,6 +157,10 @@ def _build_groq(model: str, api_key: str, temperature: float):
 
 @lru_cache(maxsize=32)
 def _build_gemini(model: str, api_key: str, temperature: float):
+    from src import e2e_fake
+
+    if e2e_fake.enabled():
+        return e2e_fake.FakeChatModel(model=model)
     from langchain_google_genai import ChatGoogleGenerativeAI
 
     return ChatGoogleGenerativeAI(
@@ -203,6 +211,10 @@ def _groq_live_ids(api_key: str) -> Optional[set]:
 
     if _live_groq["ids"] is not None and time.time() - _live_groq["at"] < 3600:
         return _live_groq["ids"]
+    from src import e2e_fake
+
+    if e2e_fake.enabled():  # the E2E server never calls Groq: show the whole catalog
+        return None
     try:
         from groq import Groq
 

@@ -665,6 +665,8 @@ RESPONSIVE_CSS = f"""
   {_MAIN} [data-testid="stAudioInputActionButton"], {_MAIN} [data-testid="stTextInputRootElement"] button {{
     min-width: 40px !important; min-height: 40px !important; }}
   {_MAIN} [data-testid="stCheckbox"] label {{ min-height: 40px; align-items: center; }}
+  {_MAIN} [data-testid="stNumberInputContainer"] {{ min-height: 40px; height: auto; }}
+  {_MAIN} [data-testid="stNumberInput"] button {{ min-width: 40px !important; min-height: 40px !important; }}
   [data-testid="stToast"] button {{ min-width: 40px !important; min-height: 40px !important; }}
   [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"],
   [data-testid="stSidebar"] [data-testid^="stBaseButton-"] {{ min-height: 40px !important; }}

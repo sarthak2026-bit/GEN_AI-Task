@@ -40,7 +40,8 @@ the indexer or the benchmark.
 | `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
 | `tests/test_answer_routing.py` | Unit tests for 3-tier answer routing through the real graph (fake LLM / retriever / DuckDuckGo): verified KB answers, General AI, web failure hand-off, "not in your documents", cache rules |
-| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones) |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones), `test_resume_grill.py` (ResumeGrill) |
+| `src/e2e_fake.py` | Offline fake chat model for the E2E suite only (on only with `SATYASETU_E2E_FAKE_LLM=1` **and** a temp `satyasetu_e2e_` SQLite DB); web search returns nothing while it is on |
 | `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
 | `requirements-dev.txt` | Dev/test-only deps (pytest, Playwright). Never merged into `requirements.txt` |
 | `src/graph.py` | The compiled LangGraph `StateGraph` (the agent wiring) |
@@ -49,7 +50,7 @@ the indexer or the benchmark.
 | `src/agents/state.py` | `AgentState` and `initial_state()` |
 | `src/retrieval/hybrid_retriever.py` | Dense + BM25 + RRF + cross-encoder |
 | `src/tools/image_gen.py` | Image Studio (FLUX on Hugging Face, Pollinations backup, prompt enhancer) |
-| `src/resume_grill/` | ResumeGrill: `schema.py` (resume / Q&A data + the `build_blocks` model every renderer reads, so empty fields are skipped in one place), `templates.py` (25 templates in 5 categories, accents, sample profile), `render_html.py` (preview + thumbnails), `render_pdf.py` (fpdf2 core fonts, selectable text, per-column page breaks; Prep Kit PDF), `render_docx.py` (python-docx; Prep Kit Markdown), `parser.py` (PDF / DOCX / TXT in memory, section detection, `redact`), `griller.py` (bullet polish, summary, 15-20 question grill). Page: `ui/app_pages/resume_grill.py`. Tests: `tests/test_resume_grill.py` (uses the offline fake chat model in `src/e2e_fake.py`) |
+| `src/resume_grill/` | ResumeGrill: `schema.py` (resume / Q&A data + the `build_blocks` model every renderer reads, so empty fields are skipped in one place; `StyleConfig`: every design choice of the live editor (page size, margins, compact fit, font family, sizes, colours, section order, hidden sections; `None` / `""` = the template's own, so a template switch keeps the user's edits); `visible_blocks` drops hidden sections for every renderer and for `resume_to_text`), `templates.py` (50 structurally distinct templates, 10 in each of 5 categories, each with its own margin 11-16 mm / 9-10.5 pt / line height; `search`, accents, sample profile and the fictional `DEMO_PROFILE` of the dummy preview; `PAGE_SIZES` A4 / US Letter / US Legal / Executive, `MARGIN_PRESETS`, `FONT_FAMILIES`; **`look()` merges a template with a StyleConfig into the one `Look` the HTML, PDF and DOCX renderers all draw with**, so the three outputs can't drift; `metrics()` is a view of it; `readability_warnings` = WCAG contrast checks), `render_html.py` (preview sheet scaled from the chosen page size: `--u` = 1 mm of the sheet via container-query units (`--pw` / `--ph`), height = PDF page count x page height; A4 thumbnails), `render_pdf.py` (fpdf2; core fonts or the bundled OFL TTFs in `ui/static/fonts` (Carlito, Gelasio, Caladea: metric-compatible with Calibri, Georgia, Cambria; also served to the preview via `server.enableStaticServing`); any page size, selectable text, per-column page breaks with keep-together / orphan / widow control; `count_pages` feeds the page-fit estimate; Prep Kit PDF by section plus saved Grill Assistant replies), `render_docx.py` (python-docx, the chosen page size and margins, the matching Office font; Prep Kit Markdown by section plus saved replies), `assistant.py` (the Grill Assistant chat: language detection, grounded + redacted messages, `stream_reply` through the router, `unsupported_numbers`), `parser.py` (PDF / DOCX / TXT in memory, section detection, `redact`), `griller.py` (bullet polish, summary; `analyse` = per-section weightage, `new_job` / `run_round` / `add_more` = the batched per-section grill with dedupe, `start_worker` = the same on a background thread the page polls). Page: `ui/app_pages/resume_grill.py` (tabs Templates / Edit & Customize / Resume Grill; the split-screen editor keeps its form in `rg_saved` and writes it back after a tab or Edit / Live Preview switch, because Streamlit rebuilds a widget that was not shown as empty). Tests: `tests/test_resume_grill.py`, `tests/test_resume_grill_editor.py`, `tests/e2e/test_resume_grill.py` |
 | `ui/chat_engine.py` | Assistant chat, plugins, attachments, Whisper transcription |
 | `ui/voice_engine.py` | Voice mode personas, edge-tts voices, voice panels. `listen()` is the one speech-in path for voice chat, placement practice and the Live Translator: soft speech is detected in the speech band against the clip's own noise floor and boosted, and a clip heard only that way must also pass `soft_transcript_ok` (confident, not repeated) so boosted noise never becomes words. Keep `tests/test_voice_quiet.py` passing. |
 | `ui/scheduler.py` | Automations (scheduled prompts) |
@@ -265,7 +266,8 @@ page (Model fallbacks KPI, Fallbacks and Model routing columns in the activity l
 | **Voice panel** (Interview / Debate / Teacher-student) | `ui/voice_engine.py` | Same personas, two edge-tts speakers |
 | **Image prompt enhancer** | `src/tools/image_gen.py: enhance_prompt` | Project LLM (Groq/Gemini) |
 | **ResumeGrill bullet polish / summary** | `src/resume_grill/griller.py: polish_bullets, write_summary` | `TASK_FAST` chain; any new number not in the user's text is rejected |
-| **ResumeGrill interview grill** | `src/resume_grill/griller.py: grill` | `TASK_RAG` chain, 3 parallel batches + 1 top-up; resume redacted first (no name / contacts); Experience gets 0 questions when the resume has no jobs |
+| **ResumeGrill interview grill** | `src/resume_grill/griller.py: analyse, new_job, run_round, add_more, start_worker` | `TASK_RAG` chain. Per section (Skills, Projects, Experience, Technical, HR): recommended 15 (light) to 25 (heavy) from a weightage score, user-adjustable 5-30, "+10 more" up to 60. Batches of at most `BATCH_SIZE` = 8 questions, one section per call, `CONCURRENCY` = 2 calls per round, an `ALREADY_ASKED` list and a rotating `FOCUS` per batch, near-duplicate filter across the whole grill, backoff retry (3 s, 8 s) after the chain itself fell back, bounded calls per section. Runs on a background thread (in-memory job only); the page polls it every second. Resume redacted first (no name / contacts); Experience gets 0 questions when the resume has no jobs, and Experience questions are dropped from other batches |
+| **ResumeGrill Grill Assistant** (chat) | `src/resume_grill/assistant.py`, prompt `RESUMEGRILL_CHAT_SYSTEM` | `TASK_RAG` chain for English, `TASK_TRANSLATE` for Hindi / Hinglish (detected from the message, reply in the same language). Streams through the router (fallback before the first chunk). Sends the redacted resume (max 9,000 chars), the numbered question list (max 5,000 chars), the full answers of up to 3 questions the message names ("Q3"), the last 6 turns and the message, all redacted. Mock interview turns end with "Score: N/10"; numbers found in no source are flagged under the reply. History lives in `session_state` only |
 | **Image generator** | `src/tools/image_gen.py: generate_image` | FLUX.1-schnell → FLUX.1-dev → Pollinations |
 | **RAGAS judge** | `src/evaluation/benchmark.py` | `EVAL_LLM_MODEL` (Gemini if `LLM_PROVIDER=gemini`) |
 
@@ -348,7 +350,7 @@ python -m playwright install chromium     # the browser (~150 MB, stored outside
 **Run:**
 
 ```bash
-pytest tests/e2e                          # headless Chromium, ~25 s
+pytest tests/e2e                          # headless Chromium, several minutes (41 tests)
 pytest tests/e2e -k vaanisetu             # just one area
 pytest tests/e2e --headed --slowmo 300    # watch it
 E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
@@ -363,8 +365,12 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 - It never writes `library/satyasetu.db` or `.env` (the app only reads `.env` for keys). Redis and the
   Supabase object store are switched off for the run.
 - Screenshots go only to the temp folder. Never save them in the repo or commit them, nor `test-results/`.
-- Tests make **no LLM calls**, so they cost no quota. Do not add an E2E test that asks a question. That belongs
-  in a live check with a temp `DATABASE_URL`, reported separately.
+- Tests make **no real LLM or web calls**, so they cost no quota. Every chat model is the offline fake in
+  `src/e2e_fake.py` (`SATYASETU_E2E_FAKE_LLM=1`, dummy keys; it refuses to switch on without the temp E2E DB), web
+  search returns nothing, TTS returns no audio, the Knowledge plugin searches a temp Qdrant/BM25 index
+  (`QDRANT_PATH`, `BM25_PATH`; `QDRANT_URL` blanked), and Hugging Face runs offline (`HF_HUB_OFFLINE=1`, models from
+  the local cache). So an E2E test may ask questions; it sees the fake's fixed replies. Checking real answer quality
+  belongs in a live check with a temp `DATABASE_URL`, reported separately.
 
 **What the suite covers (`tests/e2e/test_ui.py`, 25 tests):**
 
@@ -393,6 +399,20 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_phone_pages_fit` ×2 | 360×800 dark and 390×844 light, on sign-in, Ask, VaaniSetu hub, Live Translator (setup and live), Image Studio and Usage: no sideways page scroll, no element off the screen (own scroll areas such as tab strips and tables allowed), every touch target ≥ 40 px (chart/table toolbars, "?" help icons and a selectbox's inner chevron excepted). Also: full-width sign-in card; one-row home top bar; pickers beside the mic; compact one-row mode cards (≤ 90 px); stacked full-width translator pickers; Rocket Orb on screen; Usage KPIs in two columns; the drawer toggle is ≥ 40 px and the drawer **closes itself** after every page link |
 | `test_phone_drawer_closes_after_picking_a_session` | Opening "More" keeps the drawer open; opening a saved session from it closes it and leaves the page uncovered |
 
+**ResumeGrill (`tests/e2e/test_resume_grill.py`, 13 tests, as a Guest; grill and chat answered by the offline fake,
+which waits 0.4 s per grill batch on the E2E server so the live progress can be seen):**
+
+| Test | Checks |
+|---|---|
+| `test_resume_grill_page_fits` ×4 | 1366 and 390 wide, dark and light: the 3 tabs, 10 gallery cards with thumbnails, the labelled dummy preview before any data, the sample profile; the sheet is white with dark text and exactly N pages tall for its width (N = the PDF's page count, shown by the fit estimate). Laptop: editor and preview side by side (editor 40-50 % of the width), no sideways scroll. Phone: the Edit / Live Preview switch shows one side at a time, `assert_fits` on the gallery, the editor, the live preview and a two-column template (kept side by side as a scaled page) |
+| `test_gallery_filters_search_and_dummy_preview` ×2 | 1366 and 390: "All 50" shows 50 unique cards, each category pill 10; live search ("fresher", no match message, clear); Preview on new templates shows each instantly with dummy data while the form stays empty; live accent; "My resume" placeholder; the dummy never overwrites the user's form; downloads only for the user's own resume; full-size zoom is 794 px (210 mm) wide |
+| `test_live_editor_text_sections_design_and_downloads` | 1366: inline text edit shows in the preview, a renamed heading, "+ Add Custom Section", ↑ / ↓ reorder, hide / show, delete with Undo, the Burgundy accent, the Georgia font (Gelasio in the PDF), the body-size slider, switches to other templates that keep every edit, US Letter (PDF 612 x 792 pt with Gelasio embedded, DOCX 215.9 x 279.4 mm in Georgia), back to A4, Compact 1-Page Fit, zoom 100 % = 794 px, Reset Style, AI bullet polish (offline fake); the form survives Content → Design → Content |
+| `test_live_editor_on_a_phone` | 390 dark: section rows (move, hide, more) as full-size touch targets, the Design tab, US Letter, the Live Preview side (sheet in Letter proportions, hidden section gone, downloads), `assert_fits` on each |
+| `test_grill_sections_progress_filters_more_and_practice` | Scanned (empty) PDF gives a clear error; a resume PDF with no internships: recommended 15-25 per section, Experience "0 questions, nothing is invented" (checkbox disabled); untick Technical and set Skills 10 / HR 6 (total and button follow); live progress "Generating Section (n/target)..."; filter counts exact incl. "Experience (0)"; Projects filter; "+10" adds 10 new Projects questions with zero repeats; search; Hard filter; Hide answers / Reveal answer; Prep Kit PDF and Markdown (grouped by section) |
+| `test_grill_txt_upload_on_phone` | 390x844: TXT upload, `assert_fits` on the section picker (number steppers 40 px), recommended grill with progress, first 30 cards then "Show more", `assert_fits` on the results |
+| `test_grill_this_resume_hands_over_the_built_resume` | A hidden section is left out; "Grill This Resume →" switches to the Grill tab with the built resume (no upload), the hidden section is not offered, Experience count equals its recommendation; the form survives a trip to another page |
+| `test_grill_assistant_chat_and_prep_kit` ×2 | 1366 and 390: after a 5-question grill, the chat header counts the questions, 4 quick chips; a chip reply quotes the resume ("Python"); "Make Q2's answer shorter" sends Q2's full answer; a Hindi message gets Devanagari, a Hinglish one gets Hinglish; "Quiz me" gives one mock question, the answer gets "Score: 6/10"; Save Reply to Prep Kit puts the reply in the Markdown and the PDF kit; Clear Chat empties the chat but keeps saved replies; phone `assert_fits` |
+
 Every test also fails on any **JS console error or uncaught page error**.
 
 **Writing new checks:**
@@ -413,6 +433,8 @@ Every test also fails on any **JS console error or uncaught page error**.
 - Phone and tablet rules that are the same in both themes go into `RESPONSIVE_CSS` in `ui/glass_theme.py` (added
   after each theme's rules, so it wins). Below 768 px the sidebar is a drawer: navigate with
   `phone_go_to()` from `test_responsive.py`, which also checks that the drawer closed itself.
+- `settle()` waits until no element is `data-stale="true"` (a run in progress). The "Running..." status widget
+  never appears with `toolbarMode = "minimal"`, so don't wait on it alone.
 - Add a test with every new page or flow you build, and update the table above.
 - If a test fails, fix the app, not the assertion. Loosen a check only when the browser shows it was wrong,
   and say why in a comment.

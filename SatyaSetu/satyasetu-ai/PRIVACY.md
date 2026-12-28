@@ -23,6 +23,8 @@ We do not sell your data. We do not show ads. The app contains no analytics or t
 
 Voice recordings, generated images and Image Studio prompts are kept only for your current session. They are not saved to the database. A voice practice transcript is saved only if you choose **Save to Artifacts**.
 
+**ResumeGrill** keeps your resume form, uploaded resume, design choices, generated interview questions and Grill Assistant chat only for your current session, for members and guests alike. None of it is written to the database or to disk. Replies you save with **Save Reply to Prep Kit** go only into the Prep Kit files you download.
+
 **Automations** you create run on a schedule on our server, even while you are signed out. Each run sends its saved prompt to the AI services in section 3 and saves the result to your chats.
 
 ## 2. Guest Mode
@@ -40,7 +42,7 @@ The app runs on free tiers of outside services. To answer you, it sends data to 
 
 | Service | What it receives | When |
 |---|---|---|
-| **Groq** | Your question and recent chat turns, the text of files you attach, passages from documents and web results, and your profile, project and teammate instructions. Also your **voice recordings**, for speech-to-text (Whisper). In ResumeGrill: the text of the resume you grill (with emails, phone numbers, profile links and the name at the top removed first), your optional target role and job description, and the bullet points or details you ask the AI to polish. | Every chat or search answer, every voice turn and every automation run; in ResumeGrill only when you click an AI button or "Grill my resume" |
+| **Groq** | Your question and recent chat turns, the text of files you attach, passages from documents and web results, and your profile, project and teammate instructions. Also your **voice recordings**, for speech-to-text (Whisper). In ResumeGrill: the text of the resume you grill (with emails, phone numbers, profile links and the name at the top removed first), your optional target role and job description, and the bullet points or details you ask the AI to polish. In the ResumeGrill **Grill Assistant** chat: the same redacted resume text, the interview questions and answers generated for it, your chat message and up to 6 earlier messages and replies of that chat (each with emails, phone numbers, profile links and your name removed). | Every chat or search answer, every voice turn and every automation run; in ResumeGrill only when you click an AI button, "Grill my resume" or send a Grill Assistant message |
 | **Google Gemini** (Google AI) | The same prompt content as Groq | When it is selected, or as a backup when Groq is unavailable |
 | **DuckDuckGo** | A search query based on your question, sent from our server (not from your device) | In Assistant and Voice, web search is on by default and can be switched off under Plugins. In Search mode the app decides automatically, and this cannot be switched off: it uses the web for questions about outside information, when your documents don't cover the question, and in Deep mode. Automations use it the same way. |
 | **Hugging Face** (and its partner inference providers) | Your Image Studio prompt, or its AI-enhanced version | When you generate an image |

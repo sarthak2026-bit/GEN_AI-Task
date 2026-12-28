@@ -10,6 +10,8 @@ gatherUsageStats = false
 
 [server]
 maxUploadSize = 50
+# Serves ui/static at /app/static (ResumeGrill's free OFL resume fonts for the live preview).
+enableStaticServing = true
 
 [theme]
 font = "'Geist':https://fonts.googleapis.com/css2?family=Geist:wght@100..900&display=swap"

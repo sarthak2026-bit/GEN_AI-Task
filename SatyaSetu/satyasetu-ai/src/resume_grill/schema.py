@@ -128,6 +128,7 @@ class Achievement:
 class CustomSection:
     heading: str = ""
     items: List[str] = field(default_factory=list)
+    id: str = ""          # stable id: its block key is custom_<id>, so moving / hiding it survives edits
 
 
 SKILL_GROUPS = [  # (key, label) in display order
@@ -154,11 +155,13 @@ class Resume:
     languages: str = ""   # spoken languages
     interests: str = ""
     custom_sections: List[CustomSection] = field(default_factory=list)
+    section_titles: Dict[str, str] = field(default_factory=dict)  # renamed headings: block key -> title
 
     @classmethod
     def from_dict(cls, data: Optional[Dict[str, Any]]) -> "Resume":
         data = data or {}
         return cls(
+            section_titles={str(k): str(v) for k, v in (data.get("section_titles") or {}).items() if clean(v)},
             personal=_from(Personal, data.get("personal")),
             summary=str(data.get("summary") or ""),
             education=[_from(Education, e) for e in data.get("education") or []],
@@ -339,13 +342,61 @@ def build_blocks(resume: Resume) -> Dict[str, Section]:
     for c in resume.custom_sections:
         heading, items = clean(c.heading), clean_lines(c.items)
         if heading and items:
-            blocks[f"custom_{n}"] = Section(f"custom_{n}", heading, "list", items=items)
+            key = f"custom_{clean(c.id) or n}"
+            blocks[key] = Section(key, heading, "list", items=items)
             n += 1
+    for key, title in resume.section_titles.items():  # headings the user renamed in the editor
+        if key in blocks and clean(title):
+            blocks[key].title = clean(title)
     return blocks
 
 
-def resume_to_text(resume: Resume) -> str:
-    """Plain-text resume (what "Grill This Resume" sends to the griller), with the usual section headings."""
+def visible_blocks(resume: Resume, style: Optional["StyleConfig"] = None) -> Dict[str, Section]:
+    """build_blocks without the sections the user hid in the editor (their content is kept, just not printed)."""
+    blocks = build_blocks(resume)
+    hidden = set(style.hidden_sections) if style else set()
+    return {k: v for k, v in blocks.items() if k not in hidden}
+
+
+# --------------------------------------------------------------------------------------------------------
+# Style: the editor's design choices, applied identically by the HTML, PDF and DOCX renderers
+# --------------------------------------------------------------------------------------------------------
+
+@dataclass
+class StyleConfig:
+    """Every design choice of the live editor. A value left at None / "" / [] means "the template's own", so a
+    template switch keeps what the user changed and takes the new template's defaults for everything else.
+    `templates.look()` merges this with a template into the one set of numbers all three renderers draw with."""
+    page_size: str = "A4"                     # A4 | Letter | Legal | Executive (templates.PAGE_SIZES)
+    margin_mm: Optional[float] = None         # every side; None = the template's margin
+    compact_fit: bool = False                 # "Compact 1-Page Fit": tighter margins / line height / gaps
+    font_family: str = ""                     # templates.FONT_FAMILIES key; "" = the template's fonts
+    body_pt: Optional[float] = None           # 8.5 - 12.0
+    heading_scale: float = 1.0                # 1.0 - 1.45 x the template's heading size
+    line_height: Optional[float] = None       # 1.15 - 1.50
+    section_gap_pt: Optional[float] = None    # space between sections
+    accent_color: str = ""                    # "#RRGGBB" or an accent preset name; "" = the template's accent
+    heading_color: str = ""                   # section heading text; "" = the accent
+    body_color: str = ""                      # body text; "" = near-black ink
+    tint_color: str = ""                      # header band / sidebar tint; "" = a light tint of the accent
+    section_order: List[str] = field(default_factory=list)    # block keys; [] = the template's order
+    hidden_sections: List[str] = field(default_factory=list)  # block keys left out of every output
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "StyleConfig":
+        style = _from(cls, data)
+        style.section_order = [str(k) for k in style.section_order or []]
+        style.hidden_sections = [str(k) for k in style.hidden_sections or []]
+        return style
+
+
+def resume_to_text(resume: Resume, style: Optional[StyleConfig] = None) -> str:
+    """Plain-text resume (what "Grill This Resume" sends to the griller), with the usual section headings. With the
+    editor's `style`, hidden sections are left out (the grill asks only about what the recruiter will see) and
+    sections follow the editor's order."""
     lines: List[str] = []
     if resume.name:
         lines.append(resume.name)
@@ -354,7 +405,9 @@ def resume_to_text(resume: Resume) -> str:
     info = [c.text for c in contacts(resume)]
     if info:
         lines.append(" | ".join(info))
-    for sec in build_blocks(resume).values():
+    blocks = visible_blocks(resume, style)
+    rank = {k: i for i, k in enumerate(style.section_order)} if style else {}
+    for sec in sorted(blocks.values(), key=lambda b: rank.get(b.key, len(rank))):   # stable: unranked keep order
         lines += ["", sec.title.upper()]
         if sec.kind == "text":
             lines.append(sec.text)
@@ -391,6 +444,7 @@ class InterviewQA:
     what_they_test: str = ""
     follow_up: str = ""
     tip: str = ""        # optional coaching note (e.g. "add your real metric"); never part of the spoken answer
+    id: str = ""         # stable id (keys the question's widgets while more questions are added around it)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -403,8 +457,9 @@ class GrillResult:
     questions: List[InterviewQA]
     target_role: str = ""
     difficulty: str = "Balanced"
-    notes: List[str] = field(default_factory=list)   # e.g. "No internships found: questions moved to Projects"
+    notes: List[str] = field(default_factory=list)   # e.g. "No internships found: Experience gets 0 questions"
     model_notes: List[str] = field(default_factory=list)
+    targets: Dict[str, int] = field(default_factory=dict)   # questions asked for, per section
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -419,6 +474,7 @@ class GrillResult:
             difficulty=str(data.get("difficulty") or "Balanced"),
             notes=list(data.get("notes") or []),
             model_notes=list(data.get("model_notes") or []),
+            targets={str(k): int(v) for k, v in (data.get("targets") or {}).items()},
         )
 
     def counts(self) -> Dict[str, int]:

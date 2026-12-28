@@ -279,6 +279,10 @@ def extract_citations(answer: str, documents: List[Dict[str, Any]]) -> List[Dict
 
 
 def _web_documents(query: str, start_index: int = 0) -> List[Dict[str, Any]]:
+    from src import e2e_fake
+
+    if e2e_fake.enabled():  # the offline E2E suite: no DuckDuckGo call (the web counts as unavailable)
+        return []
     try:
         from ddgs import DDGS  # new package name
     except ImportError:
