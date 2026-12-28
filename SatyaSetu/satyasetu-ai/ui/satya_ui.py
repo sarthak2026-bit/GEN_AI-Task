@@ -140,6 +140,17 @@ def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+def turn_anchor(group: str, turn_id: Any, *, fresh: bool = False):
+    """Keyed container around one user turn (question), for the smart auto-scroll in glass_theme.py.
+
+    It renders as `.st-key-ssq_<group>_<id>`; `fresh=True` (the run that adds the turn) renders
+    `.st-key-ssnew_<group>_<id>` so the browser scrolls to it at once, while the answer is still being written.
+    `group` is one conversation area per page: chat, talk, panel or tr. Adds no space: a plain container has no
+    padding, and its gap equals the page's."""
+    safe = re.sub(r"[^A-Za-z0-9]", "", str(turn_id)) or "x"
+    return st.container(key=f"{'ssnew' if fresh else 'ssq'}_{group}_{safe}")
+
+
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>()#+\-!|$~])")
 
 

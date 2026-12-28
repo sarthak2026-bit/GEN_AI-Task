@@ -107,7 +107,7 @@ def app_server(e2e_tmp: Path, e2e_account: Dict[str, str]) -> Iterator[str]:
         "GOOGLE_API_KEY": "e2e-fake-google-key",
         "GEMINI_API_KEY": "",
         "HF_TOKEN": "",
-        "RATE_LIMIT_PER_MINUTE": "60",  # tests may ask several questions on one account within a minute
+        "RATE_LIMIT_PER_MINUTE": "60",  # the auto-scroll tests ask a dozen questions on one account in a minute
         # The ResumeGrill tests run as Guests: a grill plus several Grill Assistant messages within a minute, and
         # several Guest tests back to back on the shared "all guests" ceiling.
         "RATE_LIMIT_GUEST_PER_MINUTE": "60",

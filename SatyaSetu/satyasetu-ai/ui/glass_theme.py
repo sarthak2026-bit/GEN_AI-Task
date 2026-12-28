@@ -791,6 +791,164 @@ _THEME_WATCH = """<script>
 </script>"""
 
 
+# Smart auto-scroll for new turns (chat and VaaniSetu). Every user turn is a keyed container
+# (satya_ui.turn_anchor): .st-key-ssq_<group>_<id>, or .st-key-ssnew_<group>_<id> in the run that adds it.
+#   * New turn: a fresh turn not seen before, or (once the page has been quiet for QUIET ms) a latest turn not seen
+#     before in a conversation whose older turns were seen (a turn that arrived while away). The ids seen are kept
+#     in sessionStorage, so a rerun (a menu, a picker, the theme, the sidebar) or opening a session never scrolls.
+#   * Scroll: the page (<main data-testid="stMain">, else the document) brings the question's top just under the
+#     header; a VaaniSetu transcript box shows the question at its top when it was cut off, and the box is put on
+#     screen. Smooth, unless the user prefers reduced motion.
+#   * While the answer is written the view keeps the question framed, until it is in place and the page is quiet.
+#     Any wheel, touch, click or scroll key stops it at once: it never fights the user.
+# Plain JS; page_script() wraps it in its own script tag. Never write "<" directly before a
+# letter, "/" or "!" in it (not even in a comment): st.html's sanitizer (DOMPurify) then drops the whole script
+# without any error. tests/test_page_script.py checks this.
+_TURN_SCROLL = r"""
+(() => {
+  if (window.__ssTurnScroll) return;
+  window.__ssTurnScroll = true;
+  const STORE = 'ssSeenTurns', KEEP = 1000, GAP = 12, QUIET = 700, SETTLE = 2500, MAX = 90000;
+  const MARK = /(?:^|\s)st-key-ss(new|q)_([a-z]+)_([A-Za-z0-9]+)(?=\s|$)/;
+  let seen;
+  try { seen = new Set(JSON.parse(sessionStorage.getItem(STORE) || '[]')); } catch (e) { seen = new Set(); }
+  const save = () => {
+    if (seen.size > KEEP) seen = new Set([...seen].slice(-KEEP));
+    try { sessionStorage.setItem(STORE, JSON.stringify([...seen])); } catch (e) { /* storage full or blocked */ }
+  };
+  const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const shown = (el) => el.isConnected && el.getClientRects().length > 0;
+  // A run is in progress: Streamlit marks the previous run's elements stale until it ends (the "Running..." status
+  // widget is not shown with toolbarMode = "minimal", so it is only a second hint).
+  const running = () => !!document.querySelector(
+    '[data-stale="true"], [data-testid="stStatusWidgetRunningIcon"]');
+  const markers = () => {
+    const out = [];
+    document.querySelectorAll('[class*="st-key-ssq_"], [class*="st-key-ssnew_"]').forEach((el) => {
+      const m = String(el.className).match(MARK);
+      if (m) out.push({el, fresh: m[1] === 'new', group: m[2], id: m[2] + ':' + m[3]});
+    });
+    return out;
+  };
+  const find = (id) => { let hit = null; for (const m of markers()) if (m.id === id && shown(m.el)) hit = m; return hit; };
+
+  // The page scrolls inside the stMain element (else the document); a transcript box is a scroll area in it.
+  const areas = (el) => {
+    const found = [];
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (['auto', 'scroll', 'overlay'].includes(getComputedStyle(p).overflowY)) found.push(p);
+    }
+    const page = found.find((p) => p.dataset.testid === 'stMain') || found[found.length - 1]
+      || document.scrollingElement;
+    return {page, box: found[0] && found[0] !== page ? found[0] : null};
+  };
+  const topLimit = (page) => {  // just under Streamlit's header (solid on Community Cloud) or the scroll area's top
+    let top = page === document.scrollingElement ? 0 : Math.max(0, page.getBoundingClientRect().top);
+    const head = document.querySelector('[data-testid="stHeader"]');
+    if (head && shown(head)) top = Math.max(top, head.getBoundingClientRect().bottom);
+    return top + GAP;
+  };
+  const bottomLimit = () => {  // just above the sticky ask bar, when the page has one
+    let bottom = window.innerHeight;
+    const dock = document.querySelector('[data-testid="stBottom"]');
+    if (dock && shown(dock)) bottom = Math.min(bottom, dock.getBoundingClientRect().top);
+    return bottom - GAP;
+  };
+  const move = (area, delta, smooth) => {
+    const to = Math.max(0, Math.min(area.scrollHeight - area.clientHeight, area.scrollTop + delta));
+    if (Math.abs(to - area.scrollTop) < 2) return false;
+    area.scrollTo({top: to, behavior: smooth && !reduced() ? 'smooth' : 'auto'});
+    return true;
+  };
+
+  let follow = null, lastChange = performance.now(), pending = false;
+  // Transcript boxes already placed. A box seen for the first time without a new turn (the page was opened) shows
+  // its latest messages once, like a chat, without moving the page; after that only a new turn moves it.
+  const framedBoxes = new WeakSet();
+  const showLatest = (box, quiet) => {
+    if (framedBoxes.has(box)) return;
+    box.scrollTop = box.scrollHeight;
+    if (quiet) framedBoxes.add(box);  // still drawing: do it again on the next scan
+  };
+  const stop = () => { follow = null; };
+  for (const type of ['wheel', 'touchstart', 'pointerdown']) {
+    window.addEventListener(type, stop, {capture: true, passive: true});
+  }
+  window.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) stop();
+  }, true);
+
+  const frame = () => {
+    if (!follow) return;
+    const now = performance.now();
+    if (now - follow.started > MAX || now < follow.busyUntil) { if (now - follow.started > MAX) stop(); return; }
+    const m = find(follow.id);
+    if (!m) return;  // being re-rendered: next tick
+    const {page, box} = areas(m.el);
+    const smooth = !follow.moved;  // the first move glides; later small corrections are instant, so nothing jitters
+    let moved = false;
+    if (box) {
+      framedBoxes.add(box);
+      const b = box.getBoundingClientRect(), into = m.el.getBoundingClientRect().top - b.top - 8;
+      if (Math.abs(into) > 6) moved = move(box, into, smooth);  // can't move: as far as the box scrolls yet
+      const top = topLimit(page), bottom = bottomLimit(), bb = box.getBoundingClientRect();
+      const delta = (bb.height > bottom - top || bb.top < top) ? bb.top - top : Math.max(0, bb.bottom - bottom);
+      if (Math.abs(delta) > 2) moved = move(page, delta, smooth) || moved;
+    } else {
+      const delta = m.el.getBoundingClientRect().top - topLimit(page);
+      if (Math.abs(delta) > 4) moved = move(page, delta, smooth);  // can't move: as far as the page scrolls yet
+    }
+    if (moved) {
+      follow.moved = true;
+      follow.busyUntil = now + (smooth && !reduced() ? 700 : 80);  // let a smooth glide finish first
+      return;
+    }
+    // In place (or as far as it can scroll), the run finished and nothing has changed for a while: done.
+    if (!running() && now - lastChange > SETTLE) stop();
+  };
+
+  const scan = () => {
+    pending = false;
+    const quiet = performance.now() - lastChange >= QUIET && !running();
+    const groups = new Map();
+    for (const m of markers()) {
+      if (!groups.has(m.group)) groups.set(m.group, []);
+      groups.get(m.group).push(m);
+    }
+    let target = null, changed = false;
+    for (const list of groups.values()) {
+      const latest = list[list.length - 1];
+      const unseen = !seen.has(latest.id);
+      const isNew = unseen && (latest.fresh || (quiet && list.some((m) => m.id !== latest.id && seen.has(m.id))));
+      for (const m of list) {  // while the page is still drawing, only a fresh turn counts as seen
+        if ((quiet || m.fresh) && !seen.has(m.id)) { seen.add(m.id); changed = true; }
+      }
+      if (isNew && shown(latest.el)) target = latest;
+      else if (!(follow && follow.id.startsWith(latest.group + ':')) && shown(latest.el)) {
+        const {box} = areas(latest.el);
+        if (box) showLatest(box, quiet);
+      }
+    }
+    if (changed) save();
+    if (target) follow = {id: target.id, started: performance.now(), busyUntil: 0, moved: false};
+    frame();
+  };
+  const soon = () => { if (!pending) { pending = true; setTimeout(scan, 120); } };
+  new MutationObserver(() => { lastChange = performance.now(); soon(); })
+    .observe(document.body, {childList: true, subtree: true, characterData: true});
+  setInterval(scan, 400);  // quiet-time decisions and framing while an answer is written
+  scan();
+})();
+"""
+
+
+def page_script() -> str:
+    """The scripts inject() adds: the theme watcher, then the smart auto-scroll (separate, so one never stops the other)."""
+    return f"{_THEME_WATCH}<script>{_TURN_SCROLL}</script>"
+
+
 def inject() -> None:
     """Add both looks, each switched on by the theme the browser is showing (<html data-ss-theme>): the prism
     styles in dark mode, the plain light styles in light mode. Both get the resize grip, the "Continue with Google"
@@ -808,7 +966,7 @@ def inject() -> None:
                  "{ display: none; }")
     st.html(f"<style>\n{hide_self}\n{_DARK_FRAMES}\n{_LIGHT_FRAMES}\n"
             f"{dark_sel} {{\n{_DARK_RULES}\n}}\n{light_sel} {{\n{_LIGHT_RULES}\n}}\n</style>"
-            f'<span class="ss-theme-watch" hidden></span>{_THEME_WATCH}',
+            f'<span class="ss-theme-watch" hidden></span>{page_script()}',
             unsafe_allow_javascript=True)
 
 

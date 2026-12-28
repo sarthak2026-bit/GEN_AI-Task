@@ -80,4 +80,19 @@ tiers["messages"] = (
 )
 tiers["title"] = "E2E answer tiers"
 library.UserLibrary(user["id"]).save_thread(tiers)
+
+# A long Assistant session (6 turns, far taller than any screen) for the smart auto-scroll tests.
+long_answer = "\n\n".join(f"Paragraph {n} of a long saved answer, written so that the session overflows the "
+                          "screen on a laptop and on a phone." for n in range(1, 7))
+long_thread = library.new_thread()
+long_thread["messages"] = []
+for n in range(1, 7):
+    long_thread["messages"] += [
+        {"id": library.new_id(), "role": "user", "content": f"E2E long question {n}", "kind": "assistant"},
+        {"id": library.new_id(), "role": "assistant", "kind": "assistant", "content": long_answer, "seconds": 0.5,
+         "usage": {}, "result": {"question": f"E2E long question {n}", "documents": [], "citations": [],
+                                 "mode": "assistant", "model": None}},
+    ]
+long_thread["title"] = "E2E long session"
+library.UserLibrary(user["id"]).save_thread(long_thread)
 print("seeded", user["username"])

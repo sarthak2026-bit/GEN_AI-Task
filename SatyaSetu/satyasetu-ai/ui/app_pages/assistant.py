@@ -359,12 +359,14 @@ if rewrite and len(history) >= 2:
 
 
 # --- Session --------------------------------------------------------------------------------------
-def render_question(message: Dict[str, Any]) -> None:
-    st.subheader(ui.escape_md(message["content"]), anchor=False)
-    if message.get("files"):
-        st.caption(":material/attach_file: " + ", ".join(message["files"])
-                   + (" · read for this answer only, not added to the shared knowledge base"
-                      if message.get("session_only") else ""))
+def render_question(message: Dict[str, Any], fresh: bool = False) -> None:
+    """One question. `fresh` = asked in this run: the page scrolls to it while the answer is written."""
+    with ui.turn_anchor("chat", message["id"], fresh=fresh):
+        st.subheader(ui.escape_md(message["content"]), anchor=False)
+        if message.get("files"):
+            st.caption(":material/attach_file: " + ", ".join(message["files"])
+                       + (" · read for this answer only, not added to the shared knowledge base"
+                          if message.get("session_only") else ""))
 
 
 def action_row(message: Dict[str, Any], question: str, latest: bool, message_kind: str) -> None:
@@ -445,7 +447,7 @@ if history:
     for i, message in enumerate(history):
         if message["role"] == "user":
             question = message["content"]
-            render_question(message)
+            render_question(message if message.get("id") else {**message, "id": f"i{i}"})  # stable id
         else:
             latest = i == last_answer and prompt is None
             if message.get("kind", "search") == "assistant":
@@ -569,7 +571,7 @@ if prompt:
     if ui.is_guest() and user_message["files"]:
         user_message["session_only"] = True  # shown under the question: guest files never reach the shared index
     history.append(user_message)
-    render_question(user_message)
+    render_question(user_message, fresh=True)
     try:
         answer = run_search(prompt, turns, attached) if kind == "search" else run_assistant(prompt, turns, attachments)
     except ui.RateLimited as exc:

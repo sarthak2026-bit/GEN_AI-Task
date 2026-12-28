@@ -40,8 +40,9 @@ the indexer or the benchmark.
 | `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
 | `tests/test_answer_routing.py` | Unit tests for 3-tier answer routing through the real graph (fake LLM / retriever / DuckDuckGo): verified KB answers, General AI, web failure hand-off, "not in your documents", cache rules |
-| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones), `test_resume_grill.py` (ResumeGrill) |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (phones), `test_autoscroll.py` (smart auto-scroll) |
 | `src/e2e_fake.py` | Offline fake chat model for the E2E suite only (on only with `SATYASETU_E2E_FAKE_LLM=1` **and** a temp `satyasetu_e2e_` SQLite DB); web search returns nothing while it is on |
+| `ui/glass_theme.py` → `_TURN_SCROLL` | Smart auto-scroll for new turns in chat and VaaniSetu. Each user turn is wrapped in `satya_ui.turn_anchor()` (`.st-key-ssq_<group>_<id>`, `ssnew_` in the run that adds it). Keep `tests/test_page_script.py` passing: `st.html` drops a script silently if it contains `<` before a letter, `/` or `!` |
 | `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
 | `requirements-dev.txt` | Dev/test-only deps (pytest, Playwright). Never merged into `requirements.txt` |
 | `src/graph.py` | The compiled LangGraph `StateGraph` (the agent wiring) |
@@ -350,7 +351,7 @@ python -m playwright install chromium     # the browser (~150 MB, stored outside
 **Run:**
 
 ```bash
-pytest tests/e2e                          # headless Chromium, several minutes (41 tests)
+pytest tests/e2e                          # headless Chromium, ~6 min (48 tests)
 pytest tests/e2e -k vaanisetu             # just one area
 pytest tests/e2e --headed --slowmo 300    # watch it
 E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
@@ -398,6 +399,22 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 |---|---|
 | `test_phone_pages_fit` ×2 | 360×800 dark and 390×844 light, on sign-in, Ask, VaaniSetu hub, Live Translator (setup and live), Image Studio and Usage: no sideways page scroll, no element off the screen (own scroll areas such as tab strips and tables allowed), every touch target ≥ 40 px (chart/table toolbars, "?" help icons and a selectbox's inner chevron excepted). Also: full-width sign-in card; one-row home top bar; pickers beside the mic; compact one-row mode cards (≤ 90 px); stacked full-width translator pickers; Rocket Orb on screen; Usage KPIs in two columns; the drawer toggle is ≥ 40 px and the drawer **closes itself** after every page link |
 | `test_phone_drawer_closes_after_picking_a_session` | Opening "More" keeps the drawer open; opening a saved session from it closes it and leaves the page uncovered |
+
+**Smart auto-scroll (`tests/e2e/test_autoscroll.py`, 7 tests; questions answered by the offline fake):**
+
+| Test | Checks |
+|---|---|
+| `test_new_chat_turn_scrolls_into_view` ×4 | 1366×768 dark, 1440×900 light, 820×1180 dark, 390×844 light: opening a long saved session does not scroll; a new question is brought just under the header (or the page is at its end) and clear of the ask bar; a short Q&A that fits shows question and whole answer above the ask bar; no sideways scroll |
+| `test_unrelated_reruns_do_not_scroll_back` | After a new turn, the user scrolls up; toggling Assistant off/on, the model menu and a live theme switch (same turn count) leave the scroll position alone |
+| `test_vaanisetu_new_turn_scrolls_into_view` ×2 | Laptop + phone, Guest, English voice chat, two typed turns: each question is shown at the top of the transcript box (lower only when the box can't scroll further), the box is on screen under the header, no sideways scroll |
+
+How it works: the script remembers the turn ids already seen in `sessionStorage`, so only a turn it has never
+seen scrolls (a `ssnew_` turn at once; another unseen latest turn only once the page is quiet and its
+conversation's older turns were seen). Reruns, menus, the theme, the sidebar and opening a session never scroll.
+While an answer is written it keeps the question framed (smooth first move, instant small corrections; reduced
+motion respected) until the run ends (`data-stale` elements gone) and the page is quiet; any wheel, touch, click or
+scroll key stops it. The VaaniSetu transcript boxes use `autoscroll=False` (Streamlit's stick-to-bottom pulled
+new questions out of view); the script shows their latest messages when a box first appears.
 
 **ResumeGrill (`tests/e2e/test_resume_grill.py`, 13 tests, as a Guest; grill and chat answered by the offline fake,
 which waits 0.4 s per grill batch on the E2E server so the live progress can be seen):**

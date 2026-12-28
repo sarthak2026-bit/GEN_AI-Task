@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from typing import Any, Dict, List
 
 import streamlit as st
@@ -273,11 +274,15 @@ with talk_tab:
         else:
             orb("ready")
 
-        with st.container(height=420, border=True, autoscroll=True, key="voice_transcript"):
-            for msg in talk:
+        # autoscroll off: Streamlit's stick-to-bottom would pull a new question out of view while its answer is
+        # written; the smart auto-scroll (glass_theme.py) places new turns and shows the latest ones on open.
+        with st.container(height=420, border=True, autoscroll=False, key="voice_transcript"):
+            for i, msg in enumerate(talk):
                 mine = msg["role"] == "user"
-                with st.chat_message("user" if mine else persona["name"],
-                                     avatar=my_avatar if mine else face(persona)):
+                # Each question is an anchor for the smart auto-scroll (glass_theme.py).
+                with (ui.turn_anchor("talk", msg.get("id") or f"i{i}") if mine else nullcontext()), \
+                        st.chat_message("user" if mine else persona["name"],
+                                        avatar=my_avatar if mine else face(persona)):
                     st.caption(user_caption(msg, lang) if mine else f"**{persona['name']}**")
                     st.markdown(ui.escape_md(msg["text"]))
                     if msg.get("sources"):
@@ -316,8 +321,9 @@ with talk_tab:
 
         if question:
             # Show and keep what the user said first, so it is never lost if the answer step fails.
-            talk.append({"role": "user", "text": question, "spoken": spoken})
-            with live_turn, st.chat_message("user", avatar=my_avatar):
+            talk.append({"role": "user", "text": question, "spoken": spoken, "id": ui.new_id()})
+            with live_turn, ui.turn_anchor("talk", talk[-1]["id"], fresh=True), \
+                    st.chat_message("user", avatar=my_avatar):
                 st.caption(user_caption(talk[-1], lang))
                 st.markdown(ui.escape_md(question))
         elif retry:
@@ -458,11 +464,16 @@ with panel_tab:
                      icon=":material/timer:", color="gray")
 
         autoplay_id = st.session_state.pop("panel_autoplay", None)
+        last_user = max((i for i, t in enumerate(session["transcript"]) if t["role"] == "user"), default=-1)
         with st.container(border=True):
-            for t in session["transcript"]:
+            for i, t in enumerate(session["transcript"]):
                 mine = t["role"] == "user"
-                with st.chat_message("user" if mine else session["ai_name"],
-                                     avatar=my_avatar if mine else AVATARS[1]):
+                # A new reply is shown only after the AI's answer (one rerun): autoplay_id marks that run, so the
+                # latest reply is flagged fresh and the page scrolls to it (glass_theme.py).
+                with (ui.turn_anchor("panel", t.get("id") or f"i{i}", fresh=bool(autoplay_id) and i == last_user)
+                      if mine else nullcontext()), \
+                        st.chat_message("user" if mine else session["ai_name"],
+                                        avatar=my_avatar if mine else AVATARS[1]):
                     st.markdown(f"**{'You' if mine else session['ai_name']}**  \n{ui.escape_md(t['text'])}")
                     show_audio(t, autoplay_id, "audio/wav" if mine else "audio/mpeg")
             if live:
@@ -483,7 +494,7 @@ with panel_tab:
             elif sent and typed.strip():
                 reply = typed.strip()
             if reply:
-                session["transcript"].append({"role": "user", "text": reply, "audio": reply_audio})
+                session["transcript"].append({"role": "user", "text": reply, "audio": reply_audio, "id": ui.new_id()})
                 ai_turn(session, final=user_turns + 1 >= session["turns"])
                 st.rerun()
         else:
@@ -539,10 +550,12 @@ def pair_label(src: str, tgt: str) -> str:
     return f"{ve.LANGUAGES[src]['english']} → {ve.LANGUAGES[tgt]['english']}"
 
 
-def draw_translator_turn(msg: Dict[str, Any], autoplay_id: Any) -> None:
-    """User: how it was said, the recording, then the exact transcript. AI: the voice, then the exact same text."""
+def draw_translator_turn(msg: Dict[str, Any], autoplay_id: Any, fresh: bool = False, index: int = 0) -> None:
+    """User: how it was said, the recording, then the exact transcript. AI: the voice, then the exact same text.
+    A user turn is an anchor for the smart auto-scroll; `fresh` = said in this run."""
     if msg["role"] == "user":
-        with st.chat_message("user", avatar=my_avatar):
+        with ui.turn_anchor("tr", msg.get("id") or f"i{index}", fresh=fresh), \
+                st.chat_message("user", avatar=my_avatar):
             how = ":material/mic:" if msg.get("spoken") else ":material/keyboard:"
             st.caption(f"{how} You · {ve.LANGUAGES[msg['src']]['english']}")
             if msg.get("audio"):
@@ -673,12 +686,12 @@ with translator_tab:
         else:
             tr_orb("ready")
 
-        with st.container(height=420, border=True, autoscroll=True, key="tr_transcript"):
+        with st.container(height=420, border=True, autoscroll=False, key="tr_transcript"):  # see voice_transcript
             if not tr_turns:
                 st.caption(f"Your conversation appears here: what you say in {src_name}, and the AI's "
                            f"{tgt_name} reply with its voice.")
-            for msg in tr_turns:
-                draw_translator_turn(msg, tr_autoplay)
+            for i, msg in enumerate(tr_turns):
+                draw_translator_turn(msg, tr_autoplay, index=i)
             tr_live_turn = st.container()  # the new words appear here while the reply is prepared
 
         with st.container(key=TR_MIC):
@@ -717,7 +730,7 @@ with translator_tab:
             tr_turns.append({"role": "user", "text": said, "spoken": spoken, "audio": said_audio if spoken else b"",
                              "src": src, "tgt": tgt, "mode": tr_mode, "id": ui.new_id()})
             with tr_live_turn:
-                draw_translator_turn(tr_turns[-1], None)
+                draw_translator_turn(tr_turns[-1], None, fresh=True, index=len(tr_turns) - 1)
         elif tr_retry:
             said = tr_turns[-1]["text"]
 
