@@ -49,6 +49,7 @@ the indexer or the benchmark.
 | `src/agents/state.py` | `AgentState` and `initial_state()` |
 | `src/retrieval/hybrid_retriever.py` | Dense + BM25 + RRF + cross-encoder |
 | `src/tools/image_gen.py` | Image Studio (FLUX on Hugging Face, Pollinations backup, prompt enhancer) |
+| `src/resume_grill/` | ResumeGrill: `schema.py` (resume / Q&A data + the `build_blocks` model every renderer reads, so empty fields are skipped in one place), `templates.py` (25 templates in 5 categories, accents, sample profile), `render_html.py` (preview + thumbnails), `render_pdf.py` (fpdf2 core fonts, selectable text, per-column page breaks; Prep Kit PDF), `render_docx.py` (python-docx; Prep Kit Markdown), `parser.py` (PDF / DOCX / TXT in memory, section detection, `redact`), `griller.py` (bullet polish, summary, 15-20 question grill). Page: `ui/app_pages/resume_grill.py`. Tests: `tests/test_resume_grill.py` (uses the offline fake chat model in `src/e2e_fake.py`) |
 | `ui/chat_engine.py` | Assistant chat, plugins, attachments, Whisper transcription |
 | `ui/voice_engine.py` | Voice mode personas, edge-tts voices, voice panels. `listen()` is the one speech-in path for voice chat, placement practice and the Live Translator: soft speech is detected in the speech band against the clip's own noise floor and boosted, and a clip heard only that way must also pass `soft_transcript_ok` (confident, not repeated) so boosted noise never becomes words. Keep `tests/test_voice_quiet.py` passing. |
 | `ui/scheduler.py` | Automations (scheduled prompts) |
@@ -263,6 +264,8 @@ page (Model fallbacks KPI, Fallbacks and Model routing columns in the activity l
 | **Voice personas** (4 per language) | `ui/voice_engine.py` | Female: `gemini-3.5-flash-lite` (warm) · Male: `openai/gpt-oss-120b` (precise) · Female: `qwen/qwen3.8-27b` (quick) · Male: `openai/gpt-oss-20b` (practical). `gpt-oss-20b` is swapped to `qwen/qwen3.8-27b` for languages other than English/Hindi |
 | **Voice panel** (Interview / Debate / Teacher-student) | `ui/voice_engine.py` | Same personas, two edge-tts speakers |
 | **Image prompt enhancer** | `src/tools/image_gen.py: enhance_prompt` | Project LLM (Groq/Gemini) |
+| **ResumeGrill bullet polish / summary** | `src/resume_grill/griller.py: polish_bullets, write_summary` | `TASK_FAST` chain; any new number not in the user's text is rejected |
+| **ResumeGrill interview grill** | `src/resume_grill/griller.py: grill` | `TASK_RAG` chain, 3 parallel batches + 1 top-up; resume redacted first (no name / contacts); Experience gets 0 questions when the resume has no jobs |
 | **Image generator** | `src/tools/image_gen.py: generate_image` | FLUX.1-schnell → FLUX.1-dev → Pollinations |
 | **RAGAS judge** | `src/evaluation/benchmark.py` | `EVAL_LLM_MODEL` (Gemini if `LLM_PROVIDER=gemini`) |
 

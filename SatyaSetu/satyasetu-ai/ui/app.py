@@ -149,6 +149,8 @@ pages = [
     st.Page(ASK, title="Ask", icon=":material/travel_explore:", default=True),
     st.Page("app_pages/voice.py", title="VaaniSetu", icon=":material/graphic_eq:", url_path="voice"),
     st.Page("app_pages/image_studio.py", title="Image Studio", icon=":material/image:"),
+    st.Page("app_pages/resume_grill.py", title="ResumeGrill", icon=":material/local_fire_department:",
+            url_path="resume_grill"),
     st.Page("app_pages/automations.py", title="Automations", icon=":material/bolt:"),
     st.Page("app_pages/artifacts.py", title="Artifacts", icon=":material/inventory_2:"),
     st.Page("app_pages/plugins.py", title="Plugins", icon=":material/extension:"),
@@ -206,6 +208,7 @@ with ui.database_guard(), st.sidebar:
         st.page_link("app_pages/library.py", label="**Library**", icon=":material/grid_view:")
         st.page_link("app_pages/voice.py", label="**VaaniSetu**", icon=":material/graphic_eq:")
         st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:")
+        st.page_link("app_pages/resume_grill.py", label="**ResumeGrill**", icon=":material/local_fire_department:")
         st.page_link("app_pages/artifacts.py", label="**Artifacts**", icon=":material/inventory_2:")
         st.page_link("app_pages/automations.py", label="**Automations**", icon=":material/schedule:")
         with st.expander("**More**", icon=":material/more_horiz:", type="compact"):

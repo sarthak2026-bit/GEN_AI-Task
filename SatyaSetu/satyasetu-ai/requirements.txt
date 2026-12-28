@@ -30,6 +30,8 @@ rank-bm25>=0.2.2
 # PDF parsing & sample-data generation
 PyMuPDF>=1.24.0
 fpdf2>=2.8.1
+# ResumeGrill Word export and .docx resume upload (pure Python; lxml wheels are already pulled in)
+python-docx>=1.1
 
 # Web fallback
 edge-tts>=7.0

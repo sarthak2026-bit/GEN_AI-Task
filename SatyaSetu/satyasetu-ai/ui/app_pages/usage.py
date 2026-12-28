@@ -41,7 +41,7 @@ for col in ("input_tokens", "output_tokens", "llm_calls", "latency_ms", "fallbac
 df["routing"] = (df["routing"] if "routing" in df else pd.Series("", index=df.index)).fillna("").astype(str)
 df["tokens"] = df["input_tokens"] + df["output_tokens"]
 df["day"] = df["time"].dt.date.astype(str)
-df["what"] = df["kind"].map({"search": "Search", "assistant": "Assistant", "automation": "Automation", "voice": "VaaniSetu", "image": "Image Studio"}).fillna("Other")
+df["what"] = df["kind"].map({"search": "Search", "assistant": "Assistant", "automation": "Automation", "voice": "VaaniSetu", "image": "Image Studio", "resume_grill": "ResumeGrill"}).fillna("Other")
 
 days = st.segmented_control("Period", [7, 30, 90], default=30, required=True, format_func=lambda d: f"{d} days",
                             label_visibility="collapsed")
