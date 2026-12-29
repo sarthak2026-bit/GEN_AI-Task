@@ -126,6 +126,15 @@ class HybridRetriever:
         scores = get_reranker().predict([(query, d["content"]) for d in docs], show_progress_bar=False)
         for d, s in zip(docs, scores):
             d["scores"]["rerank"] = float(s)
+        # Optional hook: with COHERE_API_KEY set, order by Cohere's relevance too; otherwise (or on any failure)
+        # the local cross-encoder order stands, silently.
+        from src.retrieval import cohere_rerank
+
+        extra = cohere_rerank.relevance(query, docs)
+        if extra is not None:
+            for d, s in zip(docs, extra):
+                d["scores"]["cohere"] = s
+            return sorted(docs, key=lambda d: (d["scores"]["cohere"], d["scores"]["rerank"]), reverse=True)[:top_k]
         return sorted(docs, key=lambda d: d["scores"]["rerank"], reverse=True)[:top_k]
 
     # ---------------------------------------------------------------- Public

@@ -33,7 +33,10 @@ BOOT_TIMEOUT_S = 180
 
 # Switched off for the test server: set to "" so load_dotenv(override=False) cannot fill them from .env.
 DISABLED_ENV = ("REDIS_URL", "SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY",
-                "QDRANT_URL", "QDRANT_API_KEY")
+                "QDRANT_URL", "QDRANT_API_KEY",
+                # Optional free LLM providers and the Cohere reranker: never called from a test run.
+                "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "OPENROUTER_API_KEY", "SAMBANOVA_API_KEY",
+                "COHERE_API_KEY")
 
 
 def pytest_configure(config) -> None:

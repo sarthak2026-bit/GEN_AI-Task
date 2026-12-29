@@ -24,6 +24,9 @@ try:
     for _key in (
         "GROQ_API_KEY", "GOOGLE_API_KEY", "LLM_PROVIDER", "GROQ_MODEL", "GEMINI_MODEL",
         "HF_TOKEN", "IMAGE_MODEL", "IMAGE_BACKUP", "POLLINATIONS_API_KEY",
+        # Optional free LLM fallbacks and reranker (each one is used only when set; see .env.example)
+        "GEMINI_SPARE_MODEL", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "OPENROUTER_API_KEY",
+        "SAMBANOVA_API_KEY", "COHERE_API_KEY",
         # Scale-out layers (all optional; each falls back to a local default when unset)
         "QDRANT_URL", "QDRANT_API_KEY", "QDRANT_COLLECTION", "REDIS_URL",
         "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_KEY", "SUPABASE_ANON_KEY", "SUPABASE_BUCKET",
@@ -151,6 +154,8 @@ pages = [
     st.Page("app_pages/image_studio.py", title="Image Studio", icon=":material/image:"),
     st.Page("app_pages/resume_grill.py", title="ResumeGrill", icon=":material/local_fire_department:",
             url_path="resume_grill"),
+    st.Page("app_pages/ai_interviewer.py", title="AI Interviewer", icon=":material/record_voice_over:",
+            url_path="ai_interviewer"),
     st.Page("app_pages/automations.py", title="Automations", icon=":material/bolt:"),
     st.Page("app_pages/artifacts.py", title="Artifacts", icon=":material/inventory_2:"),
     st.Page("app_pages/plugins.py", title="Plugins", icon=":material/extension:"),
@@ -209,6 +214,7 @@ with ui.database_guard(), st.sidebar:
         st.page_link("app_pages/voice.py", label="**VaaniSetu**", icon=":material/graphic_eq:")
         st.page_link("app_pages/image_studio.py", label="**Image Studio**", icon=":material/image:")
         st.page_link("app_pages/resume_grill.py", label="**ResumeGrill**", icon=":material/local_fire_department:")
+        st.page_link("app_pages/ai_interviewer.py", label="**AI Interviewer**", icon=":material/record_voice_over:")
         st.page_link("app_pages/artifacts.py", label="**Artifacts**", icon=":material/inventory_2:")
         st.page_link("app_pages/automations.py", label="**Automations**", icon=":material/schedule:")
         with st.expander("**More**", icon=":material/more_horiz:", type="compact"):

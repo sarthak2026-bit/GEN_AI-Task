@@ -22,12 +22,15 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 from src import config as C  # noqa: E402
 
 G120, G20, QWEN = "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"
-LITE, HELIUM = "gemini-3.5-flash-lite", "gemini-helium"
+LITE, HELIUM, HYDRO = "gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"
 
 BASE_ENV = {
     "GROQ_API_KEY": "test-groq", "GOOGLE_API_KEY": "test-google", "GEMINI_API_KEY": "",
     "LLM_PROVIDER": "groq", "GROQ_MODEL": G120, "FAST_MODEL": G20, "GEMINI_MODEL": LITE,
-    "GEMINI_LONG_MODEL": HELIUM, "QWEN_MODEL": QWEN, "LONG_CONTEXT_CHARS": "12000",
+    "GEMINI_LONG_MODEL": HELIUM, "QWEN_MODEL": QWEN, "LONG_CONTEXT_CHARS": "12000", "GEMINI_SPARE_MODEL": HYDRO,
+    # Optional providers stay off unless a test turns one on, so a developer's real .env can't leak in.
+    "CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_API_TOKEN": "", "OPENROUTER_API_KEY": "", "SAMBANOVA_API_KEY": "",
+    "COHERE_API_KEY": "",
 }
 
 
@@ -91,10 +94,15 @@ class RoutingTestCase(unittest.TestCase):
             mock.patch.dict(os.environ, env),
             mock.patch.object(C, "_build_groq", side_effect=lambda m, k, t: self._fake("groq", m, k)),
             mock.patch.object(C, "_build_gemini", side_effect=lambda m, k, t: self._fake("gemini", m, k)),
+            mock.patch.object(C, "_build_openai_compat",
+                              side_effect=lambda prov, m, k, url, t: self._fake(prov, f"{prov}:{m}", k)),
         ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+        # The circuit breaker is process-wide: every test starts with no model cooling down.
+        C.reset_cooldowns()
+        self.addCleanup(C.reset_cooldowns)
 
     def _fake(self, provider: str, model: str, key: str) -> FakeModel:
         self.assertTrue(key, f"{model} was built without an API key")
@@ -119,8 +127,8 @@ class TestAutoRouting(RoutingTestCase):
     def test_chains_match_the_policy(self):
         self.assertEqual(C.task_chain(C.TASK_FAST), [G20, LITE, HELIUM])
         self.assertEqual(C.task_chain(C.TASK_TRANSLATE), [LITE, QWEN, HELIUM, G120])
-        self.assertEqual(C.task_chain(C.TASK_RAG), [G120, HELIUM, LITE])
-        self.assertEqual(C.task_chain(C.TASK_LONG), [HELIUM, G120, LITE])
+        self.assertEqual(C.task_chain(C.TASK_RAG), [G120, HELIUM, LITE, HYDRO])
+        self.assertEqual(C.task_chain(C.TASK_LONG), [HELIUM, G120, LITE, HYDRO])
 
     def test_fast_control_task(self):
         llm = C.get_llm(fast=True)
@@ -175,7 +183,7 @@ class TestAutoRouting(RoutingTestCase):
 
     def test_gemini_preferred_provider_keeps_its_meaning(self):
         with mock.patch.dict(os.environ, {"LLM_PROVIDER": "gemini"}):
-            self.assertEqual(C.task_chain(C.TASK_RAG), [HELIUM, LITE, G120])
+            self.assertEqual(C.task_chain(C.TASK_RAG), [HELIUM, LITE, HYDRO, G120])
             self.assertEqual(C.task_chain(C.TASK_FAST), [LITE, HELIUM, G20])
 
     def test_qwen_left_out_when_not_configured(self):
@@ -195,7 +203,7 @@ class TestManualOverride(RoutingTestCase):
     def test_picked_model_goes_first(self):
         with C.use_model(QWEN):
             llm = C.get_llm()
-        self.assertEqual(self.planned(llm), [QWEN, G120, HELIUM, LITE])
+        self.assertEqual(self.planned(llm), [QWEN, G120, HELIUM, LITE, HYDRO])
         self.assertEqual(self.answered_by(llm.invoke("hello")), QWEN)
         self.assertEqual(llm.events, ["Manual → qwen3.8-27b"])
 
@@ -288,7 +296,7 @@ class TestAutomaticFallback(RoutingTestCase):
         self.assertIn("gpt-oss-120b error: RuntimeError", llm.events[0])
 
     def test_every_model_failing_raises_the_last_error(self):
-        for name in (G120, HELIUM, LITE):
+        for name in (G120, HELIUM, LITE, HYDRO):
             self.model(name).error = gemini_503() if name.startswith("gemini") else groq_429()
         llm = C.get_llm()
         with self.assertRaises(Exception) as caught:
@@ -350,7 +358,7 @@ class TestNoGroqKey(RoutingTestCase):
     env = {"GROQ_API_KEY": ""}
 
     def test_only_gemini_models_are_tried(self):
-        self.assertEqual(self.planned(C.get_llm()), [HELIUM, LITE])
+        self.assertEqual(self.planned(C.get_llm()), [HELIUM, LITE, HYDRO])
         self.assertEqual(self.planned(C.get_llm(fast=True)), [LITE, HELIUM])
         self.model(HELIUM).error = gemini_503()
         llm = C.get_llm()
@@ -413,6 +421,218 @@ class TestObservability(RoutingTestCase):
         out = ve.translate("How are you?", "en", "hi", model=None, usage=usage)
         self.assertTrue(out)
         self.assertEqual(usage["routing"][0], "Auto → gemini-3.5-flash-lite (translation / regional-language reply)")
+
+    def test_non_streaming_fallback_when_streaming_breaks_before_the_first_token(self):
+        import chat_engine
+
+        # A provider whose streaming endpoint is broken (not a quota / outage error) but whose plain call works:
+        # the chat still answers, through one invoke.
+        self.model(G120).stream = mock.Mock(side_effect=RuntimeError("stream endpoint broken"))
+        with C.use_model(G120):
+            text = "".join(chat_engine.stream_reply([HumanMessage(content="hi")], model=G120, usage={}))
+        self.assertEqual(text, "answer from openai/gpt-oss-120b")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The coding detector: school classes are not code ("Class XII (CBSE)" once sent a CV to the long chain)
+# ---------------------------------------------------------------------------------------------------------
+
+class TestCodingDetector(RoutingTestCase):
+    NOT_CODE = (
+        "I passed Class XII (CBSE) with 92% and Class X (ICSE) with 95%.",
+        "Education\nClass XII (CBSE), Delhi Public School, 2021\nClass X, 2019",
+        "class XII: Physics, Chemistry, Maths",
+        "Topper of class 12 board exams; class 10th: 9.8 CGPA",
+        "Which class of employees can import unused leave into next year?",
+        "What are the import duties on steel from Japan?",
+        "From the policy, import approvals take 3 days.",
+        "Define the class structure of the company's grading system.",
+    )
+    CODE = (
+        "def add(a, b):\n    return a + b",
+        "class Parser:\n    pass",
+        "class Parser(BaseParser):",
+        "import numpy as np",
+        "from collections import Counter",
+        "```js\nconsole.log(1)\n```",
+        "Please write a Python function to reverse a list",
+        "Traceback (most recent call last):\n  File \"app.py\", line 3",
+    )
+
+    def test_school_classes_and_everyday_words_are_not_code(self):
+        for text in self.NOT_CODE:
+            self.assertFalse(C.looks_like_code(text), text)
+
+    def test_real_code_is_still_detected(self):
+        for text in self.CODE:
+            self.assertTrue(C.looks_like_code(text), text)
+
+    def test_a_resume_with_class_xii_stays_on_the_standard_chain(self):
+        llm = C.get_llm()
+        llm.invoke("Summarise my education: Class XII (CBSE) 2021, B.Tech CSE 2025.")
+        self.assertEqual(llm.last_model, G120)
+        self.assertNotIn("coding", llm.events[0])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Optional OpenAI-compatible providers: only when their key is set
+# ---------------------------------------------------------------------------------------------------------
+
+class TestOptionalProviders(RoutingTestCase):
+    def test_off_by_default(self):
+        for task in (C.TASK_FAST, C.TASK_TRANSLATE, C.TASK_RAG, C.TASK_LONG):
+            self.assertFalse(any(":" in m and m.split(":")[0] in C.OPTIONAL_PROVIDERS for m in C.task_chain(task)))
+        self.assertEqual(C.llm_status()["optional_ready"], [])
+        self.assertTrue(all(not row["ready"] for row in C.optional_provider_status()))
+
+    def test_a_set_key_appends_the_provider_to_every_chain(self):
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-openrouter"}):
+            rag = C.task_chain(C.TASK_RAG)
+            fast = C.task_chain(C.TASK_FAST)
+            self.assertEqual(rag[:4], [G120, HELIUM, LITE, HYDRO])  # built-in free providers stay first
+            self.assertEqual(rag[-1], "openrouter:" + C.OPTIONAL_PROVIDERS["openrouter"]["models"]["rag"])
+            self.assertEqual(fast[-1], "openrouter:" + C.OPTIONAL_PROVIDERS["openrouter"]["models"]["fast"])
+            self.assertEqual(C.llm_status()["optional_ready"], ["openrouter"])
+
+    def test_cloudflare_needs_both_account_and_token(self):
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": "test-cf"}):
+            self.assertFalse(any(m.startswith("cloudflare:") for m in C.task_chain(C.TASK_RAG)))
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": "test-cf", "CLOUDFLARE_ACCOUNT_ID": "acc"}):
+            self.assertTrue(C.task_chain(C.TASK_RAG)[-1].startswith("cloudflare:@cf/"))
+
+    def test_template_placeholders_count_as_not_configured(self):
+        with mock.patch.dict(os.environ, {"SAMBANOVA_API_KEY": "your-sambanova-key",
+                                          "COHERE_API_KEY": "your_cohere_key_here"}):
+            self.assertEqual(C.llm_status()["optional_ready"], [])
+            self.assertEqual(C.get_settings().cohere_api_key, "")
+
+    def test_status_rows_never_contain_a_key(self):
+        with mock.patch.dict(os.environ, {"SAMBANOVA_API_KEY": "secret-sambanova-value"}):
+            rows = C.optional_provider_status()
+        self.assertNotIn("secret-sambanova-value", repr(rows))
+        self.assertTrue(next(r for r in rows if r["id"] == "sambanova")["ready"])
+        self.assertEqual({r["id"] for r in rows}, {"cloudflare", "sambanova", "openrouter"})
+
+    def test_last_resort_after_every_built_in_model_fails(self):
+        for name in (G120, HELIUM, LITE, HYDRO):
+            self.model(name).error = gemini_503() if name.startswith("gemini") else groq_429()
+        with mock.patch.dict(os.environ, {"SAMBANOVA_API_KEY": "test-sambanova"}):
+            llm = C.get_llm()
+            out = llm.invoke("question")
+        model = "sambanova:" + C.OPTIONAL_PROVIDERS["sambanova"]["models"]["rag"]
+        self.assertEqual(self.answered_by(out), model)
+        self.assertIn(("sambanova", model), self.built)
+        self.assertIn("gpt-oss-120b@sambanova", llm.events[0])
+
+    def test_short_model_names(self):
+        self.assertEqual(C.short_model("cloudflare:@cf/openai/gpt-oss-120b"), "gpt-oss-120b@cloudflare")
+        self.assertEqual(C.short_model("openrouter:google/gemma-4-31b-it:free"), "gemma-4-31b-it@openrouter")
+        self.assertEqual(C.short_model(G120), "gpt-oss-120b")
+
+    def test_spare_gemini_can_be_switched_off(self):
+        with mock.patch.dict(os.environ, {"GEMINI_SPARE_MODEL": ""}):
+            self.assertEqual(C.task_chain(C.TASK_RAG), [G120, HELIUM, LITE])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Circuit breaker: a model that just returned 429 / 503 is skipped for a short cooldown
+# ---------------------------------------------------------------------------------------------------------
+
+class TestCooldown(RoutingTestCase):
+    def test_a_rate_limited_model_is_skipped_on_the_next_call(self):
+        self.model(G120).error = groq_429("Rate limit reached: requests per minute")
+        C.get_llm().invoke("first question")
+        self.assertEqual(C.cooling(G120), "rate-limited")
+        self.model(G120).error = None
+        llm = C.get_llm()
+        self.assertEqual(self.answered_by(llm.invoke("second question")), HELIUM)
+        self.assertEqual(self.model(G120).calls, 1)  # not called again while cooling down
+        self.assertEqual(llm.events, ["Auto → gemini-helium (standard RAG / Q&A; skipped gpt-oss-120b "
+                                      "(cooling down: rate-limited))"])
+        self.assertEqual(self.planned(llm)[-1], G120)  # still a last resort, never dropped
+
+    def test_cooldown_expires(self):
+        with mock.patch.object(C, "_now", return_value=1000.0):
+            self.assertTrue(C.cool_down(G120, "rate-limited"))
+            self.assertEqual(C.cooling(G120), "rate-limited")
+            self.assertEqual(C.cooldown_status()[G120]["seconds_left"], 45)
+        with mock.patch.object(C, "_now", return_value=1000.0 + C.COOLDOWN_SECONDS["rate-limited"] + 1):
+            self.assertIsNone(C.cooling(G120))
+            self.assertEqual(C.cooldown_status(), {})
+
+    def test_only_outage_kinds_cool_down(self):
+        self.assertFalse(C.cool_down(G120, None))
+        self.assertFalse(C.cool_down(G120, "token limit"))  # one request too big says nothing about the next
+        self.assertTrue(C.cool_down(G120, "overloaded"))
+        self.assertGreater(C.COOLDOWN_SECONDS["model unavailable"], C.COOLDOWN_SECONDS["rate-limited"])
+
+    def test_when_every_model_is_cooling_the_chain_keeps_its_order_and_a_success_clears_it(self):
+        for name in (G120, HELIUM, LITE, HYDRO):
+            C.cool_down(name, "overloaded")
+        llm = C.get_llm()
+        self.assertEqual(self.planned(llm), [G120, HELIUM, LITE, HYDRO])
+        self.assertEqual(self.answered_by(llm.invoke("question")), G120)
+        self.assertIsNone(C.cooling(G120))
+
+    def test_stream_failure_cools_the_model_down(self):
+        self.model(G120).error = groq_429("Rate limit reached: requests per minute")
+        "".join(str(c.content) for c in C.get_llm().stream("question"))
+        self.assertEqual(C.cooling(G120), "rate-limited")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Memory compression after ~8 turns (src/memory.py)
+# ---------------------------------------------------------------------------------------------------------
+
+class TestMemoryCompression(unittest.TestCase):
+    @staticmethod
+    def turns(n: int) -> List[Dict[str, str]]:
+        return [{"question": f"Question number {i}? Some more detail.", "answer": f"Answer number {i}. Extra text."}
+                for i in range(1, n + 1)]
+
+    def test_short_chats_are_sent_unchanged(self):
+        from src.memory import compress_turns
+
+        summary, recent = compress_turns(self.turns(8))
+        self.assertEqual(summary, "")
+        self.assertEqual(len(recent), 8)
+
+    def test_older_turns_become_one_summary(self):
+        from src.memory import SUMMARY_HEADER, compress_turns
+
+        summary, recent = compress_turns(self.turns(12))
+        self.assertEqual([t["question"] for t in recent], [t["question"] for t in self.turns(12)[-6:]])
+        self.assertTrue(summary.startswith(SUMMARY_HEADER))
+        self.assertIn("Question number 1?", summary)
+        self.assertIn("Answer number 6.", summary)
+        self.assertNotIn("Question number 7?", summary)  # recent turns are not repeated in the summary
+        self.assertNotIn("Extra text", summary)            # first sentence only
+
+    def test_summary_is_capped_and_keeps_the_newer_lines(self):
+        from src.memory import MAX_SUMMARY_CHARS, compress_turns
+
+        long_turns = [{"question": f"Q{i} " + "word " * 60, "answer": f"A{i} " + "text " * 80} for i in range(80)]
+        summary, _ = compress_turns(long_turns)
+        body = summary.split("\n", 1)[1]
+        self.assertLessEqual(len(body), MAX_SUMMARY_CHARS + 60)
+        self.assertIn("even older turns left out", body)
+        self.assertIn("Q73", body)
+
+    def test_sent_text_shrinks(self):
+        from src.memory import compress_turns, sent_chars
+
+        turns = [{"question": "Tell me about leave. " + "x " * 300, "answer": "Here it is. " + "y " * 600}
+                 for _ in range(20)]
+        summary, recent = compress_turns(turns)
+        self.assertLess(sent_chars(summary, recent), sent_chars("", turns) / 2)
+
+    def test_assistant_chat_sends_the_summary(self):
+        import chat_engine
+
+        msgs = chat_engine.build_messages(self.turns(14), "And now?")
+        self.assertIn("Summary of the earlier conversation", msgs[0].content)
+        self.assertEqual(len(msgs), 1 + 2 * 6 + 1)
+        self.assertEqual(msgs[-1].content, "And now?")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,8 @@ groq>=0.11
 # Voice: microphone level check and volume boost
 numpy>=1.26
 langchain-google-genai>=2.0.8
+# Optional OpenAI-compatible free fallbacks (Cloudflare Workers AI, SambaNova, OpenRouter :free); pure Python
+langchain-openai>=0.2
 
 # Embeddings + reranker (CPU friendly)
 # CPU-only PyTorch: skips ~2 GB of CUDA libraries on Linux hosts (Streamlit Cloud, Docker)

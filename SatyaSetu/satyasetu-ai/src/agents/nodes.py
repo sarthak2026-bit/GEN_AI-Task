@@ -278,18 +278,46 @@ def extract_citations(answer: str, documents: List[Dict[str, Any]]) -> List[Dict
     return citations
 
 
-def _web_documents(query: str, start_index: int = 0) -> List[Dict[str, Any]]:
-    from src import e2e_fake
+# DuckDuckGo can take 10+ seconds when it throttles. Searches run on this small pool and the caller waits at most
+# WEB_TIMEOUT_S: on a timeout the search counts as failed, and every caller already turns a failed / empty search
+# into the honest "web search unavailable" General AI answer, so a slow web never blocks the chat. (A timed-out
+# search finishes in the background and its result is dropped.)
+WEB_TIMEOUT_S = 3.5
+_WEB_POOL = None
 
-    if e2e_fake.enabled():  # the offline E2E suite: no DuckDuckGo call (the web counts as unavailable)
-        return []
+
+def _web_pool():
+    global _WEB_POOL
+    if _WEB_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _WEB_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="web-search")
+    return _WEB_POOL
+
+
+def _ddg_hits(query: str, max_results: int) -> List[Dict[str, Any]]:
     try:
         from ddgs import DDGS  # new package name
     except ImportError:
         from duckduckgo_search import DDGS  # classic package name
+    with DDGS(timeout=int(WEB_TIMEOUT_S) + 1) as ddgs:
+        return list(ddgs.text(query, max_results=max_results) or [])
+
+
+def _web_documents(query: str, start_index: int = 0, timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+    from src import e2e_fake
+
+    if e2e_fake.enabled():  # the offline E2E suite: no DuckDuckGo call (the web counts as unavailable)
+        return []
+    from concurrent.futures import TimeoutError as FutureTimeout
+
+    future = _web_pool().submit(_ddg_hits, query, get_settings().web_search_results)
+    try:
+        hits = future.result(timeout=WEB_TIMEOUT_S if timeout is None else timeout)
+    except FutureTimeout as exc:
+        future.cancel()
+        raise TimeoutError(f"web search took longer than {WEB_TIMEOUT_S if timeout is None else timeout:.1f}s") from exc
     docs: List[Dict[str, Any]] = []
-    with DDGS() as ddgs:
-        hits = list(ddgs.text(query, max_results=get_settings().web_search_results) or [])
     for i, hit in enumerate(hits):
         url = hit.get("href") or hit.get("url") or ""
         body = (hit.get("body") or hit.get("snippet") or "").strip()

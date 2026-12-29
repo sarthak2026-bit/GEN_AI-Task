@@ -80,6 +80,19 @@ class Settings:
     gemini_long_model: str = "gemini-helium"  # Auto routing: long context, coding and deep analysis
     qwen_model: str = "qwen/qwen3.8-27b"  # Auto routing: translation backup ("" leaves it out)
     long_context_chars: int = 12_000  # Auto routing: input above this many characters is "long context"
+    gemini_spare_model: str = "gemini-4-hydrogen"  # free spare at the end of the RAG / long chains ("" = skip)
+    # Optional OpenAI-compatible free fallbacks: each one joins the chains only when its key is set.
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
+    openrouter_api_key: str = ""
+    sambanova_api_key: str = ""
+    cohere_api_key: str = ""  # optional reranker (src/retrieval/cohere_rerank.py)
+
+
+def _optional_env(name: str) -> str:
+    """An optional key from the environment; a template placeholder ("your-...", "replace-...") counts as unset."""
+    value = os.getenv(name, "").strip()
+    return "" if value.lower().startswith(("your", "replace")) else value
 
 
 def get_settings() -> Settings:
@@ -115,6 +128,12 @@ def get_settings() -> Settings:
         gemini_long_model=os.getenv("GEMINI_LONG_MODEL", "gemini-helium").strip(),
         qwen_model=os.getenv("QWEN_MODEL", "qwen/qwen3.8-27b").strip(),
         long_context_chars=int(os.getenv("LONG_CONTEXT_CHARS", "12000")),
+        gemini_spare_model=os.getenv("GEMINI_SPARE_MODEL", "gemini-4-hydrogen").strip(),
+        cloudflare_account_id=_optional_env("CLOUDFLARE_ACCOUNT_ID"),
+        cloudflare_api_token=_optional_env("CLOUDFLARE_API_TOKEN"),
+        openrouter_api_key=_optional_env("OPENROUTER_API_KEY"),
+        sambanova_api_key=_optional_env("SAMBANOVA_API_KEY"),
+        cohere_api_key=_optional_env("COHERE_API_KEY"),
     )
 
 
@@ -168,6 +187,71 @@ def _build_gemini(model: str, api_key: str, temperature: float):
     )
 
 
+# Optional OpenAI-compatible free providers. Each one is a fallback slot: it joins the end of the routing chains
+# ONLY when its env var(s) / secrets are set, and is silently left out otherwise (no error, no warning). Model ids
+# in the chains carry the provider as a prefix ("cloudflare:@cf/openai/gpt-oss-120b"), so `_model_provider` can
+# tell them apart from the Groq / Gemini ids. Order of use: Cloudflare, SambaNova, then OpenRouter (lowest daily
+# cap, and some :free hosts may log prompts, see PRIVACY.md).
+OPTIONAL_PROVIDERS: Dict[str, Dict[str, Any]] = {
+    "cloudflare": {
+        "label": "Cloudflare Workers AI", "env": ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"),
+        "base_url": "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1",
+        "signup": "https://dash.cloudflare.com (Workers AI, free daily neurons)",
+        "models": {"fast": "@cf/google/gemma-4-26b-a4b-it", "translate": "@cf/qwen/qwen3.8-27b",
+                   "rag": "@cf/openai/gpt-oss-120b", "long": "@cf/openai/gpt-oss-120b"},
+    },
+    "sambanova": {
+        "label": "SambaNova Cloud (free tier)", "env": ("SAMBANOVA_API_KEY",),
+        "base_url": "https://api.sambanova.ai/v1", "signup": "https://cloud.sambanova.ai",
+        "models": {"fast": "gemma-4-31B-it", "translate": "gemma-4-31B-it", "rag": "gpt-oss-120b",
+                   "long": "gpt-oss-120b"},
+    },
+    "openrouter": {
+        "label": "OpenRouter (:free models)", "env": ("OPENROUTER_API_KEY",),
+        "base_url": "https://openrouter.ai/api/v1", "signup": "https://openrouter.ai/keys",
+        "models": {"fast": "google/gemma-4-31b-it:free", "translate": "google/gemma-4-31b-it:free",
+                   "rag": "nvidia/nemotron-3-ultra-550b-a55b:free", "long": "nvidia/nemotron-3-ultra-550b-a55b:free"},
+    },
+}
+
+
+def optional_provider_key(provider: str, settings: Optional["Settings"] = None) -> str:
+    """The API key of an optional provider, or "" when it is not (fully) configured."""
+    s = settings or get_settings()
+    if provider == "cloudflare":
+        return s.cloudflare_api_token if (s.cloudflare_account_id and s.cloudflare_api_token) else ""
+    if provider == "sambanova":
+        return s.sambanova_api_key
+    if provider == "openrouter":
+        return s.openrouter_api_key
+    return ""
+
+
+def optional_provider_status(settings: Optional["Settings"] = None) -> List[Dict[str, Any]]:
+    """One row per optional provider for the Plugins page: label, env vars, ready (key set), models. Never the key."""
+    s = settings or get_settings()
+    rows = []
+    for name, info in OPTIONAL_PROVIDERS.items():
+        rows.append({"id": name, "label": info["label"], "env": list(info["env"]), "signup": info["signup"],
+                     "ready": bool(optional_provider_key(name, s)),
+                     "models": list(dict.fromkeys(info["models"].values()))})
+    return rows
+
+
+@lru_cache(maxsize=32)
+def _build_openai_compat(provider: str, model: str, api_key: str, base_url: str, temperature: float):
+    from src import e2e_fake
+
+    if e2e_fake.enabled():
+        return e2e_fake.FakeChatModel(model=model)
+    try:
+        from langchain_openai import ChatOpenAI
+    except ImportError as exc:  # pragma: no cover - listed in requirements.txt
+        raise LLMConfigError(f"{provider} needs the langchain-openai package: pip install langchain-openai") from exc
+    return ChatOpenAI(model=model, api_key=api_key, base_url=base_url, temperature=temperature, max_retries=1,
+                      timeout=60)
+
+
 def llm_status() -> dict:
     """Human-readable summary of which providers are usable."""
     s = get_settings()
@@ -177,6 +261,7 @@ def llm_status() -> dict:
         "gemini_ready": bool(s.google_api_key),
         "groq_model": s.groq_model,
         "gemini_model": s.gemini_model,
+        "optional_ready": [p for p in OPTIONAL_PROVIDERS if optional_provider_key(p, s)],
     }
 
 
@@ -308,13 +393,32 @@ TASK_REASONS = {
 
 _ROUTE_NOTES: ContextVar[Optional[list]] = ContextVar("satyasetu_route_notes", default=None)
 _ATTACHMENT_MARK = "--- Attached file:"  # chat_engine.build_messages puts this before every attached file
+# A school class ("Class X", "Class XII (CBSE)", "class 12", "Class 10th") is education, never code.
+_SCHOOL_CLASS = r"class\s+(?:[ivxlc]+|\d{1,2})(?:st|nd|rd|th)?\b"
+# Code-shaped lines. Python keywords are lower-case, so these are matched case-sensitively: a resume line or an
+# education entry that starts with "Class" / "Import" is plain English.
+_CODE_LINE_RE = re.compile(
+    r"^\s*def\s+[A-Za-z_]\w*\s*\("                                   # def name(
+    r"|^\s*class\s+(?![ivxlcIVXLC]+\b)[A-Za-z_]\w*\s*(?:\([^)]*\))?\s*[:{]"  # class Name: / class Name(Base): / {
+    r"|^\s*import\s+[A-Za-z_][\w.]*(?:\s+as\s+\w+)?\s*$"             # import os / import numpy as np
+    r"|^\s*from\s+[A-Za-z_][\w.]*\s+import\s+[\w*]",                  # from x import y
+    re.MULTILINE,
+)
 _CODE_RE = re.compile(
-    r"```|^\s*(?:def|class|import|from \S+ import)\s|\bfunction\s*\w*\s*\(|Traceback \(most recent call last\)"
+    r"```|\bfunction\s*\w*\s*\(|Traceback \(most recent call last\)"
     r"|\bSELECT\b.+\bFROM\b"
     r"|\b(?:write|debug|fix|refactor|optimi[sz]e|review|explain|implement)\b[^.?!\n]{0,40}\b(?:code|script|function"
-    r"|program|regex|query|bug|class|algorithm|python|java|javascript|typescript|golang|rust|kotlin|c\+\+|sql)(?!\w)",
+    rf"|program|regex|query|bug|(?!{_SCHOOL_CLASS})class|algorithm|python|java|javascript|typescript|golang|rust"
+    r"|kotlin|c\+\+|sql)(?!\w)",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+def looks_like_code(text: str) -> bool:
+    """True for a coding request or pasted code (fences, tracebacks, def / class / import lines, "fix this
+    Python function"). Everyday and educational words ("Class XII (CBSE)", "class 12", "class of employees",
+    "import duties") are not code."""
+    return bool(_CODE_RE.search(text or "") or _CODE_LINE_RE.search(text or ""))
 
 
 @contextmanager
@@ -338,7 +442,18 @@ def drain_route_notes() -> List[str]:
     return out
 
 
+def _split_optional(model_id: str) -> Tuple[Optional[str], str]:
+    """("cloudflare", "@cf/openai/gpt-oss-120b") for a prefixed optional-provider id, (None, id) otherwise."""
+    head, sep, rest = model_id.partition(":")
+    if sep and head in OPTIONAL_PROVIDERS:
+        return head, rest
+    return None, model_id
+
+
 def _model_provider(model_id: str) -> str:
+    optional, _ = _split_optional(model_id)
+    if optional:
+        return optional
     info = next((m for m in MODEL_CATALOG if m["id"] == model_id), None)
     if info and info["provider"] in ("groq", "gemini"):
         return info["provider"]
@@ -346,23 +461,100 @@ def _model_provider(model_id: str) -> str:
 
 
 def short_model(model_id: str) -> str:
-    """Display name for routing notes: openai/gpt-oss-120b -> gpt-oss-120b."""
-    return model_id.rsplit("/", 1)[-1]
+    """Display name for routing notes: openai/gpt-oss-120b -> gpt-oss-120b; an optional provider's model gets its
+    provider after an @ (cloudflare:@cf/openai/gpt-oss-120b -> gpt-oss-120b@cloudflare)."""
+    optional, bare = _split_optional(model_id)
+    name = bare.rsplit("/", 1)[-1]
+    if optional:
+        return f"{name.removesuffix(':free')}@{optional}"
+    return name
 
 
 def task_chain(task: str, settings: Optional[Settings] = None) -> List[str]:
-    """The ordered fallback chain of model ids for a task (before dropping providers without a key)."""
+    """The ordered fallback chain of model ids for a task (before dropping providers without a key).
+
+    Built-in free providers first (Groq, Google), then the free Gemini spare for answer-writing tasks, then every
+    optional OpenAI-compatible provider whose key is configured (OPTIONAL_PROVIDERS); unconfigured ones are left out
+    here already, so they never show up in a plan or a note."""
     s = settings or get_settings()
     chains = {
         TASK_FAST: [s.fast_model, s.gemini_model, s.gemini_long_model],
         TASK_TRANSLATE: [s.gemini_model, s.qwen_model, s.gemini_long_model, s.groq_model],
-        TASK_RAG: [s.groq_model, s.gemini_long_model, s.gemini_model],
-        TASK_LONG: [s.gemini_long_model, s.groq_model, s.gemini_model],
+        TASK_RAG: [s.groq_model, s.gemini_long_model, s.gemini_model, s.gemini_spare_model],
+        TASK_LONG: [s.gemini_long_model, s.groq_model, s.gemini_model, s.gemini_spare_model],
     }
     chain = list(dict.fromkeys(m for m in chains[task] if m))
     if s.llm_provider == "gemini":  # LLM_PROVIDER=gemini keeps its meaning: Google models are tried first
         chain.sort(key=lambda m: _model_provider(m) != "gemini")
-    return chain
+    for name, info in OPTIONAL_PROVIDERS.items():
+        if optional_provider_key(name, s) and info["models"].get(task):
+            chain.append(f"{name}:{info['models'][task]}")
+    return list(dict.fromkeys(chain))
+
+
+# ---------------------------------------------------------------------------
+# Circuit breaker: a model that just answered 429 / 503 (or timed out, or no longer exists) is skipped for a short
+# cooldown, so the next requests go straight to a healthy model instead of waiting on the downed one again. While a
+# model cools down it moves to the END of every plan (still a last resort, never dropped), and the routing note says
+# so. Process-wide, thread-safe; a success clears the model's cooldown.
+# ---------------------------------------------------------------------------
+
+COOLDOWN_SECONDS: Dict[str, float] = {
+    "rate-limited": 45.0, "token quota used up": 90.0, "overloaded": 30.0, "timed out": 30.0, "unreachable": 30.0,
+    "model unavailable": 600.0,
+}
+_cooldowns: Dict[str, Tuple[float, str]] = {}
+_cooldown_lock = threading.Lock()
+
+
+def _now() -> float:
+    import time
+
+    return time.monotonic()
+
+
+def cool_down(model_id: str, kind: Optional[str], now: Optional[float] = None) -> bool:
+    """Start (or extend) a model's cooldown after a failure of this kind. False for kinds that don't cool down
+    (a request too large for one model says nothing about the next request)."""
+    seconds = COOLDOWN_SECONDS.get(kind or "")
+    if not seconds:
+        return False
+    until = (now if now is not None else _now()) + seconds
+    with _cooldown_lock:
+        old = _cooldowns.get(model_id)
+        _cooldowns[model_id] = (max(until, old[0]) if old else until, str(kind))
+    logger.info("Circuit breaker: skipping %s for %.0fs (%s)", model_id, seconds, kind)
+    return True
+
+
+def cooling(model_id: str, now: Optional[float] = None) -> Optional[str]:
+    """Why a model is cooling down right now ("rate-limited", ...), or None when it is healthy."""
+    t = now if now is not None else _now()
+    with _cooldown_lock:
+        entry = _cooldowns.get(model_id)
+        if entry and entry[0] <= t:
+            del _cooldowns[model_id]
+            entry = None
+    return entry[1] if entry else None
+
+
+def clear_cooldown(model_id: str) -> None:
+    with _cooldown_lock:
+        _cooldowns.pop(model_id, None)
+
+
+def reset_cooldowns() -> None:
+    """Forget every cooldown (tests, or the System page)."""
+    with _cooldown_lock:
+        _cooldowns.clear()
+
+
+def cooldown_status(now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+    """{model id: {reason, seconds_left}} for every model cooling down now."""
+    t = now if now is not None else _now()
+    with _cooldown_lock:
+        return {m: {"reason": why, "seconds_left": round(until - t)} for m, (until, why) in _cooldowns.items()
+                if until > t}
 
 
 def _messages_text(messages: Any) -> Tuple[str, str]:
@@ -400,7 +592,7 @@ def classify_task(messages: Any, task: str, settings: Optional[Settings] = None)
         return TASK_LONG, f"long context, {len(text):,} chars"
     if last_user.count(_ATTACHMENT_MARK) >= 2:
         return TASK_LONG, "multi-document input"
-    if _CODE_RE.search(last_user):
+    if looks_like_code(last_user):
         return TASK_LONG, "coding task"
     return TASK_RAG, TASK_REASONS[TASK_RAG]
 
@@ -475,10 +667,11 @@ class RoutedLLM(Runnable):
         """(task, reason, [(model id, provider), ...]) for one call, keeping only providers that have a key."""
         s = get_settings()
         task, reason = classify_task(messages, self.task, s) if messages is not None else (self.task, TASK_REASONS[self.task])
-        keys = {"groq": s.groq_api_key, "gemini": s.google_api_key}
+        keys = {"groq": s.groq_api_key, "gemini": s.google_api_key,
+                **{name: optional_provider_key(name, s) for name in OPTIONAL_PROVIDERS}}
         order = ([self.chosen] if self.chosen else []) + task_chain(task, s)
         models = [(m, _model_provider(m)) for m in dict.fromkeys(order)]
-        usable = [(m, p) for m, p in models if keys[p]]
+        usable = [(m, p) for m, p in models if keys.get(p)]
         if not usable:
             raise LLMConfigError(
                 "No LLM API key configured. Add GROQ_API_KEY (free at https://console.groq.com/keys) "
@@ -486,6 +679,14 @@ class RoutedLLM(Runnable):
             )
         if self.chosen and usable[0][0] != self.chosen:
             reason += f"; picked {short_model(self.chosen)} has no API key"
+        # Circuit breaker: models cooling down after a 429 / 503 go to the end (a last resort, never dropped).
+        now = _now()
+        cold = [(m, p, cooling(m, now)) for m, p in usable]
+        healthy = [(m, p) for m, p, why in cold if not why]
+        if healthy and len(healthy) < len(usable):
+            skipped = [(m, p, why) for m, p, why in cold if why]
+            reason += "; skipped " + ", ".join(f"{short_model(m)} (cooling down: {why})" for m, _, why in skipped)
+            usable = healthy + [(m, p) for m, p, _ in skipped]
         if self.note:
             reason += f"; {self.note}"
         return task, reason, usable
@@ -494,7 +695,15 @@ class RoutedLLM(Runnable):
         s = get_settings()
         if provider == "gemini":
             return _build_gemini(model, s.google_api_key, self.temperature)
+        if provider in OPTIONAL_PROVIDERS:
+            _, bare = _split_optional(model)
+            base = OPTIONAL_PROVIDERS[provider]["base_url"].format(account=s.cloudflare_account_id)
+            return _build_openai_compat(provider, bare, optional_provider_key(provider, s), base, self.temperature)
         return _build_groq(model, s.groq_api_key, self.temperature)
+
+    @staticmethod
+    def _note_failure(model: str, exc: Exception) -> None:
+        cool_down(model, failure_kind(exc))
 
     def _can_fall_back(self, index: int, model: str, exc: Exception) -> bool:
         # The model the user picked falls back only on a quota / limit / outage error; Auto picks on any error.
@@ -539,6 +748,7 @@ class RoutedLLM(Runnable):
             try:
                 result = self._model(model, provider).invoke(input, config, **kwargs)
             except Exception as exc:
+                self._note_failure(model, exc)
                 last = index == len(models) - 1
                 if last or not self._can_fall_back(index, model, exc):
                     failures.append((model, exc))
@@ -547,6 +757,7 @@ class RoutedLLM(Runnable):
                 logger.warning("LLM %s failed (%s): %s", model, failure_kind(exc) or type(exc).__name__, str(exc)[:200])
                 failures.append((model, exc))
                 continue
+            clear_cooldown(model)
             self._record(model, index, reason, failures)
             return result
         raise LLMConfigError("No model was tried.")  # pragma: no cover - plan() never returns an empty list
@@ -560,9 +771,11 @@ class RoutedLLM(Runnable):
                 for chunk in self._model(model, provider).stream(input, config, **kwargs):
                     if not started:
                         started = True
+                        clear_cooldown(model)
                         self._record(model, index, reason, failures)
                     yield chunk
             except Exception as exc:
+                self._note_failure(model, exc)
                 if started:  # text was already shown: switching models now would mix two answers
                     raise
                 last = index == len(models) - 1
@@ -591,7 +804,7 @@ def get_llm(temperature: float = 0.0, model_override: Optional[str] = None, fast
     if task not in TASKS:
         raise ValueError(f"Unknown LLM task {task!r}; use one of {TASKS}.")
     s = get_settings()
-    if not (s.groq_api_key or s.google_api_key):
+    if not (s.groq_api_key or s.google_api_key or any(optional_provider_key(p, s) for p in OPTIONAL_PROVIDERS)):
         raise LLMConfigError(
             "No LLM API key configured. Add GROQ_API_KEY (free at https://console.groq.com/keys) "
             "or GOOGLE_API_KEY (free at https://aistudio.google.com/apikey) to your .env file."

@@ -793,12 +793,15 @@ body[data-ss-drawer="open"] .ss-drawer-toggle::before {{ transform: scaleX(-1); 
   .st-key-ask_wrap:has(.st-key-ask_depth) [data-testid="stChatInputTextArea"] {{
     padding-right: calc({_MODEL_ROOM} + {_DEPTH_ROOM} + {_TOUCH_EXTRA}) !important; }}
 
-  /* Home quick row (Assistant, VaaniSetu, Image Studio, ResumeGrill): a 2 x 2 grid of equal pills, each filling
-     its cell, in reading order; a project picker, when shown, takes the next cell. */
+  /* Home quick row (Assistant, VaaniSetu, Image Studio, ResumeGrill, AI Interviewer): the Assistant pill spans
+     the first row, then a 2 x 2 grid of equal link pills, each filling its cell, in reading order; a project
+     picker, when shown, takes the next cell. */
   .st-key-home_controls {{ display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: .5rem !important; align-items: center; }}
   .st-key-home_controls > * {{ width: auto !important; min-width: 0 !important; max-width: none !important;
     flex: none !important; }}
+  .st-key-home_controls > .st-key-assistant_box,
+  .st-key-home_controls > :has(> .st-key-assistant_box) {{ grid-column: 1 / -1; }}
   .st-key-home_controls .st-key-assistant_box {{ width: 100% !important; flex-wrap: nowrap !important; }}
   .st-key-home_controls .st-key-ask_assistant {{ flex: 1 1 0 !important; width: auto !important;
     min-width: 0 !important; }}
@@ -901,6 +904,13 @@ _THEME_WATCH = """<script>
     sync();
   }, 400);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => requestAnimationFrame(sync));
+  // The home hero's glow and starfield reach past the page on purpose; stMain hides that overflow (overflow-x:
+  // hidden), but a hidden overflow can still be scrolled by code (scroll-into-view, find in page, a text-selection
+  // drag), which would shift the whole page sideways with no way back. Snap it straight back.
+  document.addEventListener('scroll', (ev) => {
+    const el = ev.target;
+    if (el && el.dataset && el.dataset.testid === 'stMain' && el.scrollLeft) el.scrollLeft = 0;
+  }, true);
   // Tablets (768-1023px): the sidebar is an overlay drawer drawn by RESPONSIVE_CSS (Streamlit itself only makes it
   // one below 768px). This adds its toggle in the header's corner and a scrim behind it; body[data-ss-drawer] holds
   // the state (on body, not html: the theme's rules are nested inside html[data-ss-theme]), so reruns and page

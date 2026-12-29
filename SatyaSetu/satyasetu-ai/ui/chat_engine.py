@@ -202,11 +202,17 @@ def _sources_block(docs: List[Dict[str, Any]]) -> str:
 
 def build_messages(history: List[Dict[str, str]], message: str, *, instructions: str = "",
                    docs: Optional[List[Dict[str, Any]]] = None, attachments: Optional[Dict[str, str]] = None) -> list:
+    from src.memory import compress_turns
+
     system = ASSISTANT_SYSTEM.format(today=datetime.now().strftime("%A, %d %B %Y"))
     if instructions:
         system += "\n\nAdditional instructions:\n" + instructions
+    # Long chats: older turns go as one short extractive summary (no extra call), the newest stay verbatim.
+    summary, recent = compress_turns(history)
+    if summary:
+        system += "\n\n" + summary
     out: list = [SystemMessage(content=system)]
-    for turn in history[-MAX_HISTORY_MESSAGES // 2:]:
+    for turn in recent[-MAX_HISTORY_MESSAGES // 2:]:
         out.append(HumanMessage(content=turn["question"][:4000]))
         out.append(AIMessage(content=turn["answer"][:4000]))
     user = message
@@ -247,9 +253,26 @@ def stream_reply(messages: list, *, model: Optional[str] = None, usage: Optional
 def _stream_counted(llm: Any, messages: list, usage: Optional[Dict[str, Any]]) -> Iterator[str]:
     total = None
     produced = []
-    for chunk in llm.stream(messages):
-        total = chunk if total is None else total + chunk
-        text = _text(chunk)
+    try:
+        for chunk in llm.stream(messages):
+            total = chunk if total is None else total + chunk
+            text = _text(chunk)
+            if text:
+                produced.append(text)
+                yield text
+    except Exception as exc:
+        from src.config import LLMConfigError, failure_kind
+
+        # Text already shown: never splice a second answer onto it. A quota / outage error already went through
+        # the whole chain, and a missing key can't be fixed by retrying: raise those as they are.
+        if produced or isinstance(exc, LLMConfigError) or failure_kind(exc) is not None:
+            raise
+        # Graceful non-streaming fallback: a provider whose streaming broke before the first token often still
+        # answers a plain request (the router tries the whole chain again, cooled-down models last).
+        logger.warning("Streaming failed before the first token (%s); retrying without streaming.",
+                       exc.__class__.__name__)
+        total = llm.invoke(messages)
+        text = _text(total)
         if text:
             produced.append(text)
             yield text

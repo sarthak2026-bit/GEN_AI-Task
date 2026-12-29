@@ -9,7 +9,8 @@ import chat_engine
 import satya_ui as ui
 from src import db
 from src.cache import redis_layer
-from src.config import llm_status, qdrant_describe, qdrant_is_remote
+from src.config import (cooldown_status, get_settings, llm_status, optional_provider_status, qdrant_describe,
+                        qdrant_is_remote, short_model)
 from src.storage import object_store
 
 st.title("Plugins", anchor=False)
@@ -92,3 +93,38 @@ for icon, name, description, ready, needs in rows:
         st.caption(description)
         if name == "Single sign-on" and sso_state == "incomplete":
             st.caption(f":material/warning: {sso_issue}")
+
+st.subheader("Free model providers", anchor=False)
+st.caption("Requests try these in order and skip any provider that is rate-limited or down for a short cool-down. "
+           "Optional providers join the fallback chain only when their free key is set; keys are never shown here.")
+settings = get_settings()
+cooling = cooldown_status()
+providers = [
+    (":material/bolt:", "Groq", "Main free models (GPT-OSS 120B / 20B, Qwen) and Whisper speech-to-text.",
+     status["groq_ready"], "GROQ_API_KEY", False),
+    (":material/auto_awesome:", "Google Gemini",
+     "Translation, long context and fallback (Flash-Lite, Helium"
+     + (f", spare {settings.gemini_spare_model}" if settings.gemini_spare_model else "") + ").",
+     status["gemini_ready"], "GOOGLE_API_KEY", True),
+]
+for row in optional_provider_status(settings):
+    providers.append((":material/cloud:", row["label"], "Free fallback models: " + ", ".join(row["models"]) + ".",
+                      row["ready"], " + ".join(row["env"]), True))
+providers.append((":material/sort:", "Cohere reranker",
+                  "Re-orders document passages with Cohere Rerank on top of the local cross-encoder.",
+                  bool(settings.cohere_api_key), "COHERE_API_KEY", True))
+for icon, name, description, ready, env, optional in providers:
+    with st.container(border=True):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.markdown(f"{icon} **{name}**", width="content")
+            if ready:
+                st.badge("Ready", icon=":material/check_circle:", color="green")
+            elif optional:
+                st.badge("Not configured (optional)", icon=":material/info:", color="gray",
+                         help=f"Add {env} to the app's secrets to turn it on")
+            else:
+                st.badge("Not configured", icon=":material/warning:", color="orange", help=f"Add {env}")
+        st.caption(description)
+if cooling:
+    st.caption(":material/schedule: Cooling down now: " + ", ".join(
+        f"{short_model(m)} ({info['reason']}, {info['seconds_left']:.0f}s)" for m, info in cooling.items()))

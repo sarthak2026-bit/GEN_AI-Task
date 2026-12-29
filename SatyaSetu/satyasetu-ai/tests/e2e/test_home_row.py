@@ -1,6 +1,8 @@
-"""The Home quick-launch row: Assistant, VaaniSetu, Image Studio and ResumeGrill side by side, the same glass pill
-style for each link (size, surface, border, icon, font, hover, both themes), one balanced row on laptops and a clean
-wrap with full-size touch targets on tablets and phones. ResumeGrill opens /resume_grill.
+"""The Home quick-launch row: Assistant, VaaniSetu, Image Studio, ResumeGrill and AI Interviewer side by side, the
+same glass pill style for each link (size, surface, border, icon, font, hover, both themes), one balanced row on
+laptops (1024-1920 px) and a clean wrap with full-size touch targets on tablets and phones (the Assistant pill on
+its own row, then a 2 x 2 grid of links). ResumeGrill opens /resume_grill, AI Interviewer /ai_interviewer, and the
+sidebar lists AI Interviewer directly below ResumeGrill.
 
 The server and temp database come from conftest.py. Nothing here calls an LLM.
 """
@@ -17,10 +19,10 @@ from playwright.sync_api import Page, expect
 from test_responsive import assert_fits
 from test_ui import TIMEOUT, assert_model_in_box, assert_no_sideways_scroll, enter_guest, no_errors, settle
 
-LINKS = ["VaaniSetu", "Image Studio", "ResumeGrill"]
+LINKS = ["VaaniSetu", "Image Studio", "ResumeGrill", "AI Interviewer"]
 ROW = ".st-key-home_controls"
 
-# The row's 4 items (the Assistant pill, then each link) and the ask box's controls, as viewport rectangles.
+# The row's 5 items (the Assistant pill, then each link) and the ask box's controls, as viewport rectangles.
 GEOMETRY = """(links) => {
   const rect = e => { const r = e.getBoundingClientRect();
     return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height}; };
@@ -59,26 +61,34 @@ def link(page: Page, name: str):
 
 
 def assert_same_style(page: Page, where: str) -> None:
-    """ResumeGrill's pill looks exactly like Image Studio's, at rest and on hover."""
-    ref, new = link(page, "Image Studio"), link(page, "ResumeGrill")
-    rest = ref.evaluate(STYLE), new.evaluate(STYLE)
-    assert rest[0] == rest[1], f"{where}: ResumeGrill pill differs from Image Studio:\n{rest[0]}\n{rest[1]}"
-    hovered = []
-    for item in (ref, new):
-        item.hover()
-        page.wait_for_timeout(350)   # the hover transition is .18s
-        hovered.append(item.evaluate(STYLE))
-    page.mouse.move(0, 0)
-    assert hovered[0] == hovered[1], f"{where}: hover differs:\n{hovered[0]}\n{hovered[1]}"
-    assert hovered[1]["shadow"] != rest[1]["shadow"] or hovered[1]["bg"] != rest[1]["bg"], \
-        f"{where}: ResumeGrill pill has no hover effect"
+    """ResumeGrill's and AI Interviewer's pills look exactly like Image Studio's, at rest and on hover."""
+    for name in ("ResumeGrill", "AI Interviewer"):
+        ref, new = link(page, "Image Studio"), link(page, name)
+        rest = ref.evaluate(STYLE), new.evaluate(STYLE)
+        assert rest[0] == rest[1], f"{where}: {name} pill differs from Image Studio:\n{rest[0]}\n{rest[1]}"
+        hovered = []
+        for item in (ref, new):
+            # A link's help tooltip opens above it and fades out after the mouse leaves; on the wrapped grid the
+            # previous link's tooltip can still cover this one, so move away and wait until none is shown.
+            page.mouse.move(0, 0)
+            page.wait_for_function("![...document.querySelectorAll('[data-testid=stTooltipContent]')]"
+                                   ".some(t => t.getBoundingClientRect().width > 0)", timeout=5_000)
+            item.hover()
+            page.wait_for_timeout(350)   # the hover transition is .18s
+            hovered.append(item.evaluate(STYLE))
+        page.mouse.move(0, 0)
+        assert hovered[0] == hovered[1], f"{where}: {name} hover differs:\n{hovered[0]}\n{hovered[1]}"
+        assert hovered[1]["shadow"] != rest[1]["shadow"] or hovered[1]["bg"] != rest[1]["bg"], \
+            f"{where}: {name} pill has no hover effect"
 
 
-WIDE = [({"width": 1366, "height": 768}, "dark"), ({"width": 1440, "height": 900}, "light"),
-        ({"width": 1366, "height": 768}, "light")]
+WIDE = [({"width": 1024, "height": 768}, "dark"), ({"width": 1366, "height": 768}, "dark"),
+        ({"width": 1440, "height": 900}, "light"), ({"width": 1366, "height": 768}, "light"),
+        ({"width": 1920, "height": 1080}, "light")]
 
 
-@pytest.mark.parametrize("viewport,theme", WIDE, ids=["1366-dark", "1440-light", "1366-light"])
+@pytest.mark.parametrize("viewport,theme", WIDE, ids=["1024-dark", "1366-dark", "1440-light", "1366-light",
+                                                      "1920-light"])
 def test_home_row_one_line_on_laptops(page: Page, app_server: str, shots: Path, console_errors: List[str],
                                       viewport, theme) -> None:
     page.set_viewport_size(viewport)
@@ -93,7 +103,7 @@ def test_home_row_one_line_on_laptops(page: Page, app_server: str, shots: Path, 
     mids = [(i["top"] + i["bottom"]) / 2 for i in items]
     assert max(mids) - min(mids) <= 2, f"not one aligned row: {items}"
     # The links are one size (in the light theme they are flat links beside the bordered Assistant switch, as
-    # VaaniSetu and Image Studio always were; in the dark theme all four are equal glass pills).
+    # VaaniSetu and Image Studio always were; in the dark theme all five are equal glass pills).
     heights = [i["height"] for i in items[1:]] + ([items[0]["height"]] if theme == "dark" else [])
     assert max(heights) - min(heights) <= 2, f"pills differ in height: {items}"
     gaps = [b["left"] - a["right"] for a, b in zip(sorted(items, key=lambda i: i["left"]),
@@ -105,13 +115,19 @@ def test_home_row_one_line_on_laptops(page: Page, app_server: str, shots: Path, 
         for box in g["ask"]:
             assert not overlap(item, box), f"{item['name']} overlaps the ask box: {item} / {box}"
     assert_same_style(page, f"{viewport['width']} {theme}")
-    assert_model_in_box(page, "home row with ResumeGrill", depth=True)
+    assert_model_in_box(page, "home row with ResumeGrill and AI Interviewer", depth=True)
     assert_no_sideways_scroll(page)
 
-    link(page, "ResumeGrill").click()
-    page.wait_for_url(re.compile(r"/resume_grill(\?|$)"), timeout=TIMEOUT)
-    settle(page)
-    expect(page.get_by_role("tab", name="Templates", exact=True)).to_be_visible()
+    target = "ResumeGrill" if viewport["width"] != 1920 else "AI Interviewer"
+    link(page, target).click()
+    if target == "ResumeGrill":
+        page.wait_for_url(re.compile(r"/resume_grill(\?|$)"), timeout=TIMEOUT)
+        settle(page)
+        expect(page.get_by_role("tab", name="Templates", exact=True)).to_be_visible()
+    else:
+        page.wait_for_url(re.compile(r"/ai_interviewer(\?|$)"), timeout=TIMEOUT)
+        settle(page)
+        expect(page.locator("[data-testid='stMain'] h1").filter(has_text="AI Interviewer").first).to_be_visible()
     no_errors(console_errors)
 
 
@@ -142,17 +158,18 @@ def test_home_row_wraps_on_tablets_and_phones(page: Page, app_server: str, shots
     for mid in rows:
         if not lines or mid - lines[-1] > 4:
             lines.append(mid)
-    if viewport["width"] < 1024:   # phones and tablets: a clean 2 x 2 grid of equal pills
-        assert len(lines) == 2, f"expected 2 rows of 2, got {len(lines)} rows: {items}"
-        widths = [i["width"] for i in items]
-        assert max(widths) - min(widths) <= 2, f"pills in the grid differ in width: {widths}"
-        columns: List[float] = []   # left edges, within 2px
-        for left in sorted(i["left"] for i in items):
-            if not columns or left - columns[-1] > 2:
-                columns.append(left)
-        assert len(columns) == 2, f"expected 2 aligned columns, got lefts {columns}"
-    else:
-        assert len(lines) <= 2, f"too many rows on a tablet: {items}"
+    # Phones and tablets: the Assistant pill fills the first row, then a clean 2 x 2 grid of equal link pills.
+    assert len(lines) == 3, f"expected Assistant + 2 rows of 2, got {len(lines)} rows: {items}"
+    assistant, links = items[0], items[1:]
+    widths = [i["width"] for i in links]
+    assert max(widths) - min(widths) <= 2, f"pills in the grid differ in width: {widths}"
+    assert assistant["width"] >= 2 * min(widths), f"the Assistant pill does not span the row: {items}"
+    assert assistant["bottom"] <= min(i["top"] for i in links) + 1, f"the Assistant pill is not on its own row: {items}"
+    columns: List[float] = []   # left edges, within 2px
+    for left in sorted(i["left"] for i in links):
+        if not columns or left - columns[-1] > 2:
+            columns.append(left)
+    assert len(columns) == 2, f"expected 2 aligned columns, got lefts {columns}"
     order = [i["name"] for i in sorted(items, key=lambda i: (round((i["top"] + i["bottom"]) / 8), i["left"]))]
     assert order == ["Assistant", *LINKS], f"reading order is {order}"
     # The Assistant pill keeps its tools arrow inside it, on the same line.
@@ -164,9 +181,24 @@ def test_home_row_wraps_on_tablets_and_phones(page: Page, app_server: str, shots
     assert_fits(page, f"home row {viewport['width']}")   # the whole page: nothing off screen, 40px targets
     assert_model_in_box(page, "home row on a narrow screen", depth=True)
 
-    link(page, "ResumeGrill").click()
-    page.wait_for_url(re.compile(r"/resume_grill(\?|$)"), timeout=TIMEOUT)
+    link(page, "AI Interviewer").click()
+    page.wait_for_url(re.compile(r"/ai_interviewer(\?|$)"), timeout=TIMEOUT)
     settle(page)
-    expect(page.get_by_role("tab", name="Templates", exact=True)).to_be_visible()
+    expect(page.locator("[data-testid='stMain'] h1").filter(has_text="AI Interviewer").first).to_be_visible()
     assert_no_sideways_scroll(page)
+    no_errors(console_errors)
+
+
+def test_sidebar_lists_ai_interviewer_below_resume_grill(page: Page, app_server: str,
+                                                          console_errors: List[str]) -> None:
+    enter_guest(page, app_server)
+    labels = page.locator("[data-testid='stSidebar'] a[data-testid='stPageLink-NavLink']").filter(
+        visible=True).all_inner_texts()
+    names = [t.strip().splitlines()[-1].strip() for t in labels if t.strip()]   # the icon's ligature comes first
+    assert "ResumeGrill" in names and "AI Interviewer" in names, names
+    assert names.index("AI Interviewer") == names.index("ResumeGrill") + 1, f"sidebar order: {names}"
+    page.locator("[data-testid='stSidebar'] a[data-testid='stPageLink-NavLink'][href='ai_interviewer']").first.click()
+    page.wait_for_url(re.compile(r"/ai_interviewer(\?|$)"), timeout=TIMEOUT)
+    settle(page)
+    expect(page.locator("[data-testid='stMain'] h1").filter(has_text="AI Interviewer").first).to_be_visible()
     no_errors(console_errors)

@@ -382,6 +382,7 @@ def grill_built_resume() -> None:
     stop_job()
     ss.rg_job = None
     ss.rg_incoming = {"text": resume_to_text(resume, style_from_state()), "name": resume.name}
+    ss.rg_last_resume = dict(ss.rg_incoming)
     ss.rg_tab = GRILL
     ss.rg_gtab = QUESTIONS
     view_switched()
@@ -984,7 +985,15 @@ def use_other_resume() -> None:
 
 
 def resume_source() -> str:
-    """The resume text to grill, or "" (with the reason shown)."""
+    """The resume text to grill, or "" (with the reason shown). The last usable one is also kept in
+    `ss.rg_last_resume` (session only), so the AI Interviewer can offer "Use My ResumeGrill Resume"."""
+    text = _resume_source()
+    if len(clean(text)) >= parser.MIN_CHARS:
+        ss.rg_last_resume = {"text": text, "name": (ss.get("rg_incoming") or {}).get("name", "")}
+    return text
+
+
+def _resume_source() -> str:
     incoming = ss.get("rg_incoming")
     if incoming:
         with st.container(border=True, key="rg_incoming_box"):

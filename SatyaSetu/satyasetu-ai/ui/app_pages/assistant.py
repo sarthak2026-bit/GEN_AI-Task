@@ -203,6 +203,10 @@ def controls(show_project: bool) -> tuple:
             st.page_link("app_pages/resume_grill.py", label="**ResumeGrill**", icon=":material/local_fire_department:",
                          help="Build an ATS-friendly resume from 50 templates, then practise the interview "
                               "questions it will bring")
+            st.page_link("app_pages/ai_interviewer.py", label="**AI Interviewer**",
+                         icon=":material/record_voice_over:",
+                         help="An adaptive mock interview from your resume, with voice, live text and a report "
+                              "out of 100%")
         if show_project and projects:
             st.session_state.space_picker = st.session_state.active_space or NO_PROJECT
             st.selectbox(

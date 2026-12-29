@@ -53,7 +53,10 @@ LAYOUT = """([minTap, minText]) => {
   const name = e => (e.innerText || e.getAttribute('aria-label') || e.dataset.testid || e.tagName).trim()
     .replace(/\\s+/g, ' ').slice(0, 40);
   const all = [...document.querySelectorAll('body *')].filter(e => !e.closest('[data-testid=stSidebar]') && shown(e));
-  const off = all.filter(e => !inScroller(e) && !e.closest('[data-testid=stToast]') && (() => {
+  // st.progress draws its fill as a full-width bar slid left (translateX) inside a track with overflow: hidden, so
+  // the part outside the track is clipped and never on screen (the AI Interviewer report has several).
+  const off = all.filter(e => !inScroller(e) && !e.closest('[data-testid=stToast]') &&
+                              !e.closest('[data-testid=stProgressBarTrack]') && (() => {
     const r = e.getBoundingClientRect(); return r.right > vw + 1 || r.left < -1; })());
   const offscreen = off.filter(e => !off.includes(e.parentElement)).map(e => {
     const r = e.getBoundingClientRect(); return `${name(e)} [${Math.round(r.left)}..${Math.round(r.right)}]`; });
@@ -129,6 +132,7 @@ def open_profile(page: Page) -> None:
 
 # Top-level tabs of each page (clicked one by one; each gets the layout checks).
 PAGES = [("voice", "VaaniSetu"), ("image_studio", "Image Studio"), ("resume_grill", "ResumeGrill"),
+         ("ai_interviewer", "AI Interviewer"),
          ("automations", "Automations"), ("artifacts", "Artifacts"), ("plugins", "Plugins"),
          ("teammates", "Teammates"), ("library", "Library"), ("profile", "Profile"), ("usage", "Usage"),
          ("knowledge_base", "Knowledge base"), ("observability", "Observability")]
@@ -172,19 +176,23 @@ def check_home(page: Page, w: int, where: str) -> List[str]:
         except AssertionError as exc:
             out.append(str(exc))
     box.fill("")
-    # Quick row: one aligned row on laptops, a 2 x 2 grid of equal pills on tablets and phones.
+    # Quick row: one aligned row on laptops; on tablets and phones the Assistant pill fills the first row, then a
+    # 2 x 2 grid of equal link pills.
     items = page.evaluate(QUICK_ROW)
-    lines = sorted({i["mid"] // 4 for i in items})
-    if len(items) != 4:
+    if len(items) != 5:
         out.append(f"{where}: quick row shows {len(items)} items: {items}")
     elif w >= DRAWER_BELOW:
         if max(i["mid"] for i in items) - min(i["mid"] for i in items) > 4:
             out.append(f"{where}: quick row is not one aligned row on a laptop: {items}")
     else:
-        lefts = sorted({i["left"] for i in items})
-        widths = [i["width"] for i in items]
+        links = items[1:]
+        lines = sorted({i["mid"] // 4 for i in links})
+        lefts = sorted({i["left"] for i in links})
+        widths = [i["width"] for i in links]
         if len(lines) != 2 or len(lefts) != 2 or max(widths) - min(widths) > 2 or min(i["height"] for i in items) < 40:
-            out.append(f"{where}: quick row is not a 2 x 2 grid of equal 40px pills: {items}")
+            out.append(f"{where}: quick row links are not a 2 x 2 grid of equal 40px pills: {items}")
+        if items[0]["mid"] >= min(i["mid"] for i in links) or items[0]["width"] < 2 * min(widths):
+            out.append(f"{where}: the Assistant pill does not fill the first row of the quick row: {items}")
     for sel in ("[data-testid=stChatInputSubmitButton]", "[data-testid=stChatInputMicButton]"):
         if not visible(page, sel).is_visible():
             out.append(f"{where}: {sel} is not visible")

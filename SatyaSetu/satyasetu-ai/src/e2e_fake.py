@@ -1,7 +1,12 @@
 """Offline stand-in for every chat model, used ONLY by the Playwright E2E suite (tests/e2e).
 
-It lets the browser tests ask real questions (chat, VaaniSetu) and watch real answers render and stream, with
-no network call and no API quota. It switches on only when BOTH hold:
+It lets the browser tests ask real questions (chat, VaaniSetu, ResumeGrill, AI Interviewer) and watch real answers
+render and STREAM word by word (true token streaming through st.write_stream), with no network call and no API quota.
+Conversation memory compression (src/memory.py) is deterministic and needs no fake. AI Interviewer turns get a
+question in the chosen language and script, a JSON score steered by the answer's length (`interview_score`, so the
+difficulty ladder can be tested) and a closing JSON report; the camera monitor reports "not recorded" in a headless
+browser and TTS returns no audio, so no real camera, microphone or speaker is needed. It switches on only when BOTH
+hold:
   * SATYASETU_E2E_FAKE_LLM=1, and
   * DATABASE_URL is a temp E2E SQLite file (sqlite:///...satyasetu_e2e_...), the same guard as tests/e2e/seed_db.py,
 so a deployed app (Supabase / Postgres, or the normal library/satyasetu.db) can never use it, even by mistake.
@@ -143,12 +148,72 @@ def resume_grill_reply(messages: List[BaseMessage]) -> Optional[str]:
     return None
 
 
+def _field(text: str, name: str, default: str = "") -> str:
+    found = re.search(rf"^{name}:\s*(.+)$", text, flags=re.M)
+    return found.group(1).strip() if found else default
+
+
+def interview_score(answer: str) -> float:
+    """The fake evaluator's score, so tests can steer the difficulty ladder: a detailed answer (35+ words, or one
+    that talks about a trade-off) scores 8.6 (level up), a medium one (10+ words) 6.0 (hold), a short one 3.0 (down)."""
+    words = len(re.findall(r"\w+", answer))
+    if words >= 35 or "trade-off" in answer.lower():
+        return 8.6
+    if words >= 10:
+        return 6.0
+    return 3.0
+
+
+def interviewer_reply(messages: List[BaseMessage]) -> Optional[str]:
+    """AI Interviewer calls (src/ai_interviewer/engine.py), recognised by the AIINTERVIEWER_* markers: a question in
+    the requested language and script that names a real resume term, a JSON evaluation, or the closing JSON report.
+    None for any other call."""
+    system = next((str(m.content) for m in messages if getattr(m, "type", "") == "system"), "")
+    user = _first_human(messages)
+    if "AIINTERVIEWER_QUESTION" in system:
+        level, section = _field(user, "LEVEL", "1"), _field(user, "SECTION", "Skills")
+        number, language = _field(user, "QUESTION_NUMBER", "1"), _field(user, "LANGUAGE_NAME", "English")
+        term = _resume_terms(user.split("Resume (redacted):", 1)[-1])[0]
+        if language == "Hinglish":
+            return f"E2E fake L{level} {section} sawal {number}: Aapne {term} ka use kaise kiya, aur kyun chuna?"
+        if language == "Bengali":
+            return f"প্রশ্ন {number}, স্তর {level}: আপনি {term} কীভাবে ব্যবহার করেছেন এবং কেন বেছে নিয়েছেন?"
+        if language in ("Hindi", "Marathi", "Bhojpuri", "Maithili"):
+            return f"प्रश्न {number}, स्तर {level}: आपने अपने प्रोजेक्ट में {term} का उपयोग कैसे किया और इसे क्यों चुना?"
+        return (f"E2E fake L{level} {section} question {number}: how did you use {term} in your work, and why did "
+                "you choose it?")
+    if "AIINTERVIEWER_EVAL" in system:
+        answer = user.split("CANDIDATE ANSWER", 1)[-1].split("<<<", 1)[-1].rsplit(">>>", 1)[0]
+        score = interview_score(answer)
+        term = _resume_terms(user.split("Resume (redacted):", 1)[-1])[0]
+        return json.dumps({
+            "score": score, "correctness": score, "depth": max(0.0, score - 0.5), "relevance": score,
+            "clarity": min(10.0, score + 0.4), "problem_solving": score,
+            "well": f"E2E fake: you named {term} and stayed on the question." if score >= 4.5 else "",
+            "missing": "E2E fake: add the concrete steps and the result.",
+            "ideal_answer": f"I used {term} to build the core of my project. First I explain the problem, then my "
+                            "approach and why I chose it, and finally the result and what I would improve."})
+    if "AIINTERVIEWER_REPORT" in system:
+        return json.dumps({
+            "summary": "E2E fake summary: solid basics with room to add specifics from your own projects.",
+            "strengths": ["E2E fake strength 1: clear project walkthrough.", "E2E fake strength 2: honest answers.",
+                          "E2E fake strength 3: stayed calm on harder follow-ups."],
+            "improvements": ["E2E fake improvement 1: add your real results.",
+                             "E2E fake improvement 2: structure answers as context, approach, result.",
+                             "E2E fake improvement 3: practise the weakest section again."]})
+    return None
+
+
 def reply_text(messages: List[BaseMessage]) -> str:
     """A deterministic reply to the last user message: one line if it asks for "short", else several paragraphs
-    (long enough to run past the fold on a laptop and a phone). ResumeGrill calls get their own JSON."""
+    (long enough to run past the fold on a laptop and a phone). ResumeGrill and AI Interviewer calls get their own
+    replies."""
     grill = resume_grill_reply(messages)
     if grill is not None:
         return grill
+    interview = interviewer_reply(messages)
+    if interview is not None:
+        return interview
     question = next((str(m.content) for m in reversed(messages) if getattr(m, "type", "") == "human"), "")
     # The question is the message's first line; context the app adds (sources, files) follows it.
     question = " ".join(next((line for line in question.splitlines() if line.strip()), "").split())[:80]

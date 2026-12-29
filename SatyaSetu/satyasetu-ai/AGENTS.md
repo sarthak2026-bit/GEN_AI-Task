@@ -37,10 +37,13 @@ the indexer or the benchmark.
 
 | File | What it holds |
 |---|---|
-| `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), model catalog, embedder / reranker / Qdrant singletons |
-| `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys (no network) |
+| `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), the optional OpenAI-compatible providers (`OPTIONAL_PROVIDERS`), the circuit breaker (`cool_down` / `cooling`), the coding detector (`looks_like_code`), model catalog, embedder / reranker / Qdrant singletons |
+| `src/memory.py` | Conversation memory compression: `compress_turns()` folds the turns older than the newest 6 into one short extractive summary once a chat has more than 8 (no LLM call). Used by the Assistant, the Grill Assistant and the AI Interviewer |
+| `src/retrieval/cohere_rerank.py` | Optional Cohere Rerank (`COHERE_API_KEY`), applied on top of the local cross-encoder; 4 s timeout, any failure keeps the local order |
+| `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys, optional-provider gating, the circuit breaker, the coding detector ("Class XII (CBSE)" is not code) and memory compression (no network) |
+| `src/ai_interviewer/` | AI Interviewer backend: `schema.py` (config, turns, session, sections, lengths, ladder thresholds), `engine.py` (redaction, question plan, L1-5 ladder, streamed questions, silent scoring, closing feedback), `metrics.py` (fillers in English / Hinglish / Hindi, words per minute, camera score, weights that always sum to 100 %, scorecard), `report_pdf.py` (PDF with fpdf2 core fonts, and Markdown). Page: `ui/app_pages/ai_interviewer.py`; browser-only camera monitor: `ui/interview_camera.py` (CCv2). Tests: `tests/test_ai_interviewer.py`, `tests/e2e/test_ai_interviewer.py` |
 | `tests/test_answer_routing.py` | Unit tests for 3-tier answer routing through the real graph (fake LLM / retriever / DuckDuckGo): verified KB answers, General AI, web failure hand-off, "not in your documents", cache rules |
-| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (every page at 360-1920 px, phones, tablet drawer), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py` |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (every page at 360-1920 px, phones, tablet drawer), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py`, `test_ai_interviewer.py` |
 | `src/e2e_fake.py` | Offline fake chat model for the E2E suite only (on only with `SATYASETU_E2E_FAKE_LLM=1` **and** a temp `satyasetu_e2e_` SQLite DB); web search returns nothing while it is on |
 | `ui/glass_theme.py` → `_TURN_SCROLL` | Smart auto-scroll for new turns in chat and VaaniSetu. Each user turn is wrapped in `satya_ui.turn_anchor()` (`.st-key-ssq_<group>_<id>`, `ssnew_` in the run that adds it). Keep `tests/test_page_script.py` passing: `st.html` drops a script silently if it contains `<` before a letter, `/` or `!` |
 | `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
@@ -70,6 +73,9 @@ All defaults live in `src/config.py` → `get_settings()` and can be overridden 
 | **Translation / regional voice, fallback** | `gemini-3.5-flash-lite` | Google AI Studio | `GEMINI_MODEL`, `GOOGLE_API_KEY` | Generous free quota; first choice for translation, backup everywhere else |
 | **Long context / coding / Deep Research** | `gemini-helium` | Google AI Studio | `GEMINI_LONG_MODEL` | 1M-token context, free tier |
 | **Translation backup** | `qwen/qwen3.8-27b` | Groq | `QWEN_MODEL` (`""` = skip) | Strong multilingual model |
+| **Spare Gemini** (end of the RAG and long chains) | `gemini-4-hydrogen` | Google AI Studio | `GEMINI_SPARE_MODEL` (`""` = skip) | Free, 1M context, a separate quota from `gemini-helium` |
+| **Optional free fallbacks** (only when the key is set) | Cloudflare Workers AI `@cf/google/gemma-4-26b-a4b-it`, `@cf/qwen/qwen3.8-27b`, `@cf/openai/gpt-oss-120b`; SambaNova `gemma-4-31B-it`, `gpt-oss-120b`; OpenRouter `google/gemma-4-31b-it:free`, `nvidia/nemotron-3-ultra-550b-a55b:free` | OpenAI-compatible (`langchain-openai`) | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, `SAMBANOVA_API_KEY`, `OPENROUTER_API_KEY` | Last-resort extra quota; appended after the built-in chain (section 3a). Shown on the Plugins page as Ready / Not configured (optional) |
+| **Optional reranker** | Cohere `rerank-v3.5` | Cohere | `COHERE_API_KEY` | Re-orders the top passages on top of the local cross-encoder; off by default |
 | **Long-context threshold** | `12000` characters | – | `LONG_CONTEXT_CHARS` | Standard questions above this move to the long-context chain |
 | **Preferred provider** | `groq` | – | `LLM_PROVIDER` (`groq`\|`gemini`) | `gemini` moves Google models to the front of every chain |
 | **RAGAS judge** | `openai/gpt-oss-20b` | Groq | `EVAL_LLM_MODEL` | Many calls per benchmark → needs the high-quota model |
@@ -107,7 +113,7 @@ Checked on the providers' own pages: [Groq models](https://console.groq.com/docs
 [Gemini pricing](https://aistudio.google.com/docs/pricing), [Gemini rate limits](https://aistudio.google.com/docs/rate-limits),
 [OpenRouter limits](https://openrouter.ai/docs/api-reference/limits).
 **Free tiers change often. Re-check these pages before you depend on any row below.**
-None of these models is wired into the app yet. To add one, follow section 6 and add it to `MODEL_CATALOG`.
+None of these models is wired into the app yet, except `gemini-4-hydrogen` (the spare at the end of the RAG and long chains, section 3a) and OpenRouter `:free` (an optional fallback, only with `OPENROUTER_API_KEY`). To add one, follow section 6 and add it to `MODEL_CATALOG`.
 
 ### Free and useful for this project
 
@@ -202,7 +208,7 @@ If the LLM router fails, `heuristic_route()` (keywords) picks the tier. Tests: `
 | `retrieve` | `retrieve` | Hybrid search: Qdrant dense + BM25 → RRF (top 12) → cross-encoder (top 4) | no LLM |
 | `grade_documents` | `grade_documents` | One batch call grading all passages for relevance | `fast` |
 | `rewrite_query` | `rewrite_query` | Rewrites the query when nothing relevant was found (max `MAX_RETRIES`=2) | `fast` |
-| `web_search` | `web_search` | DuckDuckGo evidence for live questions; 0 results / error / rate limit → `direct_answer` with a notice | no LLM |
+| `web_search` | `web_search` | DuckDuckGo evidence for live questions, capped at `WEB_TIMEOUT_S` = 3.5 s; 0 results / error / rate limit / timeout → `direct_answer` with a notice | no LLM |
 | `web_augment` | `web_augment` | Adds trusted web sources in Deep mode | no LLM |
 | `generate` | `generate` | Writes the answer with numbered `[n]` citations | `rag` (`long` in Deep Research, or by itself for long input) |
 | `hallucination_check` | `check_hallucination` | Groundedness + answer relevance check | `rag` (`long` by itself for long evidence) |
@@ -223,13 +229,32 @@ error) moves the call to the next model. Nothing crashes for the user unless eve
 |---|---|---|
 | `TASK_FAST` | Routing, document grading, query rewrite, memory, planning, follow-ups, JSON checks, image prompt enhancer | `gpt-oss-20b` → `gemini-3.5-flash-lite` → `gemini-helium` |
 | `TASK_TRANSLATE` | Live Translator, Translator "translate & answer" into a regional language, VaaniSetu replies in Hindi / Hinglish / Bhojpuri / Maithili / Bengali / Marathi, script rewrites, English search-query translation | `gemini-3.5-flash-lite` → `qwen/qwen3.8-27b` (if `QWEN_MODEL` set) → `gemini-helium` → `gpt-oss-120b` |
-| `TASK_RAG` (default) | Standard RAG answers, verification, Assistant chat, English voice replies, automations | `gpt-oss-120b` → `gemini-helium` → `gemini-3.5-flash-lite` |
-| `TASK_LONG` | Input over `LONG_CONTEXT_CHARS` (12,000) chars, 2+ attached files, coding requests, Deep Research `generate` | `gemini-helium` (1M context) → `gpt-oss-120b` → `gemini-3.5-flash-lite` |
+| `TASK_RAG` (default) | Standard RAG answers, verification, Assistant chat, English voice replies, automations, AI Interviewer questions in English | `gpt-oss-120b` → `gemini-helium` → `gemini-3.5-flash-lite` → `gemini-4-hydrogen` |
+| `TASK_LONG` | Input over `LONG_CONTEXT_CHARS` (12,000) chars, 2+ attached files, coding requests, Deep Research `generate` | `gemini-helium` (1M context) → `gpt-oss-120b` → `gemini-3.5-flash-lite` → `gemini-4-hydrogen` |
+
+**Optional providers.** Each provider in `OPTIONAL_PROVIDERS` whose key is set is appended to the end of every chain
+with its own model for that task (ids like `cloudflare:@cf/openai/gpt-oss-120b`, shown in notes as
+`gpt-oss-120b@cloudflare`). Unconfigured providers never appear in a plan or a note. A template placeholder value
+(`your-...`, `replace-...`) counts as not set.
+
+**Circuit breaker.** A model that fails with a quota / outage error is cooled down (`COOLDOWN_SECONDS`: rate-limited
+45 s, token quota 90 s, overloaded / timed out / unreachable 30 s, model unavailable 10 min). While it cools down,
+later calls move it to the **end** of their plan (a last resort, never dropped) and the note says
+`skipped gpt-oss-120b (cooling down: rate-limited)`; a success clears it. Process-wide and in memory only.
+
+**Streaming fallback.** The Assistant, the Grill Assistant and the AI Interviewer stream token by token. If a stream
+breaks before its first token with an error that is not a quota / outage error (e.g. a provider whose streaming
+endpoint is broken), the same request is retried once without streaming.
+
+**Memory compression.** Past 8 (question, answer) pairs, older turns are sent as one extractive summary
+(`src/memory.py`, first sentence of each, at most 1,800 chars) and the newest 6 in full: fewer tokens per call, so
+the free tokens-per-minute limits are reached later. The screen still shows the whole chat.
 
 `TASK_RAG` moves to `TASK_LONG` **by itself** per call (`classify_task`): long input, several `--- Attached file:`
-blocks, or code (code fences, tracebacks, `def` / `class` / `import` lines, "write / debug / fix / implement … code /
-script / function / regex / query / algorithm / Python / Java / SQL …"). Everyday words such as "class of employees"
-do not count as code. Other tasks keep
+blocks, or code (code fences, tracebacks, `def name(` / `class Name:` / `import x` / `from x import y` lines, "write /
+debug / fix / implement … code / script / function / regex / query / algorithm / Python / Java / SQL …"). Everyday and
+school words such as "class of employees", "import duties", "Class XII (CBSE)", "class 12" or "Class X" do not count as
+code (`looks_like_code`; a resume with "Class XII (CBSE)" once went to the long-context chain). Other tasks keep
 their chain. `LLM_PROVIDER=gemini` moves Google models to the front of every chain.
 
 **Manual picks.** A model chosen in the picker (or a teammate / automation / voice persona model) goes **first**,
@@ -269,6 +294,7 @@ page (Model fallbacks KPI, Fallbacks and Model routing columns in the activity l
 | **ResumeGrill bullet polish / summary** | `src/resume_grill/griller.py: polish_bullets, write_summary` | `TASK_FAST` chain; any new number not in the user's text is rejected |
 | **ResumeGrill interview grill** | `src/resume_grill/griller.py: analyse, new_job, run_round, add_more, start_worker` | `TASK_RAG` chain. Per section (Skills, Projects, Experience, Technical, HR): recommended 15 (light) to 25 (heavy) from a weightage score, user-adjustable 5-30, "+10 more" up to 60. Batches of at most `BATCH_SIZE` = 8 questions, one section per call, `CONCURRENCY` = 2 calls per round, an `ALREADY_ASKED` list and a rotating `FOCUS` per batch, near-duplicate filter across the whole grill, backoff retry (3 s, 8 s) after the chain itself fell back, bounded calls per section. Runs on a background thread (in-memory job only); the page polls it every second. Resume redacted first (no name / contacts); Experience gets 0 questions when the resume has no jobs, and Experience questions are dropped from other batches |
 | **ResumeGrill Grill Assistant** (chat) | `src/resume_grill/assistant.py`, prompt `RESUMEGRILL_CHAT_SYSTEM` | `TASK_RAG` chain for English, `TASK_TRANSLATE` for Hindi / Hinglish (detected from the message, reply in the same language). Streams through the router (fallback before the first chunk). Sends the redacted resume (max 9,000 chars), the numbered question list (max 5,000 chars), the full answers of up to 3 questions the message names ("Q3"), the last 6 turns and the message, all redacted. Mock interview turns end with "Score: N/10"; numbers found in no source are flagged under the reply. History lives in `session_state` only |
+| **AI Interviewer** (adaptive mock interview) | `src/ai_interviewer/engine.py`, prompts `INTERVIEWER_*` | Questions: `TASK_RAG` for English, `TASK_TRANSLATE` for the 6 Indian languages, streamed token by token (fallback before the first chunk, then one non-streaming retry) and rewritten once into the right script if needed. Each answer is scored silently on the `TASK_FAST` JSON chain (0-10 plus subscores); if every model fails, a transparent heuristic marks the score "estimated". Ladder L1-5: >= 7.5 up, 4.5-7.4 hold, < 4.5 down; starts at L1 (L2 for experienced). Plan: Warm-up, then Skills / Projects / Experience (skipped when the resume has none) / Technical / HR by weight, or only the targeted sections; 5 / 10 / 15 / open-ended. Closing feedback: `TASK_FAST` JSON, padded to exactly 3 strengths and 3 improvements. Resume and answers redacted (no name / contacts); everything in `session_state` only. Voice: edge-tts question audio (cached, in memory), Whisper answers via `voice_engine.listen` (quiet-mic boost). Camera monitor: browser-only (getUserMedia video + MediaPipe tasks-vision from jsDelivr, or the browser's FaceDetector, or a preview only); four percentages are sent once, at End. Scorecard weights 30/20/15/15/10/10 with the camera, the camera's 10 % shared proportionally without it (33.3/22.2/16.7/16.7/11.1), always 100.0 % |
 | **Image generator** | `src/tools/image_gen.py: generate_image` | FLUX.1-schnell → FLUX.1-dev → Pollinations |
 | **RAGAS judge** | `src/evaluation/benchmark.py` | `EVAL_LLM_MODEL` (Gemini if `LLM_PROVIDER=gemini`) |
 
@@ -351,7 +377,7 @@ python -m playwright install chromium     # the browser (~150 MB, stored outside
 **Run:**
 
 ```bash
-pytest tests/e2e                          # headless Chromium, ~30 min (87 tests)
+pytest tests/e2e                          # headless Chromium, ~20-30 min (99 tests)
 pytest tests/e2e -k vaanisetu             # just one area
 pytest tests/e2e --headed --slowmo 300    # watch it
 E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
@@ -399,12 +425,12 @@ Breakpoints (all in `RESPONSIVE_CSS`, `ui/glass_theme.py`): below **640 px** `st
 Streamlit's own sidebar drawer; **768-1023 px** the theme's tablet drawer (`.ss-drawer-toggle` in the header's corner
 + `.ss-drawer-scrim`, state in `body[data-ss-drawer]`, added by the page script, which also closes it after a page
 link, a session or a settings-menu link, on Escape and on a tap on the scrim); below **1024 px** touch targets
-≥ 40 px and the home quick row is a 2 x 2 grid; **1024-1279 px** Streamlit's 5rem wide-mode side padding is trimmed to
+≥ 40 px and the home quick row wraps (the Assistant pill on its own row, then a 2 x 2 grid of the four links); **1024-1279 px** Streamlit's 5rem wide-mode side padding is trimmed to
 2rem; from **1600 px** the content is capped at 1500 px and centred.
 
 | Test | Checks |
 |---|---|
-| `test_every_page_fits` ×14 | 360, 390, 768, 1024, 1366, 1440 and 1920 px, dark and light; sign-in plus every page a signed-in user can open (Ask, VaaniSetu, Image Studio, ResumeGrill, Automations, Artifacts, Plugins, Teammates, Library, Profile, Usage, Knowledge base, Observability) and each top-level tab: no sideways page scroll, nothing off the screen, touch targets ≥ 40 px below 1024 px (inline links in a sentence excepted), no text under 11 px (the ResumeGrill paper preview excepted); sidebar locked open from 1024 px, a closed drawer with a ≥ 40 px toggle below that **closes itself** after every link (Profile is opened from the settings menu); home top bar on one row just under the header and not covered; Ask pickers inside the box beside the mic (empty, typed, multi-line); quick row one aligned row from 1024 px, a 2 x 2 grid of equal 40 px pills below; KPI cards two to a row on phones, ≥ 3 on laptops; content ≤ 1500 px and centred on wide monitors |
+| `test_every_page_fits` ×14 | 360, 390, 768, 1024, 1366, 1440 and 1920 px, dark and light; sign-in plus every page a signed-in user can open (Ask, VaaniSetu, Image Studio, ResumeGrill, AI Interviewer, Automations, Artifacts, Plugins, Teammates, Library, Profile, Usage, Knowledge base, Observability) and each top-level tab: no sideways page scroll, nothing off the screen, touch targets ≥ 40 px below 1024 px (inline links in a sentence excepted), no text under 11 px (the ResumeGrill paper preview excepted); sidebar locked open from 1024 px, a closed drawer with a ≥ 40 px toggle below that **closes itself** after every link (Profile is opened from the settings menu); home top bar on one row just under the header and not covered; Ask pickers inside the box beside the mic (empty, typed, multi-line); quick row (5 items) one aligned row from 1024 px; below, the Assistant pill fills the first row and the four links form a 2 x 2 grid of equal 40 px pills; KPI cards two to a row on phones, ≥ 3 on laptops; content ≤ 1500 px and centred on wide monitors |
 | `test_phone_pages_fit` ×2 | 360×800 dark and 390×844 light, on sign-in, Ask, VaaniSetu hub, Live Translator (setup and live), Image Studio and Usage: no sideways page scroll, no element off the screen (own scroll areas such as tab strips and tables allowed), every touch target ≥ 40 px (chart/table toolbars, "?" help icons and a selectbox's inner chevron excepted). Also: full-width sign-in card; one-row home top bar; pickers beside the mic; compact one-row mode cards (≤ 90 px); stacked full-width translator pickers; Rocket Orb on screen; Usage KPIs in two columns; the drawer toggle is ≥ 40 px and the drawer **closes itself** after every page link |
 | `test_phone_drawer_closes_after_picking_a_session` | Opening "More" keeps the drawer open; opening a saved session from it closes it and leaves the page uncovered |
 | `test_tablet_drawer` ×2 | 820 dark, 768 light: the page is full width, the theme's toggle (not Streamlit's) with `aria-expanded` / `aria-label`; opens with a scrim that catches taps beside it; closes on Escape, on a scrim tap, after a session, a page link and the settings menu's Profile link; "More" keeps it open; at 1024 px the sidebar is locked open again, no toggle |
@@ -427,12 +453,24 @@ motion respected) until the run ends (`data-stale` elements gone) and the page i
 scroll key stops it. The VaaniSetu transcript boxes use `autoscroll=False` (Streamlit's stick-to-bottom pulled
 new questions out of view); the script shows their latest messages when a box first appears.
 
-**Home quick row (`tests/e2e/test_home_row.py`, 6 tests):**
+**Home quick row (`tests/e2e/test_home_row.py`, 9 tests):**
 
 | Test | Checks |
 |---|---|
-| `test_home_row_one_line_on_laptops` ×3 | 1366 dark, 1440 light, 1366 light: Assistant, Image Studio, ResumeGrill in that order on one aligned row, links the same height (and as tall as the Assistant pill in dark), even 0-16 px gaps, nothing clipped, no overlap with the ask box, the model picker still inside the box; ResumeGrill has exactly Image Studio's computed style at rest and on hover; the ResumeGrill link opens `/resume_grill` |
-| `test_home_row_wraps_on_tablets_and_phones` ×3 | 820 dark, 390 light, 360 dark: every item 40-48 px tall, no overlaps, reading order kept, the Assistant's tools arrow beside its switch; a 2 x 2 grid of equal columns (light mode: each link a white pill like the Assistant's) and `assert_fits`; the link opens `/resume_grill` |
+| `test_home_row_one_line_on_laptops` ×5 | 1024 dark, 1366 dark, 1440 light, 1366 light, 1920 light: Assistant, VaaniSetu, Image Studio, ResumeGrill, AI Interviewer in that order on one aligned row, links the same height (and as tall as the Assistant pill in dark), even 0-16 px gaps, nothing clipped, no overlap with the ask box, the model picker still inside the box; ResumeGrill and AI Interviewer have exactly Image Studio's computed style at rest and on hover; the ResumeGrill link opens `/resume_grill` (at 1920: AI Interviewer opens `/ai_interviewer`) |
+| `test_home_row_wraps_on_tablets_and_phones` ×3 | 820 dark, 390 light, 360 dark: every item 40-48 px tall, no overlaps, reading order kept, the Assistant's tools arrow beside its switch; the Assistant pill fills the first row, then a 2 x 2 grid of equal link columns (light mode: each link a white pill like the Assistant's) and `assert_fits`; the AI Interviewer link opens `/ai_interviewer` |
+| `test_sidebar_lists_ai_interviewer_below_resume_grill` | The sidebar link sits directly below ResumeGrill and opens `/ai_interviewer` |
+
+The hover checks first move the mouse away and wait until no help tooltip is shown: on the wrapped grid the previous
+link's tooltip can still cover the next pill.
+
+**AI Interviewer (`tests/e2e/test_ai_interviewer.py`, 9 tests, as a Guest; questions, scores and the report come from
+the offline fake, which scores an answer by length: 35+ words 8.6 (up), 10+ words 6.0 (hold), shorter 3.0 (down)):**
+
+| Test | Checks |
+|---|---|
+| `test_full_interview_flow` | Start disabled until a resume and a role are given; camera off by default with the privacy note; TXT upload; Quick (5 Qs); the HUD (Warm-up, "Difficulty: Level 1/5", "Question 1 / 5", "Camera: off"), End disabled before the first answer; the question shows no name or email; Skip and Repeat shown; three typed answers move the ladder L1 → L2 → L3 → L2 (HUD and the question's level agree); End Interview & Evaluate drops the unanswered question; the large "XX / 100%" score, "3 questions", trail L1 → L2 → L3, weights total 100 %, 5 bars with the camera off (33.3 %), "Not recorded", section scores, delivery snapshot, exactly 3 strengths and 3 improvements, one expander per answered turn; PDF (`%PDF`) and Markdown downloads (score, a 100.0 % total row, Q3, no name); Practice weak section again starts a new 5-question interview |
+| `test_ai_interviewer_fits` ×8 | 390, 768, 1366, 1920 in light and dark: setup, live (after one answer that holds the level) and report fit (`assert_fits` below 1024 px; no sideways scroll and nothing off screen above), report cards stacked on phones and side by side of equal height from 640 px; screenshots of each stage into the temp folder |
 
 **ResumeGrill (`tests/e2e/test_resume_grill.py`, 23 tests, as a Guest; grill and chat answered by the offline fake,
 which waits 0.4 s per grill batch on the E2E server so the live progress can be seen):**
@@ -474,6 +512,12 @@ Every test also fails on any **JS console error or uncaught page error**.
   deeper), never on `html`. Below 1024 px the sidebar is a drawer: `go_to()` opens it and checks that it closed
   itself (`drawer_go_to()`); `open_drawer()` / `drawer_toggle()` pick Streamlit's toggle below 768 px and the
   theme's from 768 to 1023 px. Add new pages to `PAGES` in `test_responsive.py` so the width matrix covers them.
+- Keep `st.chat_input` inside a keyed container in the page flow (as Ask, the Grill Assistant and the AI
+  Interviewer do), never at the top level of a page: a page-level chat input is docked, and Streamlit then wraps the
+  page in `stAppScrollToBottomContainer` instead of `stMain`, so every theme rule scoped to `stMain` (40 px touch
+  targets, the 1500 px cap, the sideways-overflow guard) and the smart auto-scroll stop applying.
+- `layout_problems` ignores the clipped part of an `st.progress` fill (it is a full-width bar slid left inside a
+  track with `overflow: hidden`).
 - `settle()` waits until no element is `data-stale="true"` (a run in progress). The "Running..." status widget
   never appears with `toolbarMode = "minimal"`, so don't wait on it alone.
 - Add a test with every new page or flow you build, and update the table above.

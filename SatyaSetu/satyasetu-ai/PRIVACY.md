@@ -1,6 +1,6 @@
 # SatyaSetu AI — Privacy Policy
 
-**Effective date:** 21 December 2026
+**Effective date:** 30 December 2026
 **Contact:** [sarthakkashyap2025@gmail.com](mailto:sarthakkashyap2025@gmail.com)
 
 SatyaSetu AI ("the app", "we") is an educational and portfolio research tool. It answers questions over PDF documents with citations, and offers chat, voice and image features. This page explains, plainly, what data the app handles, where it goes and how you can remove it.
@@ -25,6 +25,10 @@ Voice recordings, generated images and Image Studio prompts are kept only for yo
 
 **ResumeGrill** keeps your resume form, uploaded resume, design choices, generated interview questions and Grill Assistant chat only for your current session, for members and guests alike. None of it is written to the database or to disk. Replies you save with **Save Reply to Prep Kit** go only into the Prep Kit files you download.
 
+**AI Interviewer** keeps your resume, interview settings, questions, answers, scores and report only for your current session, for members and guests alike. None of it is written to the database or to disk; the PDF and Markdown reports are built in memory when you download them. Your name, email, phone number and profile links are removed from the resume, and from your answers, before anything is sent to an AI service. Spoken answers are sent to Groq for speech-to-text, like any voice input.
+
+The interviewer's optional **camera monitor is off by default**. When you switch it on, your browser asks for camera permission (video only, never the microphone through this feature). **The video never leaves your browser**: it is analysed on your device by an open-source face model, and it is never uploaded, recorded or saved. Only four anonymous percentages (face presence, eye contact, composed expression, head stability) and a sample count are passed to the app when you click **End Interview & Evaluate**, to show in your report. To run the face model, your browser downloads its code from the jsDelivr CDN and the model file from Google's storage servers (see section 3); no image or video is sent to them.
+
 **Automations** you create run on a schedule on our server, even while you are signed out. Each run sends its saved prompt to the AI services in section 3 and saves the result to your chats.
 
 ## 2. Guest Mode
@@ -42,13 +46,16 @@ The app runs on free tiers of outside services. To answer you, it sends data to 
 
 | Service | What it receives | When |
 |---|---|---|
-| **Groq** | Your question and recent chat turns, the text of files you attach, passages from documents and web results, and your profile, project and teammate instructions. Also your **voice recordings**, for speech-to-text (Whisper). In ResumeGrill: the text of the resume you grill (with emails, phone numbers, profile links and the name at the top removed first), your optional target role and job description, and the bullet points or details you ask the AI to polish. In the ResumeGrill **Grill Assistant** chat: the same redacted resume text, the interview questions and answers generated for it, your chat message and up to 6 earlier messages and replies of that chat (each with emails, phone numbers, profile links and your name removed). | Every chat or search answer, every voice turn and every automation run; in ResumeGrill only when you click an AI button, "Grill my resume" or send a Grill Assistant message |
+| **Groq** | Your question and recent chat turns, the text of files you attach, passages from documents and web results, and your profile, project and teammate instructions. Also your **voice recordings**, for speech-to-text (Whisper). In ResumeGrill: the text of the resume you grill (with emails, phone numbers, profile links and the name at the top removed first), your optional target role and job description, and the bullet points or details you ask the AI to polish. In the ResumeGrill **Grill Assistant** chat: the same redacted resume text, the interview questions and answers generated for it, your chat message and up to 6 earlier messages and replies of that chat (each with emails, phone numbers, profile links and your name removed). In the **AI Interviewer**: the redacted resume text, your target role, candidate level, optional job description and interview language, each question and your answer (typed, or transcribed from your recording; redacted the same way), and a short summary of the earlier turns. Long chats in the Assistant and the Grill Assistant send older turns as a short summary instead of in full. | Every chat or search answer, every voice turn and every automation run; in ResumeGrill only when you click an AI button, "Grill my resume" or send a Grill Assistant message; in the AI Interviewer for every question, answer and the final report |
 | **Google Gemini** (Google AI) | The same prompt content as Groq | When it is selected, or as a backup when Groq is unavailable |
+| **Cloudflare Workers AI**, **SambaNova Cloud**, **OpenRouter** (optional) | The same prompt content as Groq | Only if the operator has added that provider's key, and only as a last-resort backup when Groq and Gemini are busy or unavailable. None is configured by default. OpenRouter's free models are run by third-party hosts whose data policies differ (some may log prompts or use them for training), so it is the last backup tried |
+| **Cohere** (optional) | Your search question and the text of up to 12 candidate passages from the shared knowledge base | Only if the operator has added a Cohere key: it re-orders the passages before an answer is written. Not configured by default |
 | **DuckDuckGo** | A search query based on your question, sent from our server (not from your device) | In Assistant and Voice, web search is on by default and can be switched off under Plugins. In Search mode the app decides automatically, and this cannot be switched off: it uses the web for questions about outside information, when your documents don't cover the question, and in Deep mode. Automations use it the same way. |
 | **Hugging Face** (and its partner inference providers) | Your Image Studio prompt, or its AI-enhanced version | When you generate an image |
 | **Pollinations.ai** | Your Image Studio prompt (or its enhanced version), placed in a web address | When Hugging Face is not set up or fails |
 | **Microsoft Edge text-to-speech** | The text of the AI's spoken reply | When the Voice page reads an answer aloud |
 | **Google Fonts** | Your IP address and browser details (your browser loads the app's fonts) | Each page load |
+| **jsDelivr CDN** and **Google Cloud Storage** | Your IP address and browser details (your browser downloads the open-source MediaPipe face-model code and model file). No image, video or interview text | Only when you switch on the AI Interviewer's camera monitor |
 
 Your name and email address are **not** sent to these AI services. Image Studio's "Enhance prompt" option is on by default. While it is on, your image idea is first sent to Groq or Gemini to be rewritten.
 Please do not enter passwords, financial data, health data or other sensitive personal information in prompts.

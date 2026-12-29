@@ -130,8 +130,14 @@ def build_messages(resume_text: str, name: str, result: Optional[GrillResult], h
         questions=safe(question_list(questions), MAX_QUESTION_LIST_CHARS + 200),
         answers=safe(full_answers(questions, referenced_questions(message, len(questions))), 6_000),
     )
+    from src.memory import compress_turns
+
+    # Long chats: the older turns go as one short extractive summary (redacted like everything else).
+    summary, recent = compress_turns(history, user_key="user", ai_key="assistant", keep_recent=MAX_HISTORY_TURNS)
+    if summary:
+        system += "\n\n" + safe(summary, 2_000)
     out: list = [SystemMessage(content=system)]
-    for turn in list(history)[-MAX_HISTORY_TURNS:]:
+    for turn in list(recent)[-MAX_HISTORY_TURNS:]:
         out.append(HumanMessage(content=safe(turn.get("user"), MAX_TURN_CHARS)))
         out.append(AIMessage(content=safe(turn.get("assistant"), MAX_TURN_CHARS)))
     out.append(HumanMessage(content=safe(message, MAX_MESSAGE_CHARS)))
@@ -153,11 +159,24 @@ def stream_reply(messages: list, language: str, *, llm: Any = None, usage: Optio
 
     model = llm if llm is not None else get_llm(task=TASK_TRANSLATE if language != "english" else TASK_RAG,
                                                 temperature=0.5)
+    from src.config import LLMConfigError, failure_kind
+
     total, produced = None, []
     try:
-        for chunk in model.stream(messages):
-            total = chunk if total is None else total + chunk
-            text = _text(chunk)
+        try:
+            for chunk in model.stream(messages):
+                total = chunk if total is None else total + chunk
+                text = _text(chunk)
+                if text:
+                    produced.append(text)
+                    yield text
+        except Exception as exc:
+            # Graceful non-streaming fallback, only before the first token and only for a streaming-specific error
+            # (a quota / outage error already went through the whole chain).
+            if produced or isinstance(exc, LLMConfigError) or failure_kind(exc) is not None:
+                raise
+            total = model.invoke(messages)
+            text = _text(total)
             if text:
                 produced.append(text)
                 yield text
