@@ -343,10 +343,20 @@ def delete_document(source: str, owner: Optional[str] = None) -> Dict[str, Any]:
     user's personal Knowledge Base. Refused unless `can_delete_document(owner)`."""
     from src.ingestion.indexer import delete_document as delete
 
+    from src.ingestion.indexer import SHARED_OWNER
+    import accounts
+
     owner = owner or kb_owner()
-    if not owner or not can_delete_document(owner):
+    allowed = bool(owner) and can_delete_document(owner)
+    if allowed and owner == SHARED_OWNER:
+        # Everyone loses a shared document, so check the stored account too, not only this session's copy of it
+        # (a role taken away since sign-in no longer counts).
+        allowed = accounts.is_workspace_admin(accounts.get_user(str(current_user().get("id", ""))))
+    if not allowed:
         if is_guest():
             raise PermissionError("Guests cannot delete documents. Sign in to create your personal Knowledge Base.")
+        if owner == SHARED_OWNER:
+            raise PermissionError(f"Shared documents are read-only for you. {admin_hint()}")
         raise PermissionError("You can delete only your own documents (shared documents: admins only).")
     report = delete(source, owner)
     st.cache_data.clear()  # the documents and chunks tables are read again on the next run
@@ -416,7 +426,22 @@ def is_guest() -> bool:
 
 
 def is_admin() -> bool:
-    return current_user().get("role") == "admin" and not is_guest()
+    """Admin rights for this session: accounts.is_workspace_admin, the same rule as the Admin · Unlimited pill
+    (with ADMIN_EMAILS: a listed email signed in with Google; without it: the admin role). Used to check its stored
+    role only, so with ADMIN_EMAILS the pill and the admin-only actions could disagree."""
+    import accounts
+
+    return not is_guest() and accounts.is_workspace_admin(current_user())
+
+
+def admin_hint() -> str:
+    """Why a signed-in non-admin can't do an admin-only action (never names the admin list)."""
+    import accounts
+
+    if accounts.admin_emails() and current_user().get("auth") in ("local", None):
+        return ("Only an admin can do this. On this workspace admin rights come only from signing in with "
+                "Continue with Google using an admin email, never from an email/password account.")
+    return "Only an admin can do this."
 
 
 def profile() -> Dict[str, Any]:

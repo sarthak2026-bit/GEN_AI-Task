@@ -134,7 +134,9 @@ with st.container(border=True):
                    "restarts.")
     if listed := accounts.admin_emails():
         st.caption(f":material/shield_person: Owner admin list on: {ui.plural(len(listed), 'email')} in ADMIN_EMAILS "
-                   "(app secrets) get admin when they sign in with single sign-on, even after a reboot.")
+                   "(app secrets) get admin when they sign in with single sign-on, even after a reboot. While it is on, "
+                   "only they have admin rights; the Admin role on any other account (or on an email/password "
+                   "account) does not count.")
     for member in members:
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
             with st.container(horizontal=True, vertical_alignment="center", gap="small", width="content"):

@@ -338,15 +338,22 @@ class ChatPluginScope(KBTestCase):
 class UIScope(KBTestCase):
     """documents_frame / chunks_frame / permissions, as the Knowledge base page sees them."""
 
-    def as_user(self, user, guest=False, admin=False):
+    def as_user(self, user, guest=False, real_accounts=False):
+        """Act as `user`. The admin rule itself is never mocked (satya_ui.is_admin -> accounts.is_workspace_admin).
+        Without `real_accounts` the account store is a stand-in holding just this user, with no ADMIN_EMAILS (the
+        classic rule); with it, the test's own temp database and admin list are used."""
+        import accounts
         import satya_ui as ui
 
         stack = [mock.patch.object(ui, "current_user", return_value=user),
                  mock.patch.object(ui, "is_guest", return_value=guest),
-                 mock.patch.object(ui, "is_admin", return_value=admin),
                  # the page's index stamp reads bm25_path through src.config: the test's temp index
                  mock.patch.object(C, "get_settings", lambda: self.settings),
                  mock.patch.object(C, "qdrant_is_remote", lambda: False)]
+        if not real_accounts:
+            stack += [mock.patch.object(accounts, "admin_emails", lambda: set()),
+                      mock.patch.object(accounts, "get_user",
+                                        lambda uid: dict(user) if uid == str(user.get("id")) else None)]
         for p in stack:
             p.start()
             self.addCleanup(p.stop)
@@ -397,7 +404,7 @@ class UIScope(KBTestCase):
     def test_admin_may_delete_shared_but_not_another_users_document(self):
         self.add_legacy_shared("visitor_policy.pdf", LEGACY)
         self.upload(B, "beta.pdf", BETA)
-        ui = self.as_user({"id": A, "role": "admin"}, admin=True)
+        ui = self.as_user({"id": A, "role": "admin", "auth": "local"})  # no ADMIN_EMAILS: the classic admin
         self.assertTrue(ui.can_delete_document(SHARED))
         self.assertFalse(ui.can_delete_document(B))
         with self.assertRaises(PermissionError):
@@ -427,6 +434,108 @@ class UIScope(KBTestCase):
         after = sorted(p.relative_to(self.tmp).as_posix() for p in self.tmp.rglob("*.pdf"))
         self.assertEqual(before, after, "no file written")
         self.assertEqual(sorted(ui.documents_frame()["document"]), ["visitor_policy.pdf"], "shared docs only")
+
+
+class SharedDeleteAdminRule(KBTestCase):
+    """Deleting a shared document uses the same admin rule as the Admin · Unlimited pill (accounts.unlimited_quota),
+    on real accounts in a temp database: with ADMIN_EMAILS only a Google (SSO) account with a listed, verified email
+    is admin; a member, a password account with the same listed email, a legacy password admin and a guest are not."""
+
+    OWNER_EMAIL = "owner@example.com"
+    PASSWORD = "Sunrise-2026x"
+    as_user = UIScope.as_user
+
+    def setUp(self) -> None:
+        super().setUp()
+        import os
+
+        from src import db
+
+        env = mock.patch.dict(os.environ, {"DATABASE_URL": f"sqlite:///{(self.tmp / 'accounts.db').as_posix()}",
+                                           "SATYASETU_LIBRARY_DIR": str(self.tmp / "library")})
+        env.start()
+        self.addCleanup(env.stop)
+        db.reset_for_tests()
+        self.addCleanup(db.reset_for_tests)
+        import accounts
+
+        self.accounts = accounts
+        self.listed = {self.OWNER_EMAIL}
+        listed = mock.patch.object(accounts, "admin_emails", lambda: set(self.listed))
+        listed.start()
+        self.addCleanup(listed.stop)
+        self.add_legacy_shared("visitor_policy.pdf", LEGACY)
+
+    def sso(self, email: str, sub: str):
+        return self.accounts.sso_user(email, email.split("@")[0], subject=sub, email_verified=True, idp="Google")
+
+    def shared_rows(self, ui) -> List[str]:
+        docs = ui.documents_frame()
+        return sorted(docs.loc[docs["shared"], "document"])
+
+    def assert_refused(self, user, guest=False):
+        ui = self.as_user(user, guest=guest, real_accounts=True)
+        self.assertFalse(ui.is_admin())
+        self.assertFalse(self.accounts.unlimited_quota(user), "no pill either")
+        self.assertFalse(ui.can_delete_document(SHARED))
+        with self.assertRaises(PermissionError) as refused:
+            ui.delete_document("visitor_policy.pdf", SHARED)
+        self.assertEqual(self.shared_rows(ui), ["visitor_policy.pdf"], "nothing deleted")
+        return str(refused.exception)
+
+    def test_sso_admin_can_delete_a_shared_document_members_cannot(self):
+        # The first account is a password account: with ADMIN_EMAILS it is not admin (being first doesn't count).
+        first = self.accounts.create_user("firstuser", self.PASSWORD, "First")
+        self.assertEqual(first["role"], "member")
+        member = self.sso("member@example.com", "sub-member")
+        self.assertEqual(member["role"], "member")
+        message = self.assert_refused(member)
+        self.assertIn("Shared documents are read-only", message)
+        self.assertNotIn(self.OWNER_EMAIL, message, "the admin list is never shown")
+
+        admin = self.sso("Owner@Example.com", "sub-owner")  # case doesn't matter
+        self.assertEqual((admin["role"], admin["auth"]), ("admin", "oidc"))
+        ui = self.as_user(admin, real_accounts=True)
+        self.assertTrue(ui.is_admin())
+        self.assertTrue(self.accounts.unlimited_quota(admin), "the pill and the delete right agree")
+        self.assertTrue(ui.can_delete_document(SHARED))
+        self.assertFalse(ui.can_delete_document(B), "never another user's personal document")
+        self.assertEqual(ui.delete_document("visitor_policy.pdf", SHARED)["chunks"], 1)
+        self.assertEqual(self.shared_rows(ui), [])
+
+    def test_password_account_with_a_listed_email_is_not_admin(self):
+        local = self.accounts.create_account("Owner Typed", self.OWNER_EMAIL, self.PASSWORD)
+        self.assertEqual((local["auth"], local["role"]), ("local", "member"))
+        message = self.assert_refused(local)
+        self.assertIn("Continue with Google", message, "says where admin rights come from")
+
+    def test_legacy_password_admin_does_not_count_while_the_list_is_on(self):
+        # Made before ADMIN_EMAILS was set (the classic first-account admin), then the list was switched on.
+        self.listed = set()
+        legacy = self.accounts.create_user("legacyadmin", self.PASSWORD, "Legacy", email=self.OWNER_EMAIL)
+        self.assertEqual(legacy["role"], "admin")
+        self.listed = {self.OWNER_EMAIL}
+        self.assertIn("Continue with Google", self.assert_refused(legacy))
+        # Without the list it is the admin again (the classic rule, unchanged).
+        self.listed = set()
+        ui = self.as_user(legacy, real_accounts=True)
+        self.assertTrue(ui.is_admin())
+        self.assertEqual(ui.delete_document("visitor_policy.pdf", SHARED)["chunks"], 1)
+
+    def test_guest_cannot_delete_a_shared_document(self):
+        guest = {"id": "guest-0123456789ab", "role": "admin", "is_guest": True, "auth": "guest"}
+        self.assertIn("Guests cannot delete", self.assert_refused(guest, guest=True))
+
+    def test_admin_role_taken_away_after_sign_in_is_refused(self):
+        self.listed = {self.OWNER_EMAIL, "second@example.com"}
+        admin = self.sso(self.OWNER_EMAIL, "sub-owner")
+        self.sso("second@example.com", "sub-second")  # the workspace keeps an admin
+        ui = self.as_user(admin, real_accounts=True)  # the session still holds the admin record
+        self.accounts.set_role(admin["id"], "member")  # another admin takes the role away
+        self.assertTrue(ui.can_delete_document(SHARED), "the session copy still says admin")
+        with self.assertRaises(PermissionError):
+            ui.delete_document("visitor_policy.pdf", SHARED)
+        self.assertEqual(self.shared_rows(ui), ["visitor_policy.pdf"])
 
 
 class PipelineScope(unittest.TestCase):

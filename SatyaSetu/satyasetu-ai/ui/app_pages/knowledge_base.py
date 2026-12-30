@@ -98,7 +98,7 @@ def doc_row(row, shared: bool) -> None:
         else:
             st.button("Delete", icon=":material/delete:", type="tertiary", disabled=True, key=f"kb_del_{key}",
                       help="Sign in to create your personal Knowledge Base" if ui.is_guest()
-                      else "Shared (read-only): only an admin can delete it")
+                      else f"Shared (read-only). {ui.admin_hint()}")
 
 
 def kb_action() -> None:
@@ -193,7 +193,8 @@ with docs_tab:
             with st.expander(f"Shared sample documents (read-only) · {len(shared)}", icon=":material/groups:",
                              expanded=ui.is_guest() or personal.empty):
                 st.caption("Readable by everyone. " + ("As an admin you can delete them." if ui.is_admin()
-                                                       else "Only an admin can delete them."))
+                                                       else "Guests can't delete them." if ui.is_guest()
+                                                       else ui.admin_hint()))
                 for row in shared.itertuples(index=False):
                     doc_row(row, shared=True)
         elif docs.empty and ui.is_admin():

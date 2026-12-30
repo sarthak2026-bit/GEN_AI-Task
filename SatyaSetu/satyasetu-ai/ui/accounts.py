@@ -249,6 +249,20 @@ def unlimited_quota(user: Optional[User]) -> bool:
     return user.get("auth") not in ("local", "guest") and (user.get("email") or "").strip().lower() in listed
 
 
+def is_workspace_admin(user: Optional[User]) -> bool:
+    """The one admin rule for every admin-only action (shared-document delete, index maintenance, the System page,
+    member management in the UI), the same as Admin · Unlimited (`unlimited_quota`), so the admin pill and the
+    admin rights can never disagree:
+
+    * without `ADMIN_EMAILS`: an account whose role is admin (the classic rule: the first account);
+    * with `ADMIN_EMAILS`: an admin signed in with single sign-on whose verified email is on the list. A password
+      account is never admin then, even one whose stored role says admin (e.g. the first account, made before the
+      list was set), because anyone can type any address into a sign-up form.
+    Guests never.
+    """
+    return unlimited_quota(user)
+
+
 def list_users() -> List[User]:
     return [public(u) for u in _load()]
 
