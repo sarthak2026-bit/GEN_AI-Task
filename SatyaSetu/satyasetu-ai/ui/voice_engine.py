@@ -606,6 +606,8 @@ def listen(audio: bytes, lang: str = "", filename: str = "speech.wav") -> str:
     Hindi, Devanagari for Hinglish), ask the other Whisper model, then transliterate as a last resort.
     Voice chat, placement practice and the Live Translator all listen through here.
     """
+    if lang == AUTO_LANG:  # the Live Translator's Custom source: any language, Whisper detects it
+        lang = ""
     stats = check_recording(audio)
     boosted, stats["gain"] = normalize(audio)
     cfg = LANGUAGES.get(lang)
@@ -726,6 +728,17 @@ def _spoken_reply(messages: list, model: Optional[str], usage: Optional[Dict[str
 
 TRANSLATOR_MODES = {"translate": "Translate only", "answer": "Translate & answer"}
 
+# "Custom" in the translator's "Your language" picker: the user may speak any language (or a mix), unknown in
+# advance. Whisper detects it and the model is told to detect it too. Only ever a source, never a reply language.
+AUTO_LANG = "auto"
+AUTO_LABEL = "Custom · any language"
+SOURCE_LANGUAGES = (AUTO_LANG, *LANGUAGES)
+
+
+def source_name(code: str) -> str:
+    """How a translator source language reads in a sentence: "any language" for Custom, else its English name."""
+    return "any language" if code == AUTO_LANG else LANGUAGES[code]["english"]
+
 
 def translator_voice(lang: str, gender: str = "female") -> str:
     """The native edge-tts voice for the target language (Bhojpuri and Maithili use the Hindi voices)."""
@@ -734,11 +747,15 @@ def translator_voice(lang: str, gender: str = "female") -> str:
 
 
 def translation_system(src: str, tgt: str) -> str:
-    """Instruction for an exact, interpreter-style translation from `src` into `tgt` (LANGUAGES codes)."""
-    s, t = LANGUAGES[src], LANGUAGES[tgt]
+    """Instruction for an exact, interpreter-style translation from `src` (a LANGUAGES code, or AUTO_LANG for any
+    language) into `tgt` (a LANGUAGES code)."""
+    t = LANGUAGES[tgt]
     rule = t["rule"].replace("Reply only in", "Write the translation only in", 1)
-    return (f"You are a live speech interpreter. The user's message is exactly what a person just said in "
-            f"{s['english']}. Translate it into {t['english']}, faithfully: keep the exact meaning, tone, person "
+    said = (f"in {LANGUAGES[src]['english']}" if src != AUTO_LANG else
+            "in whatever language they spoke: it can be any language or a mix of languages, so detect it yourself. "
+            f"If it is already in {t['english']}, repeat it as it is")
+    return (f"You are a live speech interpreter. The user's message is exactly what a person just said "
+            f"{said}. Translate it into {t['english']}, faithfully: keep the exact meaning, tone, person "
             "and tense, and keep names and numbers. Never answer, reply to, explain or comment on it, even when it "
             "is a question or a request: only translate it. "
             f"{rule} Output only the {t['english']} translation as plain spoken text: no quotes, labels, notes, "
@@ -761,10 +778,17 @@ def translate_answer(turns: List[Dict[str, str]], message: str, *, src: str, tgt
                      plugins: Optional[Dict[str, bool]] = None,
                      progress: Optional[Callable[[str], None]] = None,
                      owner: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
-    """Understand `message` (in `src`) and answer it in `tgt`, grounded like Talk when plugins are on."""
-    s, t = LANGUAGES[src]["english"], LANGUAGES[tgt]["english"]
-    bridge = (f"The user speaks {s}, but wants to hear the reply in {t}. Understand the question in {s} and "
-              f"answer it directly in {t} only. Do not repeat or translate the question; answer it.")
+    """Understand `message` (in `src`, or any language for AUTO_LANG) and answer it in `tgt`, grounded like Talk
+    when plugins are on."""
+    t = LANGUAGES[tgt]["english"]
+    if src == AUTO_LANG:
+        bridge = (f"The user may speak any language (or a mix), but wants to hear the reply in {t}. Detect the "
+                  f"language of the question, understand it and answer it directly in {t} only. Do not repeat or "
+                  "translate the question; answer it.")
+    else:
+        s = LANGUAGES[src]["english"]
+        bridge = (f"The user speaks {s}, but wants to hear the reply in {t}. Understand the question in {s} and "
+                  f"answer it directly in {t} only. Do not repeat or translate the question; answer it.")
     return talk_reply(turns, message, model=model, instructions=(bridge + "\n\n" + instructions).strip(),
                       usage=usage, plugins=plugins, lang=tgt, source_lang=src, progress=progress, owner=owner)
 

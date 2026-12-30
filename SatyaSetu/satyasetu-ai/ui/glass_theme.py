@@ -585,6 +585,9 @@ def _ask_css(*, dark: bool) -> str:
 }}
 /* The "5/4000" counter would sit under the pickers; the box still stops at 4000 characters. */
 .st-key-ask_wrap [data-testid="InputInstructions"] {{ display: none; }}
+/* Live Translator "Or type": its Send button is beside it, and the 10.5px "Press Enter to submit form" hint was
+   under the 11px minimum on phones. */
+.st-key-tr_typed [data-testid="InputInstructions"] {{ display: none; }}
 .st-key-ask_pickers [data-testid="stPopover"] {{ width: auto; }}
 /* Depth ("Quick") and model ("Auto") look the same: flat label + chevron, a soft fill on hover. */
 .st-key-ask_pickers button {{

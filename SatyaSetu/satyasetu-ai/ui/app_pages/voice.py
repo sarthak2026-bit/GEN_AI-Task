@@ -517,15 +517,25 @@ TR_AVATAR = ":material/translate:"
 TR_KEEP_AUDIO = 24  # recordings and replies kept playable in the history; older turns keep only their text
 
 
+def source_label(code: str) -> str:
+    """"Your language" options: Custom (any language, detected) first, then the fixed languages."""
+    return ve.AUTO_LABEL if code == ve.AUTO_LANG else lang_label(code)
+
+
 def swap_languages() -> None:
-    """⇄ on the setup screen: flip the two pickers (callbacks run before the widgets are drawn)."""
+    """⇄ on the setup screen: flip the two pickers (callbacks run before the widgets are drawn). Custom can only be
+    the language you speak, so it never moves to the reply side."""
     ss = st.session_state
+    if ss.get("tr_src") == ve.AUTO_LANG:
+        return
     ss.tr_src, ss.tr_tgt = ss.get("tr_tgt"), ss.get("tr_src")
 
 
 def swap_live() -> None:
     """⇄ during a session: the other person answers back, so the direction flips. History keeps its own pairs."""
     cfg = st.session_state.tr_cfg
+    if cfg.get("src") == ve.AUTO_LANG:  # Custom is never a reply language
+        return
     cfg["src"], cfg["tgt"] = cfg["tgt"], cfg["src"]
     st.session_state.tr_src, st.session_state.tr_tgt = cfg["src"], cfg["tgt"]
     st.session_state.tr_rec_n = st.session_state.get("tr_rec_n", 0) + 1
@@ -547,8 +557,13 @@ def end_translation() -> None:
     st.session_state.pop("tr_autoplay", None)
 
 
+def src_title(src: str) -> str:
+    name = ve.source_name(src)
+    return name[:1].upper() + name[1:]
+
+
 def pair_label(src: str, tgt: str) -> str:
-    return f"{ve.LANGUAGES[src]['english']} → {ve.LANGUAGES[tgt]['english']}"
+    return f"{src_title(src)} → {ve.LANGUAGES[tgt]['english']}"
 
 
 def draw_translator_turn(msg: Dict[str, Any], autoplay_id: Any, fresh: bool = False, index: int = 0) -> None:
@@ -558,7 +573,7 @@ def draw_translator_turn(msg: Dict[str, Any], autoplay_id: Any, fresh: bool = Fa
         with ui.turn_anchor("tr", msg.get("id") or f"i{index}", fresh=fresh), \
                 st.chat_message("user", avatar=my_avatar):
             how = ":material/mic:" if msg.get("spoken") else ":material/keyboard:"
-            st.caption(f"{how} You · {ve.LANGUAGES[msg['src']]['english']}")
+            st.caption(f"{how} You · {src_title(msg['src'])}")
             if msg.get("audio"):
                 st.audio(msg["audio"], format="audio/wav", alt="Your recording")
             st.markdown(ui.escape_md(msg["text"]))
@@ -586,32 +601,38 @@ st.session_state.setdefault("tr_rec_n", 0)
 
 with translator_tab:
     tr_cfg = st.session_state.get("tr_cfg")
-    if (st.session_state.get("tr_stage") != "live" or not tr_cfg or tr_cfg.get("src") not in ve.LANGUAGES
+    if (st.session_state.get("tr_stage") != "live" or not tr_cfg or tr_cfg.get("src") not in ve.SOURCE_LANGUAGES
             or tr_cfg.get("tgt") not in ve.LANGUAGES):
         st.session_state.tr_stage = "setup"
 
     if st.session_state.tr_stage == "setup":
         # Nothing is synthesized or played here: the translator stays silent until Start translation.
-        for k in ("tr_src", "tr_tgt"):
-            if st.session_state.get(k) not in ve.LANGUAGES:
+        for k, allowed in (("tr_src", ve.SOURCE_LANGUAGES), ("tr_tgt", ve.LANGUAGES)):
+            if st.session_state.get(k) not in allowed:
                 st.session_state.pop(k, None)
         src, tgt = st.session_state.get("tr_src"), st.session_state.get("tr_tgt")
         hint = ("Choose the language you speak and the language the AI replies in." if not (src and tgt) else
                 "Choose two different languages." if src == tgt else
-                f"Speak {ve.LANGUAGES[src]['english']}, hear {ve.LANGUAGES[tgt]['english']}. "
+                f"Speak {ve.source_name(src)}, hear {ve.LANGUAGES[tgt]['english']}. "
                 "Press Start translation.")
         st.html(voice_orb.orb_html("idle", hint=hint, mic_key=TR_MIC))
 
         with st.container(horizontal=True, vertical_alignment="bottom", key="tr_pickers"):  # stacked on phones
-            src = st.selectbox("Speak in", list(ve.LANGUAGES), index=None, key="tr_src", format_func=lang_label,
-                               placeholder="Your language", icon=":material/mic:", persist_state="session")
+            src = st.selectbox("Speak in", list(ve.SOURCE_LANGUAGES), index=None, key="tr_src",
+                               format_func=source_label, placeholder="Your language", icon=":material/mic:",
+                               persist_state="session")
             st.button("Swap", icon=":material/swap_horiz:", key="tr_swap", on_click=swap_languages,
-                      disabled=not (src or tgt), help="Swap the two languages")
+                      disabled=not (src or tgt) or src == ve.AUTO_LANG,
+                      help="Custom can only be the language you speak" if src == ve.AUTO_LANG
+                      else "Swap the two languages")
             tgt = st.selectbox("AI replies in", list(ve.LANGUAGES), index=None, key="tr_tgt",
                                format_func=lang_label, placeholder="Reply language", icon=":material/volume_up:",
                                persist_state="session")
         if src and tgt and src == tgt:
             st.caption(":material/info: Pick two different languages to translate between.")
+        elif src == ve.AUTO_LANG:
+            st.caption(":material/info: Custom: speak in any language, even a mix. The AI works out which one "
+                       "and replies in the reply language.")
         elif "bho" in (src, tgt) or "mai" in (src, tgt):
             st.caption(":material/info: Bhojpuri and Maithili are heard and spoken with the Hindi voices, "
                        "which share their Devanagari script and sound.")
@@ -658,7 +679,8 @@ with translator_tab:
 
     else:
         src, tgt, tr_mode = tr_cfg["src"], tr_cfg["tgt"], tr_cfg["mode"]
-        src_name, tgt_name = ve.LANGUAGES[src]["english"], ve.LANGUAGES[tgt]["english"]
+        src_name, tgt_name = ve.source_name(src), ve.LANGUAGES[tgt]["english"]
+        custom_src = src == ve.AUTO_LANG
         tr_turns: List[Dict[str, Any]] = st.session_state.tr_turns
         tr_autoplay = st.session_state.pop("tr_autoplay", None)
 
@@ -668,7 +690,9 @@ with translator_tab:
                 st.badge(ve.TRANSLATOR_MODES[tr_mode], icon=":material/tune:", color="gray")
             with st.container(horizontal=True, gap="small", width="content"):
                 st.button("Swap", icon=":material/swap_horiz:", type="tertiary", on_click=swap_live,
-                          key="tr_swap_live", help=f"Speak {tgt_name} and hear {src_name} instead")
+                          key="tr_swap_live", disabled=custom_src,
+                          help="Custom can only be the language you speak" if custom_src
+                          else f"Speak {tgt_name} and hear {src_name} instead")
                 st.button("Change languages", icon=":material/tune:", type="tertiary", on_click=change_languages,
                           key="tr_change")
                 st.button("End session", icon=":material/call_end:", type="secondary", on_click=end_translation,
@@ -701,7 +725,7 @@ with translator_tab:
         with st.form("tr_type", clear_on_submit=True, border=False):
             with st.container(horizontal=True, vertical_alignment="bottom"):
                 tr_typed = st.text_input("Or type", placeholder=f"Or type in {src_name}",
-                                         label_visibility="collapsed")
+                                         label_visibility="collapsed", key="tr_typed")
                 tr_sent = st.form_submit_button("Send", icon=":material/send:")
         retry_label = "Translate again" if tr_mode == "translate" else "Answer again"
         tr_pending = bool(tr_turns) and tr_turns[-1]["role"] == "user"  # said, but the reply failed last time
