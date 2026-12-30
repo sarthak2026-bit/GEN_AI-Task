@@ -526,6 +526,32 @@ class SharedDeleteAdminRule(KBTestCase):
         guest = {"id": "guest-0123456789ab", "role": "admin", "is_guest": True, "auth": "guest"}
         self.assertIn("Guests cannot delete", self.assert_refused(guest, guest=True))
 
+    def test_gmail_dots_and_case_still_match_the_list(self):
+        self.listed = {"asha.verma@gmail.com"}
+        admin = self.sso("AshaVerma@googlemail.com", "sub-g")  # same Gmail mailbox, written differently
+        self.assertEqual(admin["role"], "admin")
+        ui = self.as_user(admin, real_accounts=True)
+        self.assertTrue(ui.is_admin())
+        self.assertEqual(ui.delete_document("visitor_policy.pdf", SHARED)["chunks"], 1)
+        self.assertFalse(self.accounts.on_admin_list("ashaverma@example.com"), "dots only ignored for Gmail")
+        self.assertFalse(self.accounts.on_admin_list("other@gmail.com"))
+
+    def test_the_refusal_says_why_for_this_account_only(self):
+        reason = self.accounts.admin_reason
+        member = self.sso("member@example.com", "sub-member")
+        text = reason(member)
+        self.assertIn("`member@example.com`", text)
+        self.assertIn("not on the admin list", text)
+        self.assertNotIn(self.OWNER_EMAIL, text, "never names who is on the list")
+        local = self.accounts.create_account("Typed", "typed@example.com", self.PASSWORD)
+        self.assertIn("Continue with Google", reason(local))
+        self.assertIn("Guests are never admins", reason({"id": "guest-0123456789ab", "is_guest": True}))
+        self.assertEqual(reason(self.sso(self.OWNER_EMAIL, "sub-owner")), "")
+        self.listed = set()
+        self.assertIn("No admin list", reason(member))
+        ui = self.as_user(member, real_accounts=True)
+        self.assertTrue(ui.admin_hint().startswith("Only an admin can do this. No admin list"))
+
     def test_admin_role_taken_away_after_sign_in_is_refused(self):
         self.listed = {self.OWNER_EMAIL, "second@example.com"}
         admin = self.sso(self.OWNER_EMAIL, "sub-owner")
@@ -536,6 +562,27 @@ class SharedDeleteAdminRule(KBTestCase):
         with self.assertRaises(PermissionError):
             ui.delete_document("visitor_policy.pdf", SHARED)
         self.assertEqual(self.shared_rows(ui), ["visitor_policy.pdf"])
+
+
+class AdminListFromSecrets(unittest.TestCase):
+    """ADMIN_EMAILS is read from the top level of the secrets, from inside a [section] it was pasted under by
+    mistake (TOML puts every key after a header in that section), else from the environment."""
+
+    def read(self, secrets, env=""):
+        import os
+
+        import accounts
+        import streamlit as st
+
+        with mock.patch.object(st, "secrets", secrets), mock.patch.dict(os.environ, {"ADMIN_EMAILS": env}):
+            return accounts.admin_emails()
+
+    def test_top_level_section_and_environment(self):
+        self.assertEqual(self.read({"ADMIN_EMAILS": ["Owner@Example.com"]}), {"owner@example.com"})
+        self.assertEqual(self.read({"GROQ_API_KEY": "x", "auth": {"client_id": "x", "ADMIN_EMAILS": "a@b.co, c@d.co"}}),
+                         {"a@b.co", "c@d.co"})
+        self.assertEqual(self.read({"auth": {"client_id": "x"}}, env="env@example.com"), {"env@example.com"})
+        self.assertEqual(self.read({}), set(), "no list: the classic first-account rule")
 
 
 class PipelineScope(unittest.TestCase):

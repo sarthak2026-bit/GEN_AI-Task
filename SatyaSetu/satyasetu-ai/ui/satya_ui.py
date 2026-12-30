@@ -435,13 +435,12 @@ def is_admin() -> bool:
 
 
 def admin_hint() -> str:
-    """Why a signed-in non-admin can't do an admin-only action (never names the admin list)."""
+    """Why a signed-in non-admin can't do an admin-only action: accounts.admin_reason (only about this account's own
+    email, never who else is on the admin list)."""
     import accounts
 
-    if accounts.admin_emails() and current_user().get("auth") in ("local", None):
-        return ("Only an admin can do this. On this workspace admin rights come only from signing in with "
-                "Continue with Google using an admin email, never from an email/password account.")
-    return "Only an admin can do this."
+    reason = accounts.admin_reason(current_user())
+    return f"Only an admin can do this. {reason}".strip()
 
 
 def profile() -> Dict[str, Any]:

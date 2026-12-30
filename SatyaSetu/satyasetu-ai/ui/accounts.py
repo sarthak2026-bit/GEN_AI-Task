@@ -219,6 +219,13 @@ def admin_emails() -> set:
         import streamlit as st
 
         raw = st.secrets.get("ADMIN_EMAILS")
+        if raw is None:
+            # TOML puts every key written after a [section] header inside that section, so ADMIN_EMAILS pasted
+            # below the [auth] block lands in st.secrets["auth"]. The secrets are the owner's own, so read it there.
+            for section in st.secrets.values():
+                if hasattr(section, "get") and section.get("ADMIN_EMAILS") is not None:
+                    raw = section.get("ADMIN_EMAILS")
+                    break
     except Exception:  # no secrets file
         raw = None
     if raw is None:
@@ -227,10 +234,29 @@ def admin_emails() -> set:
     return {str(item).strip().lower() for item in items if "@" in str(item)}
 
 
+_GMAIL = ("gmail.com", "googlemail.com")
+
+
+def _email_key(email: Any) -> str:
+    """An address as a mailbox: lower case; for Gmail also without dots or a +tag in the name, which Gmail ignores
+    (asha.verma@gmail.com and AshaVerma@googlemail.com are one mailbox)."""
+    email = str(email or "").strip().lower()
+    name, _, domain = email.rpartition("@")
+    if domain in _GMAIL and name:
+        return name.split("+", 1)[0].replace(".", "") + "@gmail.com"
+    return email
+
+
+def on_admin_list(email: Any) -> bool:
+    """Whether this address is in ADMIN_EMAILS (case-insensitive; Gmail dots and +tags ignored)."""
+    key = _email_key(email)
+    return bool(key) and "@" in key and key in {_email_key(e) for e in admin_emails()}
+
+
 def _listed_admin(email: str, email_verified: Any) -> bool:
     """Admin by the owner's list: only for an address the identity provider has verified."""
     verified = email_verified is True or str(email_verified).strip().lower() == "true"
-    return verified and (email or "").strip().lower() in admin_emails()
+    return verified and on_admin_list(email)
 
 
 def unlimited_quota(user: Optional[User]) -> bool:
@@ -243,10 +269,9 @@ def unlimited_quota(user: Optional[User]) -> bool:
     """
     if not user or is_guest(user) or user.get("role") != "admin":
         return False
-    listed = admin_emails()
-    if not listed:
+    if not admin_emails():
         return True
-    return user.get("auth") not in ("local", "guest") and (user.get("email") or "").strip().lower() in listed
+    return user.get("auth") not in ("local", "guest") and on_admin_list(user.get("email"))
 
 
 def is_workspace_admin(user: Optional[User]) -> bool:
@@ -261,6 +286,30 @@ def is_workspace_admin(user: Optional[User]) -> bool:
     Guests never.
     """
     return unlimited_quota(user)
+
+
+def admin_reason(user: Optional[User]) -> str:
+    """Why this account is not an admin, in plain words, so the owner can fix it themselves ("" for an admin).
+    Speaks only about the account's own email, never about who else is on the list."""
+    if not user or is_guest(user):
+        return "Guests are never admins. Sign in first."
+    if is_workspace_admin(user):
+        return ""
+    sso = user.get("auth") not in ("local", "guest", None)
+    if admin_emails():
+        if not sso:
+            return ("You are signed in with email and password. On this workspace admin rights come only from "
+                    "Continue with Google with an email on the admin list (ADMIN_EMAILS). Sign out, then use "
+                    "Continue with Google.")
+        if not on_admin_list(user.get("email")):
+            return (f"You are signed in with Google as `{user.get('email', '')}`, and that email is not on the "
+                    "admin list (ADMIN_EMAILS in the app secrets). Add it there, save, then sign out and sign in "
+                    "again.")
+        return "Your email is on the admin list. Sign out, then Continue with Google again to get admin rights."
+    return ("No admin list (ADMIN_EMAILS) is set in the app secrets, so the admin is the first account ever created "
+            "on this workspace, and that is another account. To make yourself admin, add "
+            "ADMIN_EMAILS = [\"your Google email\"] at the top of the app secrets (above any [section]), then sign out "
+            "and use Continue with Google with that email.")
 
 
 def list_users() -> List[User]:

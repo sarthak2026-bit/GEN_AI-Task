@@ -635,7 +635,9 @@ Every test also fails on any **JS console error or uncaught page error**.
   | RED | >= 80 % | 0 / 0 / 0 | reserve for admins; cached answers still served; notice with the reset time (00:00 UTC = 05:30 IST) and the BYOK panel |
 
   Admin · Unlimited = `accounts.unlimited_quota()`: with `ADMIN_EMAILS`, an admin whose SSO email is listed
-  (case-insensitive; a local account's typed email never counts); without the list, any admin (the first account).
+  (case-insensitive, Gmail dots / +tags ignored: `on_admin_list`; a local account's typed email never counts); without
+  the list, any admin (the first account). `admin_emails()` also finds `ADMIN_EMAILS` pasted under a `[section]` of
+  the secrets by mistake. `admin_reason(user)` says in plain words why an account is not admin (only its own email).
   BYOK users skip the governor (not counted, not refused) but keep the per-minute limits. A refusal raises
   `ui.QuotaLimited` (a `RateLimited`), shown with `quota_view.handle_refusal()`. Counters name their UTC day, expire an
   hour after it, and store users only as `user_hash()`. Tokens and cache hits are added up in memory and written with
