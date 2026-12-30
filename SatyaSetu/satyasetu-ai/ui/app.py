@@ -103,6 +103,31 @@ def start_scheduler():
 start_scheduler()
 
 
+SHARED_CLEANUP = "shared-2026-12-30"  # the owner asked to remove every shared document from the live workspace
+
+
+@st.cache_resource(show_spinner=False)
+def cleanup_shared_documents() -> bool:
+    """Once per database, on the durable workspace database only (Postgres: the live app; never local SQLite, the
+    unit tests or the E2E server): delete every shared document (index, disk, bucket) and keep them deleted, even
+    the sample PDFs that ship with the code (src.ingestion.indexer.purge_shared_once). Runs before the restore
+    below, so nothing is brought back while it works. Personal documents are never touched."""
+    if not db.is_postgres():
+        return False
+    try:
+        from src.ingestion.indexer import purge_shared_once
+
+        purge_shared_once(SHARED_CLEANUP)
+    except Exception as exc:  # noqa: BLE001 - a cleanup must never stop the app; it is retried on the next start
+        import logging
+
+        logging.getLogger("satyasetu").warning("Shared document cleanup failed: %s", type(exc).__name__)
+    return True
+
+
+cleanup_shared_documents()
+
+
 @st.cache_resource(show_spinner=False)
 def restore_documents() -> bool:
     """Once per server process: bring back uploaded PDFs from object storage (Supabase Storage) that this fresh

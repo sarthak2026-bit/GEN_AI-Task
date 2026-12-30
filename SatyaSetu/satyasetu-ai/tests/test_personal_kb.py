@@ -159,6 +159,9 @@ class KBTestCase(unittest.TestCase):
             mock.patch.object(object_store, "download_bytes", self.bucket.download_bytes),
             mock.patch.object(object_store, "_read_pending", lambda: json.loads(self.meta.get("p", "{}"))),
             mock.patch.object(object_store, "_write_pending", lambda d: self.meta.__setitem__("p", json.dumps(d))),
+            # app_meta for the removed shared documents and the one-time cleanup marker (never the real database)
+            mock.patch.object(indexer, "_meta_get", self.meta.get),
+            mock.patch.object(indexer, "_meta_set", self.meta.__setitem__),
         ]
         for p in patches:
             p.start()
@@ -308,6 +311,40 @@ class PersonalKB(KBTestCase):
         self.assertIn("forty two lakh", self.texts(self.search(A, "Alpha budget")))
         self.assertNotIn("Pune", self.texts(self.search(A, "Pune launch date")))
         self.assertEqual(set(indexer.index_stats(None)["sources"]), {"sample.pdf"})
+
+    # --- deleted shared documents stay deleted; the one-time shared cleanup ---------------------------------------
+    def test_a_deleted_sample_document_is_not_indexed_again_from_disk(self):
+        sample = make_pdf(self.settings.raw_pdf_dir / "sample.pdf", LEGACY)
+        indexer.index_files([sample], SHARED)
+        self.assertEqual(indexer.delete_document("sample.pdf", SHARED)["errors"], [])
+        self.assertEqual(indexer.removed_shared(), {"sample.pdf"})
+        make_pdf(sample, LEGACY)  # a fresh disk: the sample PDF ships with the code again
+        indexer.index_directory()
+        self.assertEqual(indexer.index_stats(None)["sources"], {}, "stays deleted")
+        self.assertNotIn("pdfs/sample.pdf", self.bucket.objects, "not uploaded again either")
+        indexer.index_files([sample], SHARED)  # added again on purpose
+        self.assertEqual(set(indexer.index_stats(None)["sources"]), {"sample.pdf"})
+        self.assertEqual(indexer.removed_shared(), set())
+
+    def test_shared_cleanup_runs_once_and_never_touches_personal_documents(self):
+        self.add_legacy_shared("visitor_policy.pdf", LEGACY)  # indexed before owners existed
+        self.upload(SHARED, "sample.pdf", BETA)                 # on disk and in the bucket
+        self.bucket.objects["pdfs/only_in_bucket.pdf"] = b"%PDF-1.4 stored"
+        self.upload(A, "alpha.pdf", ALPHA)
+        report = indexer.purge_shared_once("test")
+        self.assertEqual(report["deleted"], ["only_in_bucket.pdf", "sample.pdf", "visitor_policy.pdf"])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(indexer.index_stats(None)["sources"], {}, "no shared document left in the index")
+        self.assertEqual(list(self.settings.raw_pdf_dir.glob("*.pdf")), [], "nor on disk")
+        self.assertEqual([k for k in self.bucket.objects if k.startswith("pdfs/")], [], "nor in the bucket")
+        self.assertEqual(set(indexer.index_stats(A)["sources"]), {"alpha.pdf"}, "personal documents untouched")
+        self.assertIn(f"users/{A}/alpha.pdf", self.bucket.objects)
+        self.assertIsNone(indexer.purge_shared_once("test"), "once per database")
+        # A reboot: the sample PDF is back on disk with the code, the index is rebuilt; it stays deleted.
+        make_pdf(self.settings.raw_pdf_dir / "sample.pdf", BETA)
+        indexer.index_directory()
+        self.assertEqual(indexer.index_stats(None)["sources"], {})
+        self.assertEqual(set(indexer.index_stats(A)["sources"]), {"alpha.pdf"})
 
     def test_owner_ids_can_never_name_a_path(self):
         for bad in ("../x", "a/b", "guest-abc123", "", "a b"):

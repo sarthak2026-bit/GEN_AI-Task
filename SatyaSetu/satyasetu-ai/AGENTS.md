@@ -241,7 +241,12 @@ are "Shared (read-only)" and only an admin deletes them (an admin can never dele
 document); guests write nothing. "Admin" everywhere in the UI (`satya_ui.is_admin()`) is `accounts.is_workspace_admin`
 = the Admin · Unlimited rule (`unlimited_quota`): with `ADMIN_EMAILS`, only a Google (SSO) account with a listed,
 verified email, never a password account even if its stored role says admin; without the list, the admin role. A
-shared delete is checked again against the stored account, so a role taken away since sign-in no longer counts. The API's `/ask` and `/ingest` use the shared scope. Every caller of retrieval
+shared delete is checked again against the stored account, so a role taken away since sign-in no longer counts.
+A deleted shared document stays deleted: its name is kept in `app_meta` (`kb_removed_shared`, `indexer.removed_shared`)
+and skipped when the shared folder is indexed, so the sample PDFs that ship in `data/raw_pdfs` don't come back on a
+fresh disk; indexing the same name again as shared clears it. `indexer.purge_shared_once(marker)` deletes every
+shared document once per database; `ui/app.py: cleanup_shared_documents` runs it (marker `shared-2026-12-30`, the
+owner's request) only on a Postgres database (the live app), never on SQLite, so unit and E2E runs keep the samples. The API's `/ask` and `/ingest` use the shared scope. Every caller of retrieval
 (Ask, the Assistant's Knowledge plugin, VaaniSetu, automations) passes the owner. Tests: `tests/test_personal_kb.py`.
 
 **3-tier answers, no dead ends.** There is no "insufficient verified evidence" reply any more: every path ends in

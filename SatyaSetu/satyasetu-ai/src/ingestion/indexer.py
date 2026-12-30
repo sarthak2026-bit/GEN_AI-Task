@@ -419,19 +419,109 @@ def index_documents(pages: Sequence[Document], owner: str = SHARED_OWNER) -> Dic
     return summary
 
 
+# --- Removed shared documents ------------------------------------------------------------------------------------
+# A deleted shared document must stay deleted. The sample PDFs ship with the code (data/raw_pdfs), so a fresh disk
+# would index them again; their names are therefore kept in the app database (app_meta, which outlives a reboot)
+# and skipped when the shared folder is indexed. Indexing the same file name again as shared clears its mark.
+REMOVED_SHARED_KEY = "kb_removed_shared"
+
+
+def _meta_get(key: str) -> Optional[str]:
+    """One value of the app database's app_meta table (tests replace this and `_meta_set` with a dict)."""
+    from src import db
+
+    with db.db_conn() as conn:
+        return db.get_meta(conn, key)
+
+
+def _meta_set(key: str, value: str) -> None:
+    from src import db
+
+    with db.db_conn() as conn:
+        db.set_meta(conn, key, value)
+
+
+def removed_shared() -> set:
+    """Names of shared documents that were deleted. Never raises (empty if the database can't be read)."""
+    import json
+
+    try:
+        raw = _meta_get(REMOVED_SHARED_KEY)
+        data = json.loads(raw) if raw else []
+        return {str(n) for n in data} if isinstance(data, list) else set()
+    except Exception as exc:  # noqa: BLE001 - a missing mark must never break indexing
+        logger.warning("Could not read the removed shared documents: %s", type(exc).__name__)
+        return set()
+
+
+def _update_removed_shared(add: Iterable[str] = (), drop: Iterable[str] = ()) -> bool:
+    import json
+
+    add, drop = set(add), set(drop)
+    if not add and not drop:
+        return True
+    try:
+        raw = _meta_get(REMOVED_SHARED_KEY)
+        before = set(json.loads(raw)) if raw else set()
+        names = (before | add) - drop
+        if names != before:
+            _meta_set(REMOVED_SHARED_KEY, json.dumps(sorted(names), ensure_ascii=False))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not update the removed shared documents: %s", type(exc).__name__)
+        return False
+
+
+def purge_shared_once(marker: str) -> Optional[Dict]:
+    """Delete every shared document from every layer (index, disk, bucket) once per database, and keep them
+    deleted (`removed_shared`). `marker` names the cleanup; a second call with it does nothing (returns None).
+    Used for a one-time cleanup the owner asked for (ui/app.py). Personal documents are never touched."""
+    key = f"kb_purge:{marker}"[:64]
+    if _meta_get(key):
+        return None
+    names = set(index_stats(SHARED_OWNER)["sources"])
+    folder = get_settings().raw_pdf_dir
+    if folder.is_dir():
+        names |= {p.name for p in folder.glob("*.pdf")}
+    if object_store.configured():
+        try:
+            names |= set(object_store.list_files(SHARED_OWNER))
+        except (object_store.StorageError, ValueError, OSError) as exc:
+            logger.warning("Shared cleanup: could not list the bucket (%s)", type(exc).__name__)
+    report = {"deleted": [], "chunks": 0, "errors": []}
+    for name in sorted(names):
+        try:
+            part = delete_document(name, SHARED_OWNER)
+        except Exception as exc:  # noqa: BLE001 - one document must not stop the others
+            report["errors"].append(f"{type(exc).__name__}")
+            continue
+        report["deleted"].append(name)
+        report["chunks"] += part["chunks"]
+        report["errors"] += part["errors"]
+    if not report["errors"]:
+        _meta_set(key, str(int(time.time())))
+    logger.info("Shared cleanup %s: %d document(s), %d chunk(s) removed, %d error(s)", marker,
+                len(report["deleted"]), report["chunks"], len(report["errors"]))
+    return report
+
+
 def index_files(paths: Iterable[Path], owner: str = SHARED_OWNER) -> Dict:
     """Index PDFs for `owner`, then copy them to object storage (if configured) so they survive a reboot."""
     owner = safe_owner(owner)
     paths = [Path(p) for p in paths]
     summary = index_documents(load_pdfs(paths), owner)
     if summary.get("chunks"):
+        if owner == SHARED_OWNER:
+            _update_removed_shared(drop=summary["files"])  # added again on purpose
         summary["storage"] = object_store.upload_files((p for p in paths if p.name in summary["files"]), owner)
     return summary
 
 
 def _index_folder(directory: Path, owner: str) -> Dict:
-    """Index one owner's folder, skipping documents deleted while the bucket was down."""
+    """Index one owner's folder, skipping documents deleted while the bucket was down and deleted shared ones."""
     deleted = set(object_store.pending_deletes(owner)) if object_store.configured() else set()
+    if owner == SHARED_OWNER:
+        deleted |= removed_shared()
     pages = [p for p in load_directory(directory) if p.metadata.get("source") not in deleted] \
         if directory.is_dir() else []
     summary = index_documents(pages, owner)
@@ -518,6 +608,8 @@ def delete_document(source: str, owner: str = SHARED_OWNER, directory: Path | No
             _save_bm25_store([c for c in store.get("chunks", [])
                               if not (c["metadata"]["source"] == name and owner_of(c["metadata"]) == owner)])
         report["index"] = "deleted"
+    if owner == SHARED_OWNER and not _update_removed_shared(add=[name]):
+        report["errors"].append("it could not be marked deleted, so a sample document may come back after a restart")
 
     path = Path(directory or doc_dir(owner)) / name
     try:

@@ -112,6 +112,8 @@ class KnowledgeBaseDelete(unittest.TestCase):
             mock.patch.object(object_store, "download_bytes", self.bucket.download_bytes),
             mock.patch.object(object_store, "_read_pending", self._read_pending),
             mock.patch.object(object_store, "_write_pending", self._write_pending),
+            mock.patch.object(indexer, "_meta_get", self.meta.get),  # removed shared documents: same dict
+            mock.patch.object(indexer, "_meta_set", self.meta.__setitem__),
         ]
         for p in patches:
             p.start()
