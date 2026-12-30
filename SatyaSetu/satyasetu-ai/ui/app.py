@@ -7,6 +7,8 @@ locally (`streamlit run ui/app.py`) and on Streamlit Community Cloud
 
 from __future__ import annotations
 
+import importlib
+import logging
 import os
 import sys
 from pathlib import Path
@@ -18,6 +20,24 @@ ROOT = UI_DIR.parent
 for path in (str(ROOT), str(UI_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
+
+import fresh_code  # noqa: E402
+
+fresh_code = importlib.reload(fresh_code)  # always the version on disk
+
+
+@st.cache_resource(show_spinner=False)
+def code_registry() -> dict:
+    """File times of the project's loaded modules, kept for the whole server process (ui/fresh_code.py)."""
+    return {}
+
+
+# A push pulled into the running server (Streamlit Community Cloud) must not leave old modules behind: drop them
+# before anything of the project's is imported, so this run imports the code on disk.
+try:
+    fresh_code.refresh(code_registry(), (UI_DIR, ROOT / "src"))
+except Exception:  # never block the app over this
+    logging.getLogger("satyasetu").exception("Could not check for updated code.")
 
 # Streamlit secrets -> environment, before src.config reads it.
 try:
