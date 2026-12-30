@@ -11,7 +11,11 @@ We do not sell your data. We do not show ads. The app contains no analytics or t
 
 **If you sign in with Google**, we receive your **email address**, your **name**, Google's account ID for you (the `sub` value) and whether your email is verified. The app does **not** read, use or save your Google profile photo, contacts, Drive or any other Google data, and it does not store Google access or refresh tokens. Streamlit keeps a signed sign-in cookie in your browser, which may hold the identity details Google returns, until you sign out.
 
-**If you create a SatyaSetu account**, we store a username, a display name, an optional email address and your password. The password is stored only as a salted scrypt hash, never as plain text. Recovery codes are hashed the same way.
+**If you create a SatyaSetu account**, we store your full name, your email address, an internal username made from it (older accounts chose their own) and your password. The password is stored only as a salted scrypt hash, never as plain text. Recovery codes are hashed the same way.
+
+**Staying signed in.** After you sign in with your email and password, your browser keeps a cookie named `ss_session` for up to **30 days**, so a reload or a new tab keeps you signed in. It holds only a random token: no name, email, account ID or password. The server stores only a one-way hash of that token, and **Sign out** deletes it at once, which ends that sign-in on every server. Changing your password signs out your other browsers.
+
+**Forgot password codes.** When you ask for a code, we email a 6-digit code to the address you typed, if an account uses it. To send it, your email address and the code go to the email service the operator has set up: **Gmail (Google)** or another SMTP provider, or **Resend** (see section 3). We store only a hash of the code and a one-way hash of the email address, with the time, the number of tries and whether the code was used. A code works once, for 10 minutes; these records are deleted after a day.
 
 **When you use the app while signed in**, we store:
 
@@ -58,8 +62,9 @@ The app runs on free tiers of outside services. To answer you, it sends data to 
 | **Microsoft Edge text-to-speech** | The text of the AI's spoken reply | When the Voice page reads an answer aloud |
 | **Google Fonts** | Your IP address and browser details (your browser loads the app's fonts) | Each page load |
 | **jsDelivr CDN** and **Google Cloud Storage** | Your IP address and browser details (your browser downloads the open-source MediaPipe face-model code and model file). No image, video or interview text | Only when you switch on the AI Interviewer's camera monitor |
+| **Gmail / SMTP provider** or **Resend** (email delivery) | Your email address, your display name and the 6-digit code, inside the verification email. Never a password, prompt or chat | Only when you click **Send verification code** or **Resend code** under "Forgot password?", for an email that has an account |
 
-Your name and email address are **not** sent to these AI services. Image Studio's "Enhance prompt" option is on by default. While it is on, your image idea is first sent to Groq or Gemini to be rewritten.
+Your name and email address are **not** sent to the AI services above. Image Studio's "Enhance prompt" option is on by default. While it is on, your image idea is first sent to Groq or Gemini to be rewritten.
 Please do not enter passwords, financial data, health data or other sensitive personal information in prompts.
 
 ## 4. Your Personal Knowledge Base

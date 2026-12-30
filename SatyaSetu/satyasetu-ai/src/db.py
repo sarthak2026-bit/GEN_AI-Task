@@ -11,7 +11,9 @@
 
 Tables (`init_db` creates them idempotently): users, projects, project_members, chat_sessions, chat_messages,
 usage_events, plus teammates, automations and artifacts (the app's custom assistants, scheduled prompts and saved
-reports) and app_meta (one-time migration markers). Each row keeps its full record as JSON in `record` next to
+reports), app_meta (one-time migration markers), auth_sessions ("stay signed in" tokens, hashed) and
+password_reset_codes (Forgot password 6-digit codes, hashed). A nullable column added to an existing table later is
+added to older databases on start (`_add_missing_columns`). Each row keeps its full record as JSON in `record` next to
 the columns used for lookups, so new fields never need a schema change.
 
 The knowledge base is separate: PDFs in object storage (src/storage, Supabase Storage when configured), vectors in
@@ -144,6 +146,30 @@ app_meta = sa.Table(
     "app_meta", metadata,
     sa.Column("key", sa.String(64), primary_key=True),
     sa.Column("value", sa.Text),
+)
+# "Stay signed in" for email/password accounts (ui/accounts.py: create_session). The browser keeps an opaque random
+# token in a cookie; only its SHA-256 is stored here, so a database leak can't sign anyone in. Deleted on Sign out.
+auth_sessions = sa.Table(
+    "auth_sessions", metadata,
+    sa.Column("token_hash", sa.String(64), primary_key=True),
+    sa.Column("user_id", sa.String(32), nullable=False, index=True),
+    sa.Column("created_at", sa.BigInteger, nullable=False),  # Unix seconds
+    sa.Column("expires_at", sa.BigInteger, nullable=False, index=True),
+    sa.Column("last_seen", sa.BigInteger),
+)
+# Forgot password: one row per 6-digit code request (ui/accounts.py: request_password_code). Only a salted scrypt
+# hash of the code is kept. A request for an email with no account is stored too (user_id NULL, no code, used), so
+# the cooldown and hourly cap behave the same either way and reveal nothing about which emails exist.
+password_reset_codes = sa.Table(
+    "password_reset_codes", metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("email_hash", sa.String(64), nullable=False, index=True),
+    sa.Column("user_id", sa.String(32), index=True),
+    sa.Column("code_hash", sa.String(255)),
+    sa.Column("expires_at", sa.BigInteger, nullable=False),
+    sa.Column("attempts", sa.Integer, nullable=False, default=0),
+    sa.Column("used", sa.Boolean, nullable=False, default=False),
+    sa.Column("created_at", sa.BigInteger, nullable=False, index=True),
 )
 
 USER_TABLES = (chat_messages, chat_sessions, project_members, projects, teammates, automations, artifacts,
@@ -348,6 +374,38 @@ def _lock_down_tables(url: str) -> None:
         log.warning("Could not enable row level security on the app tables: %s", mask(exc, url))
 
 
+def _add_missing_columns(url: str) -> None:
+    """`ALTER TABLE ... ADD COLUMN` for every nullable column in the schema that an older database lacks.
+
+    `create_all` creates missing tables (CREATE TABLE IF NOT EXISTS) but never changes an existing one, so a column
+    added to an existing table later would otherwise be missing on a database made before it. Only nullable columns
+    are added (safe on a table that already has rows); Postgres also gets IF NOT EXISTS, so two app servers starting
+    at once can't trip over each other. Never stops the app from starting.
+    """
+    try:
+        eng = engine(url)
+        inspector = sa.inspect(eng)
+        existing = set(inspector.get_table_names())
+        statements = []
+        for table in metadata.sorted_tables:
+            if table.name not in existing:
+                continue
+            have = {c["name"] for c in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in have or not column.nullable or column.primary_key:
+                    continue
+                kind = column.type.compile(dialect=eng.dialect)
+                guard = "IF NOT EXISTS " if is_postgres(url) else ""
+                statements.append(f'ALTER TABLE "{table.name}" ADD COLUMN {guard}"{column.name}" {kind}')
+        if statements:
+            with eng.begin() as conn:
+                for statement in statements:
+                    conn.execute(sa.text(statement))
+            log.info("Added %d missing column(s) to the app tables.", len(statements))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not add missing columns to the app tables: %s", mask(exc, url))
+
+
 def init_db(url: Optional[str] = None) -> str:
     """Create missing tables (idempotent), then run the one-time import of the old JSON library.
 
@@ -364,6 +422,7 @@ def init_db(url: Optional[str] = None) -> str:
         except Exception as exc:
             raise DatabaseError(f"Could not open the database ({describe(url)}): "
                                 f"{type(exc).__name__}: {mask(exc, url)}") from exc
+        _add_missing_columns(url)
         if is_postgres(url):
             _lock_down_tables(url)
         _ready.add(url)

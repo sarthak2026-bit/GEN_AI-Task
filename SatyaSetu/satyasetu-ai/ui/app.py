@@ -49,6 +49,7 @@ import auth_view  # noqa: E402
 import glass_theme  # noqa: E402
 import satya_ui as ui  # noqa: E402
 import scheduler  # noqa: E402
+import session_cookie  # noqa: E402
 
 # "locked": the sidebar always stays open on desktop, and the collapse arrows are hidden. ("expanded" lost to the
 # browser remembering one earlier collapse.) Phones still get a collapsible sidebar. The right edge is Streamlit's
@@ -139,14 +140,18 @@ if "user" not in st.session_state:
             auth_view.sso_problem(str(exc))
             st.stop()
     else:
-        st.html(hide_sidebar)
         with ui.database_guard():
-            auth_view.render()
-        st.stop()
+            restored = auth_view.restore_session()  # "stay signed in" cookie of an email/password account
+        if not restored:
+            st.html(hide_sidebar)
+            with ui.database_guard():
+                auth_view.render()
+            st.stop()
 
 user = ui.current_user()
 admin = ui.is_admin()
 guest = ui.is_guest()
+session_cookie.flush()  # sets the "stay signed in" cookie after an email/password sign-in (hidden, no layout)
 
 # First run on a fresh machine or Streamlit Cloud: build the sample knowledge base once.
 if "kb_bootstrapped" not in st.session_state:

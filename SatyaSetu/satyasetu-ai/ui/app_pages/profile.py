@@ -169,13 +169,15 @@ if not guest:  # guests have no password or recovery code
                         st.error("The new passwords do not match.", icon=":material/error:")
                     else:
                         try:
-                            accounts.change_password(user["id"], current, new)
+                            accounts.change_password(user["id"], current, new,
+                                                     keep_token=st.session_state.get("session_token"))
                             st.success("Password changed.", icon=":material/check:")
                         except ValueError as exc:
                             st.error(str(exc), icon=":material/error:")
 
             st.markdown("**:material/key: Recovery code**")
-            st.caption("Lets you reset a forgotten password from the sign-in screen ('Forgot password?'). "
+            st.caption("A backup for when an email code can't reach you: it resets a forgotten password from the "
+                       "sign-in screen ('Forgot password?' → 'Use a recovery code'). "
                        + ("You have one saved. Creating a new code makes the old one stop working."
                           if user.get("has_recovery") else "You do not have one yet: create it now and keep it safe."))
             if st.button("Create new recovery code" if user.get("has_recovery") else "Create recovery code",

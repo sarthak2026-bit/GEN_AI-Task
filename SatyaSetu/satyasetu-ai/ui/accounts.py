@@ -6,25 +6,31 @@ Two ways to sign in:
   (Google, Microsoft, Okta, ...) in `.streamlit/secrets.toml` under `[auth]`;
   the console then offers "Continue with ..." via `st.login`. Identity comes
   from the provider and is kept in a signed cookie.
-* Local accounts (works offline, no setup): username + password stored in
+* Local accounts (works offline, no setup): full name + email + password, stored in
   the `users` table of the app database (src/db.py). Passwords are hashed with scrypt and a per-user salt,
   compared in constant time, and an account locks for 5 minutes after 5
-  failed attempts.
+  failed attempts. Sign-in takes the email, or the username of an account made before emails were used.
+  A unique internal username is still derived from the email (the table needs one).
+
+Stay signed in: after an email/password sign-in the browser keeps an opaque random token in a cookie for 30 days;
+`auth_sessions` stores only its SHA-256, and Sign out deletes it (`create_session`, `user_for_session`).
 
 Admins: without `ADMIN_EMAILS` in the app's secrets, the first account created becomes the workspace admin.
 With `ADMIN_EMAILS` (e.g. on Streamlit Community Cloud, whose disk is wiped on every reboot), admin comes
 only from that list, and only for single-sign-on identities whose email the provider has verified: being
 first no longer makes anyone admin, and a local sign-up can't claim a listed address.
 
-Forgot password (no email server needed):
+Forgot password:
 
-* Recovery code: shown once when an account is created (and can be renewed on the
-  Profile page). It resets the password from the sign-in screen and is replaced
-  by a new code each time it is used.
+* Email code (the main way): a 6-digit code sent by the free email sender (src/auth/email_sender.py), valid for
+  10 minutes, single use, at most 5 wrong tries, a new code at most every 60 s and 5 an hour per email. A right
+  code signs the user in; a new password is optional (`request_password_code`, `verify_password_code`).
+* Recovery code (a fallback that needs no email server): created on the Profile page. It resets the password from
+  the sign-in screen and is replaced by a new code each time it is used.
 * Admin reset code: an admin creates a one-time code for a member, valid for
   30 minutes, and hands it over in person or by chat.
 
-Codes are stored only as scrypt hashes. Wrong codes count towards the same
+Codes are stored only as scrypt hashes. Wrong recovery / reset codes count towards the same
 5-attempt lock as passwords.
 """
 
@@ -39,6 +45,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -49,6 +56,9 @@ from src import db
 User = Dict[str, Any]
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
+EMAIL_RE = re.compile(r"^[a-z0-9._%+'-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
+                      r"\.[a-z]{2,24}$")
+MAX_EMAIL = 120
 MIN_PASSWORD = 8
 MAX_FAILED = 5
 LOCK_MINUTES = 5
@@ -70,6 +80,22 @@ DEFAULT_PROFILE: Dict[str, Any] = {
 }
 
 ROLES = ("admin", "member")
+
+DUPLICATE_EMAIL = "An account with this email already exists. Please Sign in or use Forgot password?"
+INVALID_LOGIN = ("Incorrect email or password. Forgot your password? Use **Forgot password?** below the password "
+                 "field to get a 6-digit code by email.")
+
+SESSION_DAYS = 30
+SESSION_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+
+OTP_DIGITS = 6
+OTP_MINUTES = 10
+OTP_MAX_ATTEMPTS = 5
+OTP_COOLDOWN_S = 60
+OTP_MAX_PER_HOUR = 5
+OTP_SENT = "If an account exists for that email, we've sent a 6-digit code."
+EMAIL_NOT_CONFIGURED = "Email sending is not configured on this server yet."
+CODE_INVALID = "That code is invalid or has expired. Request a new code."
 
 
 def _load_rows() -> Dict[str, Any]:
@@ -236,7 +262,62 @@ def get_user(user_id: str) -> Optional[User]:
     return public(found) if found else None
 
 
+def normalize_email(email: Any) -> str:
+    return str(email or "").strip().lower()
+
+
+def email_problem(email: str) -> Optional[str]:
+    """None for a usable address (already normalized), else what is wrong with it."""
+    if not email:
+        return "Enter your email address."
+    if len(email) > MAX_EMAIL or not EMAIL_RE.match(email) or ".." in email:
+        return "Enter a valid email address, like name@example.com."
+    return None
+
+
+def _local_by_email(users: List[User], email: str) -> List[User]:
+    return [u for u in users if u.get("auth") == "local" and normalize_email(u.get("email")) == email]
+
+
+def _unique_username(base: str, users: List[User]) -> str:
+    """An internal username derived from an email's local part: valid for USERNAME_RE and not taken yet."""
+    base = re.sub(r"[^a-z0-9_.-]", "", base.lower()).lstrip("._-")[:24] or "user"
+    if len(base) < 3:
+        base = (base + "user")[:24]
+    taken = {u.get("username") for u in users}
+    username, n = base, 1
+    while username in taken:
+        n += 1
+        username = f"{base}{n}"
+    return username
+
+
+def _new_local_user(users: List[User], username: str, password: str, display_name: str, email: str) -> User:
+    """Add a local account to `users` and save (caller holds _lock and checked the inputs)."""
+    listed = bool(admin_emails())
+    first = not users and not listed  # with an admin list, only listed SSO identities become admin
+    user = {
+        "id": library.new_id(),
+        "username": username,
+        "display_name": display_name.strip()[:60] or username,
+        "email": email.strip()[:MAX_EMAIL],
+        "role": "admin" if first else "member",
+        "auth": "local",
+        "password": hash_password(password),
+        "created": library.now(),
+        "last_login": library.now(),
+        "failed": 0,
+        "locked_until": None,
+        "profile": dict(DEFAULT_PROFILE),
+    }
+    _save(users + [user])
+    if first:
+        library.migrate_legacy(user["id"])
+    return user
+
+
 def create_user(username: str, password: str, display_name: str = "", email: str = "") -> User:
+    """Create a local account with a chosen username (scripts, tests and accounts made before email sign-up)."""
     username = username.strip().lower()
     if not USERNAME_RE.match(username):
         raise ValueError("Username: 3-32 characters, lowercase letters, numbers, '.', '_' or '-'.")
@@ -246,47 +327,70 @@ def create_user(username: str, password: str, display_name: str = "", email: str
         users = _load()
         if any(u.get("username") == username for u in users):
             raise ValueError("That username is taken.")
-        listed = bool(admin_emails())
-        first = not users and not listed  # with an admin list, only listed SSO identities become admin
-        user = {
-            "id": library.new_id(),
-            "username": username,
-            "display_name": display_name.strip()[:60] or username,
-            "email": email.strip()[:120],
-            "role": "admin" if first else "member",
-            "auth": "local",
-            "password": hash_password(password),
-            "created": library.now(),
-            "last_login": library.now(),
-            "failed": 0,
-            "locked_until": None,
-            "profile": dict(DEFAULT_PROFILE),
-        }
-        _save(users + [user])
-    if first:
-        library.migrate_legacy(user["id"])
+        user = _new_local_user(users, username, password, display_name, email)
     return public(user)
 
 
-def authenticate(username: str, password: str) -> Tuple[Optional[User], str]:
-    """Return (user, "") on success, or (None, reason)."""
-    username = (username or "").strip().lower()
+def create_account(full_name: str, email: str, password: str) -> User:
+    """The Create account form: full name + email + password. The internal username is derived from the email.
+
+    The email is normalized (trimmed, lower case) and must be unique among email/password accounts. A Google account
+    with the same address is a separate identity and never makes this one an admin: ADMIN_EMAILS only ever applies
+    to verified single sign-on emails (`unlimited_quota`, `sso_user`).
+    """
+    name = " ".join(str(full_name or "").split())[:60]
+    email = normalize_email(email)
+    if not name:
+        raise ValueError("Enter your full name.")
+    if problem := email_problem(email):
+        raise ValueError(problem)
+    if problem := password_problem(password):
+        raise ValueError(problem)
     with _lock:
         users = _load()
-        user = next((u for u in users if u.get("username") == username and u.get("auth") == "local"), None)
+        if _local_by_email(users, email):
+            raise ValueError(DUPLICATE_EMAIL)
+        user = _new_local_user(users, _unique_username(email.split("@")[0], users), password, name, email)
+    return public(user)
+
+
+def _locked_until(user: User) -> Optional[datetime]:
+    locked = user.get("locked_until")
+    if locked and datetime.fromisoformat(locked) > datetime.now():
+        return datetime.fromisoformat(locked)
+    return None
+
+
+def authenticate(identifier: str, password: str) -> Tuple[Optional[User], str]:
+    """Sign in with an email (any case) or, for older accounts, a username. Returns (user, "") or (None, reason).
+
+    The same message is shown for an unknown email and a wrong password, and an unknown one costs the same scrypt
+    work, so neither the wording nor the timing tells which emails have accounts.
+    """
+    ident = (identifier or "").strip().lower()
+    with _lock:
+        users = _load()
+        if "@" in ident:
+            candidates = _local_by_email(users, ident)
+            if not candidates:  # an account made before email sign-up may use an address-like username
+                candidates = [u for u in users if u.get("username") == ident and u.get("auth") == "local"]
+        else:
+            candidates = [u for u in users if u.get("username") == ident and u.get("auth") == "local"]
+        if not candidates:
+            verify_password(password, _DUMMY_HASH)  # same work as a real check: no account probing by timing
+            return None, INVALID_LOGIN
+        open_ = [u for u in candidates if _locked_until(u) is None]
+        if not open_:
+            return None, f"Too many failed attempts. Try again after {_locked_until(candidates[0]):%H:%M}."
+        user = next((u for u in open_ if verify_password(password, u.get("password"))), None)
         if user is None:
-            verify_password(password, _DUMMY_HASH)  # same work as a real check: no username probing by timing
-            return None, "Incorrect username or password."
-        locked = user.get("locked_until")
-        if locked and datetime.fromisoformat(locked) > datetime.now():
-            return None, f"Too many failed attempts. Try again after {datetime.fromisoformat(locked):%H:%M}."
-        if not verify_password(password, user.get("password")):
-            user["failed"] = int(user.get("failed") or 0) + 1
-            if user["failed"] >= MAX_FAILED:
-                user["failed"] = 0
-                user["locked_until"] = (datetime.now() + timedelta(minutes=LOCK_MINUTES)).isoformat(timespec="seconds")
+            for u in open_:
+                u["failed"] = int(u.get("failed") or 0) + 1
+                if u["failed"] >= MAX_FAILED:
+                    u["failed"] = 0
+                    u["locked_until"] = (datetime.now() + timedelta(minutes=LOCK_MINUTES)).isoformat(timespec="seconds")
             _save(users)
-            return None, "Incorrect username or password."
+            return None, INVALID_LOGIN
         user.update(failed=0, locked_until=None, last_login=library.now())
         _save(users)
         return public(user), ""
@@ -363,7 +467,8 @@ def update_user(user_id: str, **fields: Any) -> User:
         return public(user)
 
 
-def change_password(user_id: str, current: str, new: str) -> None:
+def change_password(user_id: str, current: str, new: str, keep_token: Optional[str] = None) -> None:
+    """Change the password; every other "stay signed in" browser is signed out (this one keeps `keep_token`)."""
     if problem := password_problem(new):
         raise ValueError(problem)
     with _lock:
@@ -375,6 +480,22 @@ def change_password(user_id: str, current: str, new: str) -> None:
             raise ValueError("The current password is incorrect.")
         user["password"] = hash_password(new)
         _save(users)
+    revoke_user_sessions(user_id, keep_token=keep_token)
+
+
+def set_password_after_code(user_id: str, new: str, keep_token: Optional[str] = None) -> None:
+    """The optional "Create a new password?" step after a verified email code (the code already proved the email
+    is theirs, so no current password is asked). Other signed-in browsers are signed out."""
+    if problem := password_problem(new):
+        raise ValueError(problem)
+    with _lock:
+        users = _load()
+        user = next((u for u in users if u["id"] == user_id), None)
+        if user is None or user.get("auth") != "local":
+            raise ValueError("This account signs in with single sign-on; its password is managed by the provider.")
+        user.update(password=hash_password(new), failed=0, locked_until=None)
+        _save(users)
+    revoke_user_sessions(user_id, keep_token=keep_token)
 
 
 # ---------------------------------------------------------------------------
@@ -425,7 +546,8 @@ def admin_reset_code(admin_id: str, user_id: str) -> str:
 
 
 def reset_password(username: str, code: str, new: str) -> Tuple[Optional[User], str, str]:
-    """Reset a forgotten password with a recovery code or an admin reset code.
+    """Reset a forgotten password with a recovery code or an admin reset code. `username` may also be the
+    account's email.
 
     Returns (user, new_recovery_code, "") on success or (None, "", reason). A used recovery code is
     replaced by a new one, which the caller must show to the user.
@@ -437,6 +559,8 @@ def reset_password(username: str, code: str, new: str) -> Tuple[Optional[User], 
     with _lock:
         users = _load()
         user = next((u for u in users if u.get("username") == username and u.get("auth") == "local"), None)
+        if user is None and "@" in username:
+            user = next(iter(_local_by_email(users, username)), None)
         if user is None:
             verify_password(code, _DUMMY_HASH)  # same work as a real check: no username probing by timing
             return None, "", "That username and code do not match."
@@ -466,7 +590,8 @@ def reset_password(username: str, code: str, new: str) -> Tuple[Optional[User], 
                     last_login=library.now())
         user.pop("reset", None)
         _save(users)
-        return public(user), new_code, ""
+    revoke_user_sessions(user["id"])  # the old password's browsers are signed out
+    return public(user), new_code, ""
 
 
 def set_role(user_id: str, role: str) -> None:
@@ -487,7 +612,180 @@ def delete_user(user_id: str) -> None:
         if target.get("role") == "admin" and sum(u.get("role") == "admin" for u in users) == 1 and len(users) > 1:
             raise ValueError("Make another member an admin before deleting the only admin.")
         _save([u for u in users if u["id"] != user_id])
+    revoke_user_sessions(user_id)
     library.UserLibrary(user_id).erase()
+
+
+# ---------------------------------------------------------------------------
+# Stay signed in: opaque session tokens (email/password accounts only)
+# ---------------------------------------------------------------------------
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def create_session(user_id: str, days: int = SESSION_DAYS) -> str:
+    """A new random token for the browser's cookie; only its SHA-256 is stored. Returns the token (once)."""
+    library.check_id(user_id)
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    row = {"token_hash": _sha256(token), "user_id": user_id, "created_at": now,
+           "expires_at": now + days * 86400, "last_seen": now}
+    library._write(lambda conn: conn.execute(sa.insert(db.auth_sessions).values(**row)))
+    return token
+
+
+def user_for_session(token: Optional[str]) -> Optional[User]:
+    """The email/password account a cookie token belongs to, or None (unknown, expired, revoked, or not a local
+    account). An expired row is deleted when it is seen."""
+    if not token or not SESSION_TOKEN_RE.match(str(token)):
+        return None
+    digest, now = _sha256(str(token)), int(time.time())
+    t = db.auth_sessions
+    with db.db_conn() as conn:
+        row = conn.execute(sa.select(t.c.user_id, t.c.expires_at).where(t.c.token_hash == digest)).first()
+        if row is None:
+            return None
+        if row.expires_at <= now:
+            conn.execute(sa.delete(t).where(t.c.token_hash == digest))
+            return None
+        conn.execute(sa.update(t).where(t.c.token_hash == digest).values(last_seen=now))
+    user = next((u for u in _load() if u["id"] == row.user_id), None)
+    if user is None or user.get("auth") != "local":
+        return None
+    return public(user)
+
+
+def revoke_session(token: Optional[str]) -> None:
+    """Sign out: the token stops working at once, on every server."""
+    if token and SESSION_TOKEN_RE.match(str(token)):
+        digest = _sha256(str(token))
+        library._write(lambda conn: conn.execute(sa.delete(db.auth_sessions).where(
+            db.auth_sessions.c.token_hash == digest)))
+
+
+def revoke_user_sessions(user_id: str, keep_token: Optional[str] = None) -> None:
+    """Sign the account out of every browser (except the one holding `keep_token`), and drop expired tokens."""
+    t = db.auth_sessions
+    keep = _sha256(keep_token) if keep_token else None
+
+    def _work(conn: sa.Connection) -> None:
+        cond = t.c.user_id == user_id
+        if keep:
+            cond = sa.and_(cond, t.c.token_hash != keep)
+        conn.execute(sa.delete(t).where(cond))
+        conn.execute(sa.delete(t).where(t.c.expires_at <= int(time.time())))
+
+    library._write(_work)
+
+
+# ---------------------------------------------------------------------------
+# Forgot password: 6-digit email codes
+# ---------------------------------------------------------------------------
+
+def _email_hash(email: str) -> str:
+    return _sha256("satyasetu-reset:" + email)
+
+
+def new_otp() -> str:
+    """A uniformly random 6-digit code from the OS's secure generator (leading zeros kept)."""
+    return f"{secrets.randbelow(10 ** OTP_DIGITS):0{OTP_DIGITS}d}"
+
+
+def request_password_code(email: str) -> Tuple[bool, str, int]:
+    """Step A of Forgot password. Returns (sent, message, seconds to wait before the next request).
+
+    Same answer whether or not the email has an account (OTP_SENT), and the cooldown and hourly cap count every
+    request, so nothing tells which emails exist. A code is only made and emailed for an email/password account.
+    The code itself never leaves this function except inside the email.
+    """
+    from src.auth import email_sender
+
+    email = normalize_email(email)
+    if problem := email_problem(email):
+        return False, problem, 0
+    if not email_sender.configured():
+        return False, EMAIL_NOT_CONFIGURED, 0
+    now = int(time.time())
+    ehash = _email_hash(email)
+    t = db.password_reset_codes
+    with db.db_conn() as conn:
+        recent = conn.execute(sa.select(t.c.created_at).where(t.c.email_hash == ehash, t.c.created_at > now - 3600)
+                              .order_by(t.c.created_at.desc())).scalars().all()
+    if recent and now - recent[0] < OTP_COOLDOWN_S:
+        wait = OTP_COOLDOWN_S - (now - recent[0])
+        return False, f"Please wait {wait} seconds before requesting another code.", wait
+    if len(recent) >= OTP_MAX_PER_HOUR:
+        wait = max(1, 3600 - (now - recent[-1]))
+        return False, "Too many codes were requested for this email. Try again in about an hour.", wait
+
+    with _lock:
+        candidates = _local_by_email(_load(), email)
+    user = max(candidates, key=lambda u: u.get("last_login") or "", default=None)
+    code = new_otp() if user else None
+    row = {"email_hash": ehash, "user_id": user["id"] if user else None,
+           "code_hash": hash_password(code) if code else None, "expires_at": now + OTP_MINUTES * 60,
+           "attempts": 0, "used": user is None, "created_at": now}
+
+    def _store(conn: sa.Connection) -> int:
+        # Only the newest code works: earlier unused ones stop now. Rows older than a day are cleaned up.
+        conn.execute(sa.update(t).where(t.c.email_hash == ehash, t.c.used.is_(False)).values(used=True))
+        conn.execute(sa.delete(t).where(t.c.created_at < now - 86400))
+        return conn.execute(sa.insert(t).values(**row)).inserted_primary_key[0]
+
+    with db.db_conn() as conn:
+        row_id = _store(conn)
+    if user:
+        try:
+            email_sender.send_otp(email, code, user.get("display_name") or "", OTP_MINUTES)
+        except (email_sender.EmailNotConfigured, email_sender.EmailSendError):
+            library._write(lambda conn: conn.execute(sa.update(t).where(t.c.id == row_id).values(used=True)))
+            return False, "We couldn't send the email right now. Please try again in a few minutes.", 0
+    return True, OTP_SENT, OTP_COOLDOWN_S
+
+
+def verify_password_code(email: str, code: str) -> Tuple[Optional[User], str]:
+    """Step C: check the 6-digit code. Returns (user, "") and signs nothing in by itself, or (None, reason).
+
+    Constant-time comparison (scrypt + hmac.compare_digest), 10-minute expiry, single use (marked used before the
+    account is returned, atomically, so the same code can't open two sessions), and after 5 wrong tries the code
+    stops working.
+    """
+    email = normalize_email(email)
+    digits = re.sub(r"\D", "", code or "")
+    if len(digits) != OTP_DIGITS:
+        return None, f"Enter the {OTP_DIGITS}-digit code from the email."
+    ehash, now = _email_hash(email), int(time.time())
+    t = db.password_reset_codes
+    with db.db_conn() as conn:
+        row = conn.execute(sa.select(t).where(t.c.email_hash == ehash, t.c.used.is_(False), t.c.user_id.is_not(None))
+                           .order_by(t.c.created_at.desc(), t.c.id.desc()).limit(1)).first()
+        if row is None:
+            verify_password(digits, _DUMMY_HASH)  # same work either way
+            return None, CODE_INVALID
+        if row.expires_at <= now:
+            conn.execute(sa.update(t).where(t.c.id == row.id).values(used=True))
+            return None, "That code has expired. Request a new code."
+        if not verify_password(digits, row.code_hash):
+            attempts = int(row.attempts or 0) + 1
+            spent = attempts >= OTP_MAX_ATTEMPTS
+            conn.execute(sa.update(t).where(t.c.id == row.id).values(attempts=t.c.attempts + 1, used=spent))
+            if spent:
+                return None, "Too many wrong attempts. This code no longer works; request a new one."
+            left = OTP_MAX_ATTEMPTS - attempts
+            return None, f"That code is not correct. {left} attempt{'s' if left != 1 else ''} left."
+        claimed = conn.execute(sa.update(t).where(t.c.id == row.id, t.c.used.is_(False)).values(used=True)).rowcount
+        if claimed != 1:
+            return None, CODE_INVALID
+        user_id = row.user_id
+    with _lock:
+        users = _load()
+        user = next((u for u in users if u["id"] == user_id and u.get("auth") == "local"), None)
+        if user is None:
+            return None, CODE_INVALID
+        user.update(failed=0, locked_until=None, last_login=library.now())  # the email proved it is theirs
+        _save(users)
+    return public(user), ""
 
 
 _SSO_CLIENT_KEYS = ("client_id", "client_secret", "server_metadata_url")

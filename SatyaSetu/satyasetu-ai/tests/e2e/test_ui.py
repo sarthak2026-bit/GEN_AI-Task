@@ -83,6 +83,10 @@ def drawer_go_to(page: Page, url_path: str) -> None:
 
 
 def open_sign_in(page: Page, base_url: str) -> None:
+    """A fresh visitor's sign-in screen. An email/password sign-in now keeps the browser signed in (the ss_session
+    cookie, tests/e2e/test_auth_otp.py checks it), so that cookie is dropped first: tests that switch accounts this
+    way act like a different browser."""
+    page.context.clear_cookies(name="ss_session")
     page.goto(base_url)
     expect(page.locator(".st-key-auth_card")).to_be_visible(timeout=TIMEOUT)
     settle(page)
@@ -121,7 +125,8 @@ def enter_guest(page: Page, base_url: str) -> None:
 
 def sign_in(page: Page, base_url: str, account: Dict[str, str]) -> None:
     open_sign_in(page, base_url)
-    page.locator(".st-key-signin_username input").fill(account["username"])
+    # The seeded accounts were made with a username (accounts.create_user): the "Email ID" field still takes one.
+    page.locator(".st-key-signin_email input").fill(account["username"])
     page.locator(".st-key-signin_password input").fill(account["password"])
     page.locator("[data-testid='stForm']").get_by_role("button", name=re.compile("Sign in")).click()
     expect(page.locator(".st-key-auth_card")).to_have_count(0, timeout=FIRST_RUN_TIMEOUT)

@@ -154,6 +154,11 @@ def app_server(e2e_tmp: Path, e2e_account: Dict[str, str], e2e_member: Dict[str,
         "BM25_PATH": str(e2e_tmp / "qdrant_db" / "bm25_index.pkl"),
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
+        # Forgot password: no real email is ever sent. With the offline fake on, src/auth/email_sender.py keeps each
+        # message in memory and appends {"to", "code"} here (inside this temp folder only), so
+        # tests/e2e/test_auth_otp.py can type the 6-digit code. Real SMTP / Resend settings are blanked.
+        "SATYASETU_E2E_OUTBOX": str(e2e_tmp / "outbox.jsonl"),
+        "SMTP_HOST": "", "SMTP_USER": "", "SMTP_PASS": "", "SMTP_FROM": "", "RESEND_API_KEY": "",
     })
     # Documents added or deleted by a test live in these temp folders only (tests/e2e/test_knowledge_base.py):
     # the shared sample PDFs, and each signed-in account's personal PDFs (USER_PDF_DIR/<user id>/).
@@ -183,6 +188,12 @@ def app_server(e2e_tmp: Path, e2e_account: Dict[str, str], e2e_member: Dict[str,
                 proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+@pytest.fixture(scope="session")
+def e2e_outbox(e2e_tmp: Path) -> Path:
+    """The offline E2E server's email outbox (one JSON line per Forgot password code; temp folder only)."""
+    return e2e_tmp / "outbox.jsonl"
 
 
 @pytest.fixture(scope="session")

@@ -51,8 +51,10 @@ the indexer or the benchmark.
 | `api/main.py` | FastAPI service, built by `create_app()`: `GET /healthz` (cheap liveness / readiness, no secrets), `/health`, `POST /ask` (`use_kb` / `use_web`; shared documents only; per-client `API_RATE_LIMIT_PER_MINUTE` + the quota governor as a guest, 429 + `Retry-After`; `X-API-Key` = `API_ADMIN_KEY` is unlimited), `POST /ingest` (needs the admin key, else loopback only). CORS only from `CORS_ORIGINS` (never credentials); every response has `X-Request-Id`, `X-Response-Time-Ms`, `Server-Timing`. Clients are counted by a hash of their address (`API_TRUST_PROXY=1` reads `X-Forwarded-For`). Tests: `tests/test_api.py` |
 | `landing/` | Source of the public landing site (GitHub Pages `gh-pages` branch): `index.html` (SEO tags, `SoftwareApplication` + `FAQPage` JSON-LD, a visible FAQ that matches it), `site.css` (inlined into every page: one request, no web fonts, no JS), `build.py` (renders `privacy.html` / `terms.html` from `PRIVACY.md` / `TERMS.md`, writes `sitemap.xml`, `robots.txt`, `404.html`; validates first; never deletes the Search Console `google*.html` file), `make_images.py` (Open Graph image and touch icon from `assets/icon.svg`). Change the policies in the `.md` files, then rebuild |
 | `docs/SCALING_10K_FREE.md` | Free-tier scaling runbook: Cloudflare Pages, FastAPI readiness and settings, Supabase Free + pgvector option, Upstash Redis, honest limits and when to pay |
+| `ui/accounts.py` → email accounts, sessions, codes | Email/password accounts: `create_account` (full name + email + password; normalized, unique among local accounts, `DUPLICATE_EMAIL`; internal username derived), `authenticate` (email in any case, or a legacy username; `INVALID_LOGIN` points to Forgot password). **Stay signed in**: `create_session` / `user_for_session` / `revoke_session` / `revoke_user_sessions` (opaque token in the `ss_session` cookie, SHA-256 in `auth_sessions`, 30 days, deleted on Sign out; local accounts only). **Forgot password**: `request_password_code` (6-digit `secrets.randbelow` code, scrypt hash in `password_reset_codes`, 10 min, 60 s cooldown + 5 an hour per email, same `OTP_SENT` answer for unknown emails, `EMAIL_NOT_CONFIGURED` when no sender), `verify_password_code` (constant time, 5 wrong tries kill it, single use), `set_password_after_code` (the optional new password). `ADMIN_EMAILS` / Admin · Unlimited never apply to password accounts (unchanged). UI: `ui/auth_view.py` (forms, 3-step reset card, `restore_session`), `ui/session_cookie.py` (sets / clears the cookie with a tiny script). Google sign-in and Guest Mode are separate flows. Tests: `tests/test_auth_otp.py`, `tests/e2e/test_auth_otp.py` |
+| `src/auth/email_sender.py` | Free email for the codes: Gmail / any SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` = App Password, `SMTP_FROM`), else Resend (`RESEND_API_KEY` + `SMTP_FROM`); never logs a code or credential. Tests capture messages in memory (`capture()`); the offline E2E server (src/e2e_fake.py on) writes them to `SATYASETU_E2E_OUTBOX` inside its temp folder only, so **0 real emails** in tests |
 | `tests/test_startup_speed.py` | Page-run speed guards: the Groq model-list check behind every Ask / VaaniSetu rerun (`src/config.py: _groq_live_ids`) reuses a good list for an hour, never repeats a failed check for 5 minutes, refreshes a stale list in the background and runs one check at a time |
-| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (every page at 360-1920 px, phones, tablet drawer), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py`, `test_ai_interviewer.py`, `test_quota.py`, `test_knowledge_base.py` (personal add / delete, isolation between two accounts, guests read-only, Knowledge Base only answers) |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (every page at 360-1920 px, phones, tablet drawer), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py`, `test_ai_interviewer.py`, `test_quota.py`, `test_knowledge_base.py` (personal add / delete, isolation between two accounts, guests read-only, Knowledge Base only answers), `test_auth_otp.py` (email Create account / Sign in / stay signed in, Forgot password email code) |
 | `src/e2e_fake.py` | Offline fake chat model for the E2E suite only (on only with `SATYASETU_E2E_FAKE_LLM=1` **and** a temp `satyasetu_e2e_` SQLite DB); web search returns nothing while it is on |
 | `ui/glass_theme.py` → `_TURN_SCROLL` | Smart auto-scroll for new turns in chat and VaaniSetu. Each user turn is wrapped in `satya_ui.turn_anchor()` (`.st-key-ssq_<group>_<id>`, `ssnew_` in the run that adds it). Keep `tests/test_page_script.py` passing: `st.html` drops a script silently if it contains `<` before a letter, `/` or `!` |
 | `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
@@ -434,7 +436,7 @@ python -m playwright install chromium     # the browser (~150 MB, stored outside
 **Run:**
 
 ```bash
-pytest tests/e2e                          # headless Chromium, ~20-30 min (113 tests)
+pytest tests/e2e                          # headless Chromium, ~20-30 min (118 tests)
 pytest tests/e2e -k vaanisetu             # just one area
 pytest tests/e2e --headed --slowmo 300    # watch it
 E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
@@ -541,6 +543,15 @@ the offline fake, which scores an answer by length: 35+ words 8.6 (up), 10+ word
 | `test_red_reserve_on_ai_interviewer_setup` | Guest in RED: the reserve notice and BYOK panel on the AI Interviewer setup |
 | `test_amber_note_and_answers_still_work` | Guest in AMBER: the "Saving the shared free quota" note, and questions are still answered |
 
+**Email accounts and Forgot password (`tests/e2e/test_auth_otp.py`, 5 tests; codes read from the run's temp outbox,
+no real email):**
+
+| Test | Checks |
+|---|---|
+| `test_create_sign_out_sign_in_and_stay_signed_in` ×2 | 1366 dark, 390 light: Guest entry still shown; Create account has exactly Full name / Email ID / Password (eye button, no username, no confirm field), `fits`; creating signs in and sets the `ss_session` cookie (Lax, an expiry, no email or password in it); a reload stays signed in; Sign out deletes the cookie and a reload stays signed out; the same email again shows the exact duplicate message; Sign in has exactly Email ID / Password with **Forgot password?** between the password field and Sign in (≥ 40 px on the phone); a wrong password names Forgot password?; the email in other case signs in; a reload stays signed in |
+| `test_forgot_password_code_signs_in_and_sets_a_new_password` ×2 | 1366 light, 390 dark: Forgot password? carries the typed email; Guest stays visible; Send verification code shows the anti-enumeration message, Verify / Resend / Back to Sign in, never the code; Resend inside 60 s says "Please wait"; a wrong code says "4 attempts left"; the right one signs in (cookie) and shows "Create a new password?" (no Guest button), `fits`; Save new password, Continue, Sign out: the old password fails, the new one works |
+| `test_forgot_password_skip_keeps_the_user_signed_in` | 390 light: Skip enters the app, a reload stays signed in, the old password still works |
+
 **Knowledge base (`tests/e2e/test_knowledge_base.py`, 7 tests):**
 
 | Test | Checks |
@@ -573,8 +584,9 @@ Every test also fails on any **JS console error or uncaught page error**.
 - Target stable hooks. Use `st.container(key=...)` / widget keys, which render as `.st-key-<key>`, and
   Streamlit test ids (`[data-testid='stSidebar']`). Don't target `st-emotion-cache-*` classes; they change
   with every release.
-- Navigate with the sidebar links (`go_to(page, "<url_path>")`). A fresh `page.goto()` starts a new session,
-  which is signed out.
+- Navigate with the sidebar links (`go_to(page, "<url_path>")`). A fresh `page.goto()` starts a new session; it is
+  signed out unless the browser still holds the `ss_session` "stay signed in" cookie of an email/password sign-in
+  (`open_sign_in()` drops that cookie first, so switching accounts acts like another browser).
 - Some widgets render twice in the DOM, so use `.filter(visible=True)`.
 - `st.dataframe` is a canvas. Assert on its hidden accessible table with `[role='columnheader']` /
   `[role='gridcell']` (`get_by_role` skips hidden elements).
