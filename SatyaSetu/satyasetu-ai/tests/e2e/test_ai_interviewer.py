@@ -245,6 +245,23 @@ def test_custom_counts_per_section(page: Page, app_server: str, shots: Path, con
         set_count(page, slug, n)
     expect(total).to_have_text("Total: 4 questions — Skills 1 · Projects 2 · HR 1")
     expect(btn(page, "ai_start")).to_be_enabled()
+
+    # + / - change the count without the page jumping (a full page run used to flip the layout wide -> centered
+    # and back on every click, moving the panel ~50 px on a laptop screen).
+    page.locator(".st-key-ai_n_projects").scroll_into_view_if_needed()
+    settle(page)
+    top = page.locator(".st-key-ai_counts").bounding_box()["y"]
+    page.evaluate("""() => { window.__shift = 0; new PerformanceObserver(l => { for (const e of l.getEntries())
+                     window.__shift += e.value; }).observe({type: 'layout-shift'}); }""")
+    stepper = page.locator(".st-key-ai_n_projects button").filter(visible=True)
+    stepper.last.click()    # +
+    expect(total).to_have_text("Total: 5 questions — Skills 1 · Projects 3 · HR 1")
+    stepper.first.click()   # -
+    expect(total).to_have_text("Total: 4 questions — Skills 1 · Projects 2 · HR 1")
+    settle(page)
+    page.wait_for_timeout(500)
+    assert page.evaluate("window.__shift") == 0, "the page moved while the count changed"
+    assert abs(page.locator(".st-key-ai_counts").bounding_box()["y"] - top) <= 1
     fits(page, f"ai_interviewer custom setup {w} {theme}", w)
     page.screenshot(path=str(shots / f"ai_interviewer_custom_{w}_{theme}_setup.png"), full_page=True)
     start(page)

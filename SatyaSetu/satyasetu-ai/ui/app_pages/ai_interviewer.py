@@ -157,20 +157,31 @@ def resume_has_experience(text: str) -> bool:
     return bool(known[1])
 
 
+def chosen_counts(has_experience: bool) -> Dict[str, int]:
+    """The custom counts as the panel shows them (normalized). Fills in the defaults the first time, and keeps
+    Experience unticked when the resume has none, even if it was ticked for an earlier resume."""
+    for section in CUSTOM_SECTIONS:
+        slug = _slug(section)
+        ss.setdefault(f"ai_inc_{slug}", True)
+        ss.setdefault(f"ai_n_{slug}", DEFAULT_SECTION_COUNTS[section])
+    if not has_experience:
+        ss[f"ai_inc_{_slug(EXPERIENCE)}"] = False
+    return engine.normalize_counts(
+        {s: ss.get(f"ai_n_{_slug(s)}") if ss.get(f"ai_inc_{_slug(s)}") else 0 for s in CUSTOM_SECTIONS},
+        has_experience)
+
+
 def counts_panel(has_experience: bool) -> Dict[str, int]:
     """"Custom counts per section": a checkbox and a 1-15 stepper per section (an unticked section is 0), Experience
     locked at 0 when the resume has none, and the live total. Returns the normalized counts."""
+    counts = chosen_counts(has_experience)
     with st.container(key="ai_counts", gap="small"):
         st.caption(f"Tick the sections to include and set {MIN_SECTION_COUNT}-{MAX_SECTION_COUNT} questions each. "
                    "They are asked in this order, and the difficulty keeps adapting from one section to the next.")
         for section in CUSTOM_SECTIONS:
             slug = _slug(section)
             inc, n = f"ai_inc_{slug}", f"ai_n_{slug}"
-            ss.setdefault(inc, True)
-            ss.setdefault(n, DEFAULT_SECTION_COUNTS[section])
             absent = section == EXPERIENCE and not has_experience
-            if absent:
-                ss[inc] = False   # even if it was ticked for an earlier resume
             with st.container(key=f"ai_row_{slug}", gap="xsmall"):
                 with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
                                   gap="small"):
@@ -184,9 +195,6 @@ def counts_panel(has_experience: bool) -> Dict[str, int]:
                 if absent:
                     st.caption(":material/info: No internship or work experience on your resume, so 0 questions: "
                                "nothing is invented.")
-        counts = engine.normalize_counts(
-            {s: ss.get(f"ai_n_{_slug(s)}") if ss.get(f"ai_inc_{_slug(s)}") else 0 for s in CUSTOM_SECTIONS},
-            has_experience)
         with st.container(key="ai_counts_total"):
             st.markdown(f"**{engine.plan_summary(counts, has_experience)}**")
     return counts
@@ -261,6 +269,15 @@ def setup_view() -> None:
         st.text_area("Job description (optional)", key="ai_jd", height=110, persist_state="session",
                      max_chars=6000, placeholder="Paste the job description to tailor the questions to it.")
 
+    plan_and_start(resume_text, voices, ready)
+
+
+@st.fragment
+def plan_and_start(resume_text: str, voices: List[Dict[str, str]], ready: bool) -> None:
+    """Step 4 (the interview plan) and Start, as one fragment: a click in the plan (a + / - stepper, a checkbox, a
+    pill, the camera switch) reruns only this part, and Start always matches the plan. A full page run sets the
+    page layout twice (the app's wide default, then this page's centered one), which made the page jump on every
+    + / - click on a laptop screen. Steps 1-3 rerun the whole page as before, which redraws this with their values."""
     with st.container(border=True, key="ai_setup_plan"):
         st.markdown("**:material/tune: 4. Interview plan**")
         ss.setdefault("ai_focus_mode", FOCUS_MODES[0])
@@ -320,7 +337,7 @@ def setup_view() -> None:
         except engine.PlanError as exc:   # e.g. only Experience ticked and the resume has none
             st.warning(str(exc), icon=":material/info:")
             return
-        st.rerun()
+        st.rerun(scope="app")   # out of the fragment: the whole page switches to the live interview
 
 
 # ------------------------------------------------------------------------------------------------------------
