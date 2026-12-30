@@ -1,0 +1,111 @@
+# Keeps the public SatyaSetu AI app (Streamlit Community Cloud) warm, so visitors rarely meet a cold start.
+#
+# Streamlit Community Cloud puts an app to sleep after a stretch without visitors (about 12 hours). A plain HTTP
+# request only reaches Streamlit's edge, so this job does two polite things every 6 hours (4 visits a day):
+#   1. curl the app's health endpoint (one tiny request, 30 s cap) and log the status and time;
+#   2. open the app once in a headless browser, which starts a real session (that is what counts as a visit), and,
+#      only if the "get this app back up" sleep screen is shown, press that button and wait for the app to load.
+# A visit loads only the sign-in screen: it signs nobody in, asks no question and uses no AI quota.
+#
+# Free: public repositories get GitHub-hosted runner minutes at no cost (about 1-2 minutes per run).
+# Optional repository variables (Settings -> Secrets and variables -> Actions -> Variables), no secrets needed:
+#   APP_URL          default https://satyasetu-ai.streamlit.app
+#   API_HEALTH_URL   e.g. https://your-api.example.com/healthz (pinged too when set; see docs/SCALING_10K_FREE.md)
+#
+# Notes:
+#   * GitHub runs scheduled workflows only from the default branch (main), and pauses schedules after 60 days
+#     without repository activity (any commit re-enables them). Scheduled runs can start a few minutes late.
+#   * Run it by hand any time: Actions -> "App keep-alive" -> Run workflow.
+name: App keep-alive
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"   # every 6 hours at minute 41 (an off-peak minute; never more often)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-keepalive
+  cancel-in-progress: true
+
+env:
+  APP_URL: ${{ vars.APP_URL || 'https://satyasetu-ai.streamlit.app' }}
+  API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ping the app's health endpoint
+        run: |
+          base="${APP_URL%/}"
+          out=$(curl -sS -o /tmp/health.txt -w '%{http_code} %{time_total}' --max-time 30 \
+                --retry 2 --retry-delay 15 -A "SatyaSetu-keepalive (GitHub Actions)" \
+                "$base/~/+/_stcore/health" || echo "000 0")
+          echo "Health: HTTP ${out% *} in ${out#* }s, body: $(head -c 40 /tmp/health.txt 2>/dev/null)"
+          # Asleep or starting, the health check can fail: the browser visit below wakes the app.
+
+      - name: Ping the API (optional)
+        if: env.API_HEALTH_URL != ''
+        run: |
+          curl -sS -o /dev/null -w 'API: HTTP %{http_code} in %{time_total}s\n' --max-time 30 \
+               --retry 2 --retry-delay 15 -A "SatyaSetu-keepalive (GitHub Actions)" "$API_HEALTH_URL" \
+            || echo "::warning::The API health check did not answer."
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install a headless browser
+        run: |
+          python -m pip install --quiet "playwright>=1.49"
+          python -m playwright install --with-deps --only-shell chromium
+
+      - name: Visit the app (wake it if it is asleep)
+        shell: python
+        run: |
+          import os, re, sys, time
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ["APP_URL"].rstrip("/") + "/"
+          start = time.time()
+
+          def app_loaded(page):
+              for frame in page.frames:  # the app runs in an iframe at <url>/~/+/
+                  try:
+                      if frame.locator("[data-testid='stApp']").count():
+                          return True
+                  except Exception:
+                      pass
+              return False
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page(user_agent="SatyaSetu-keepalive (GitHub Actions)")
+              page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+              woke = False
+              deadline = time.time() + 240  # a cold start can take a few minutes
+              while time.time() < deadline:
+                  if app_loaded(page):
+                      break
+                  wake = page.get_by_role("button", name=re.compile("get this app back up", re.I))
+                  if not woke and wake.count():
+                      print("The app was asleep: pressing the wake button.")
+                      wake.first.click()
+                      woke = True
+                  page.wait_for_timeout(3000)
+              loaded = app_loaded(page)
+              if loaded:
+                  page.wait_for_timeout(5000)  # stay a moment: a short, real session
+              browser.close()
+
+          took = time.time() - start
+          if loaded:
+              print(f"App is up ({'woken from sleep' if woke else 'already awake'}), {took:.0f}s.")
+          else:
+              print(f"::error::The app did not load within {took:.0f}s. Open {url} to check it.")
+              sys.exit(1)
