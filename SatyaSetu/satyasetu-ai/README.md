@@ -238,6 +238,13 @@ How it behaves:
 - **Fair use.** `RATE_LIMIT_PER_MINUTE` (10 per account), `RATE_LIMIT_GUEST_PER_MINUTE` (4 per guest session) and
   `RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE` (30 for all guests) protect the free LLM quota; users see a friendly
   "wait N seconds" message. Cached answers do not count.
+- **Smart pool quota governor** (`src/quota_governor.py`). Instead of a fixed number of chats a day, the app counts
+  its whole daily free-tier use (UTC day, in Redis or in memory) and picks a mode: **GREEN** below 50 % (members 60,
+  guests 20 questions a day, 10 ResumeGrill / AI Interviewer runs), **AMBER** from 50 % (25 / 8 / 3, and answers use
+  the light models gpt-oss-20b / Gemini Flash-Lite) and **RED** from 80 % (the last 20 % is reserved for admins;
+  others get cached answers, the reset time in UTC and IST, and can paste their own free Groq or Gemini key for the
+  browser session). Admins (`ADMIN_EMAILS`, or the first account without that list) are never limited and see a
+  **Daily Pool Status** card on the Usage page. All thresholds are `QUOTA_*` settings (table below).
 - **Supabase keep-alive.** Free Supabase projects pause after 7 idle days. The GitHub Action
   `.github/workflows/supabase_keepalive.yml` (at the repository root) pings the database every 3 days. Add the
   `DATABASE_URL` repository secret, and keep the file on the default branch (GitHub only schedules from it).
@@ -280,6 +287,10 @@ The judge LLM is Groq `openai/gpt-oss-20b` by default (`EVAL_LLM_MODEL`), which 
 | `REDIS_URL` | – | Shared answer cache and rate limits (Upstash); in-memory when unset |
 | `ANSWER_CACHE_TTL` | `21600` | Seconds to reuse a verified answer (0 = off) |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_GUEST_PER_MINUTE` / `RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE` | `10` / `4` / `30` | Questions per minute (0 = no limit) |
+| `QUOTA_DAILY_REQUESTS` / `QUOTA_DAILY_TOKENS` | `300` / `1000000` | The shared daily pool (request units, estimated tokens); `QUOTA_DAILY_REQUESTS=0` turns the governor off |
+| `QUOTA_AMBER_AT` / `QUOTA_RED_AT` / `QUOTA_HEAVY_WEIGHT` | `50` / `80` / `3` | % of the pool where AMBER and RED start; one heavy job = 3 requests |
+| `QUOTA_MEMBER_DAILY` / `QUOTA_GUEST_DAILY` / `QUOTA_HEAVY_DAILY` | `60,25,0` / `20,8,0` / `10,3,0` | Per-user daily allowance in GREEN, AMBER, RED |
+| `QUOTA_FORCE_MODE` | – | `green` / `amber` / `red` pins the mode for everyone |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `512` / `64` | Recursive character chunking |
 | `FUSION_TOP_K` / `RERANK_TOP_K` | `12` / `4` | Hybrid fusion and rerank depth |
 | `MAX_RETRIES` | `2` | Self-correction budget |

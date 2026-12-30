@@ -518,13 +518,76 @@ def _limit(name: str, default: int) -> int:
         return default
 
 
-def enforce_rate_limit() -> None:
-    """Fair use, shared across replicas through Redis (memory without it): per account, per guest session and a
-    ceiling for all guests together (a guest can open a new session to reset its own counter). 0 disables a limit.
-    Raises RateLimited."""
+class QuotaLimited(RateLimited):
+    """Raised by the quota governor: today's allowance is used, or the shared pool is in its reserve (RED).
+    A RateLimited, so every page that already shows a fair-use warning shows this message too."""
+
+    def __init__(self, decision: Any) -> None:
+        self.decision = decision
+        self.retry_after = int(decision.resets_in)
+        Exception.__init__(self, decision.message)
+
+
+def unlimited() -> bool:
+    """Admin · Unlimited (accounts.unlimited_quota): no allowance, reserve or per-minute limit applies."""
+    import accounts
+
+    return accounts.unlimited_quota(st.session_state.get("user"))
+
+
+def quota_role() -> str:
+    from src import quota_governor as qg
+
+    if unlimited():
+        return qg.ROLE_ADMIN
+    return qg.ROLE_GUEST if is_guest() else qg.ROLE_MEMBER
+
+
+BYOK_STATE = "byok_keys"  # session_state only: never saved to disk, the database or a log
+
+
+def byok_keys() -> Optional[Dict[str, str]]:
+    """The user's own free API keys for this browser session (BYOK), or None."""
+    from src.config import clean_user_keys
+
+    return clean_user_keys(st.session_state.get(BYOK_STATE))
+
+
+def forced_pool_mode() -> str:
+    """The E2E suite's per-session pool mode (?e2e_pool=red), honoured only on the offline E2E server."""
+    from src import e2e_fake
+
+    return str(st.session_state.get("e2e_pool_mode") or "") if e2e_fake.enabled() else ""
+
+
+def pool_status(fresh: bool = False) -> Any:
+    from src import quota_governor as qg
+
+    return qg.pool_status(fresh=fresh, force=forced_pool_mode())
+
+
+def enforce_rate_limit(heavy: bool = False) -> None:
+    """Fair use before every costly model call. `heavy` = a ResumeGrill grill or an AI Interviewer interview.
+
+    1. Admin · Unlimited: never limited (the request still counts towards today's shared pool).
+    2. Per-minute limits, shared across replicas through Redis (memory without it): per account, per guest session
+       and a ceiling for all guests together (a guest can open a new session to reset its own counter). 0 disables a
+       limit. BYOK users keep these too (they protect the server, not only the quota).
+    3. The quota governor (src/quota_governor.py): the user's daily allowance for the pool's mode, the RED reserve,
+       and AMBER conservation (lighter models for this run). BYOK users skip it: their calls use their own key.
+    Raises RateLimited / QuotaLimited.
+    """
+    from src import quota_governor as qg
     from src.cache import redis_layer
+    from src.config import set_request_policy
 
     user = current_user()
+    # Set here too, not only at the start of the run: a fragment rerun (e.g. ResumeGrill's live results) does not run
+    # app.py, and this is what the worker threads started next copy.
+    set_request_policy(user_keys=byok_keys(), conserve=False)
+    if unlimited():
+        qg.admit(user["id"], qg.ROLE_ADMIN, heavy=heavy, force=forced_pool_mode())
+        return
     if is_guest():
         checks = [(f"guest:{user['id']}", _limit("RATE_LIMIT_GUEST_PER_MINUTE", 4)),
                   ("guests:all", _limit("RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE", 30))]
@@ -534,6 +597,28 @@ def enforce_rate_limit() -> None:
         allowed, retry_after = redis_layer.hit(bucket, limit, 60)
         if not allowed:
             raise RateLimited(retry_after)
+    decision = qg.admit(user["id"], quota_role(), heavy=heavy, byok=bool(byok_keys()), force=forced_pool_mode())
+    set_request_policy(user_keys=byok_keys(), conserve=decision.conserve and not decision.unlimited)
+    if not decision.allowed:
+        raise QuotaLimited(decision)
+
+
+def refresh_request_policy() -> None:
+    """Re-apply this session's BYOK keys and the pool's conservation before work that is not a new request (e.g.
+    resuming a paused background job from a fragment, which does not run app.py)."""
+    from src import quota_governor as qg
+    from src.config import set_request_policy
+
+    keys = byok_keys()
+    conserve = not unlimited() and not keys and pool_status().mode != qg.GREEN
+    set_request_policy(user_keys=keys, conserve=conserve)
+
+
+def record_cache_hit() -> None:
+    """A question answered from the answer cache: 0 tokens, shown on the admin pool meter as quota saved."""
+    from src import quota_governor as qg
+
+    qg.record_cache_hit()
 
 
 def log_query(result: Dict[str, Any], steps: List[Dict[str, Any]]) -> None:

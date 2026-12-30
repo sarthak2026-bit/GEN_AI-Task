@@ -115,6 +115,12 @@ def app_server(e2e_tmp: Path, e2e_account: Dict[str, str]) -> Iterator[str]:
         # several Guest tests back to back on the shared "all guests" ceiling.
         "RATE_LIMIT_GUEST_PER_MINUTE": "60",
         "RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE": "300",
+        # Quota governor: a pool so large the whole suite stays GREEN, with no admin list (the seeded first account
+        # is the admin, so it is Admin · Unlimited). tests/e2e/test_quota.py pins AMBER / RED per session with
+        # ?e2e_pool=..., which only this offline E2E server honours.
+        "QUOTA_DAILY_REQUESTS": "1000000", "QUOTA_DAILY_TOKENS": "0", "QUOTA_FORCE_MODE": "", "ADMIN_EMAILS": "",
+        "QUOTA_MEMBER_DAILY": "100000,100000,0", "QUOTA_GUEST_DAILY": "100000,100000,0",
+        "QUOTA_HEAVY_DAILY": "100000,100000,0",
         # The Knowledge plugin of a question searches an empty temp index, never the repo's qdrant_db/, and the
         # embedding models load from the local cache only (no Hugging Face Hub request).
         "QDRANT_PATH": str(e2e_tmp / "qdrant_db"),

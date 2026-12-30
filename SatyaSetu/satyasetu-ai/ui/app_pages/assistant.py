@@ -16,6 +16,7 @@ import streamlit as st
 import chat_engine
 import glass_theme
 import library
+import quota_view
 import satya_ui as ui
 from src.agents.nodes import extract_citations
 from src import db
@@ -311,6 +312,8 @@ if home_mode:
                 st.page_link("app_pages/system.py", label="Open System settings", icon=":material/settings:")
         elif teammate and teammate.get("starters"):
             suggestion_list({f":material/chat: {s}": s for s in teammate["starters"]}, "assistant")
+        if ready and not quota_view.reserve_banner("ask_home") and (note := quota_view.conserve_caption()):
+            st.caption(note)
 else:
     # --- In a session: title row on top, ask bar pinned to the bottom --------------------------------
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
@@ -489,6 +492,7 @@ def cached_search(key: Optional[str], question: str) -> Optional[tuple]:
         return None
     result = dict(entry["result"], question=question, cached=True, usage={},
                   latency_ms=int((time.perf_counter() - started) * 1000))
+    ui.record_cache_hit()  # served even in the RED reserve: 0 tokens from the shared pool
     return result, entry.get("steps") or [], float(entry.get("seconds") or 0.0)
 
 
@@ -584,7 +588,8 @@ if prompt:
     except ui.RateLimited as exc:
         history.pop()
         history.extend(replaced)
-        st.warning(str(exc), icon=":material/hourglass_top:", title="Slow down a little")
+        if not quota_view.handle_refusal(exc, key="ask"):
+            st.warning(str(exc), icon=":material/hourglass_top:", title="Slow down a little")
         st.stop()
     except Exception as exc:
         history.pop()

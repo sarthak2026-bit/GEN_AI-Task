@@ -207,6 +207,22 @@ def _listed_admin(email: str, email_verified: Any) -> bool:
     return verified and (email or "").strip().lower() in admin_emails()
 
 
+def unlimited_quota(user: Optional[User]) -> bool:
+    """Admin · Unlimited: bypasses the quota governor's allowances, the reserve and the per-minute fair-use limits.
+
+    With `ADMIN_EMAILS` set: an admin whose email is on that list (case-insensitive) and came from a single-sign-on
+    provider (which verified it when it granted the role, see `sso_user`). A local account can type any email on its
+    Profile, so a listed address on a local account does not count. Without the list (the classic rule): any admin.
+    Guests never.
+    """
+    if not user or is_guest(user) or user.get("role") != "admin":
+        return False
+    listed = admin_emails()
+    if not listed:
+        return True
+    return user.get("auth") not in ("local", "guest") and (user.get("email") or "").strip().lower() in listed
+
+
 def list_users() -> List[User]:
     return [public(u) for u in _load()]
 

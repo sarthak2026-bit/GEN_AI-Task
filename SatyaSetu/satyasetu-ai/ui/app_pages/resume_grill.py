@@ -537,7 +537,8 @@ def run_pending_ai() -> None:
         ui.log_usage("resume_grill", mode=action, model="auto", latency_ms=int((time.perf_counter() - started) * 1000),
                      usage=usage)
     except ui.RateLimited as exc:
-        st.warning(str(exc), icon=":material/hourglass_top:")
+        if not quota_view.handle_refusal(exc, key="rg_polish"):
+            st.warning(str(exc), icon=":material/hourglass_top:")
     except Exception as exc:  # the form keeps the user's text whatever happens
         st.error(str(exc) if isinstance(exc, griller.GrillError) else
                  f"The AI could not help right now ({exc.__class__.__name__}). Your text is unchanged.",
@@ -1105,11 +1106,12 @@ def sections_panel(text: str) -> Dict[str, int]:
 
 def start_grill(text: str, counts: Dict[str, int]) -> None:
     try:
-        ui.enforce_rate_limit()
+        ui.enforce_rate_limit(heavy=True)  # a whole grill: a heavy job for the quota governor
         job = griller.new_job(text, counts, level=ss.rg_level, target_role=ss.get("rg_role", ""),
                               job_description=ss.get("rg_jd", ""))
     except ui.RateLimited as exc:
-        st.warning(str(exc), icon=":material/hourglass_top:")
+        if not quota_view.handle_refusal(exc, key="rg_grill"):
+            st.warning(str(exc), icon=":material/hourglass_top:")
         return
     except griller.GrillError as exc:
         st.error(str(exc), icon=":material/error:", title="No questions this time")
@@ -1205,9 +1207,10 @@ def more_button(job: Dict[str, Any], section: str, targets: Dict[str, int]) -> N
                  icon=":material/add_circle:", type="tertiary", disabled=target >= griller.MAX_TARGET,
                  help=f"Up to {griller.MAX_TARGET} per section. New questions never repeat earlier ones."):
         try:
-            ui.enforce_rate_limit()
+            ui.enforce_rate_limit(heavy=True)  # another grill batch: a heavy job
         except ui.RateLimited as exc:
-            st.warning(str(exc), icon=":material/hourglass_top:")
+            if not quota_view.handle_refusal(exc, key=f"rg_more_{griller.SLUG[section]}"):
+                st.warning(str(exc), icon=":material/hourglass_top:")
             return
         griller.more(job, section, 10)
         griller.start_worker(job)
@@ -1237,6 +1240,7 @@ def results_view() -> None:
     griller.touch(job)
     active = not griller.is_done(job)
     if active and not griller.is_running(job):
+        ui.refresh_request_policy()  # a fragment rerun: the worker copies this session's own key / conservation
         griller.start_worker(job)  # e.g. it paused while the page was away
     with griller.lock_for(job):
         result = griller.to_result(job)
@@ -1444,7 +1448,8 @@ def send(message: str, text: str, name: str, result: Optional[GrillResult]) -> N
         try:
             ui.enforce_rate_limit()
         except ui.RateLimited as exc:
-            st.warning(str(exc), icon=":material/hourglass_top:")
+            if not quota_view.handle_refusal(exc, key="rg_chat"):
+                st.warning(str(exc), icon=":material/hourglass_top:")
             return
         history = list(ss.rg_chat)
         messages, language = assistant.build_messages(text, name, result, history, message)

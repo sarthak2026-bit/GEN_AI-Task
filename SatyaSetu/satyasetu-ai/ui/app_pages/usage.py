@@ -5,12 +5,14 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+import quota_view
 import satya_ui as ui
 
 st.title("Usage", anchor=False)
 st.caption("Your activity across Search, Assistant, Automations, VaaniSetu and Image Studio. Token counts come "
            "from the model provider "
            "(estimated when a provider does not report them).")
+quota_view.pool_meter()  # admins only: today's shared free pool across the whole app
 
 def usage_mode(row: pd.Series) -> str:
     """Readable mode for the "By mode" chart. VaaniSetu rows log their mode as voice-<lang>, session-<style> or

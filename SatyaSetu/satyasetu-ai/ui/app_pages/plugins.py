@@ -6,6 +6,7 @@ import streamlit as st
 
 import accounts
 import chat_engine
+import quota_view
 import satya_ui as ui
 from src import db
 from src.cache import redis_layer
@@ -128,3 +129,12 @@ for icon, name, description, ready, env, optional in providers:
 if cooling:
     st.caption(":material/schedule: Cooling down now: " + ", ".join(
         f"{short_model(m)} ({info['reason']}, {info['seconds_left']:.0f}s)" for m, info in cooling.items()))
+
+st.subheader("Your own free API key", anchor=False)
+if ui.unlimited():
+    st.caption(":material/all_inclusive: You have unlimited access as an admin, so you don't need your own key. "
+               "Other people can add theirs here when the shared free quota runs low.")
+else:
+    st.caption("Optional. When the shared free quota runs low, questions can use your own free Groq or Gemini key "
+               "instead: they then skip the daily allowance and never use the shared quota.")
+quota_view.byok_panel("plugins")

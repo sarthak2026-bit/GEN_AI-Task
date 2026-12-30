@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 
 import streamlit as st
 
+import quota_view
 import satya_ui as ui
 import voice_engine as ve
 from interview_camera import camera_monitor
@@ -77,7 +78,7 @@ def ready_resume() -> Optional[Dict[str, str]]:
 
 def reset_to_setup() -> None:
     for key in ("ai_session", "ai_card", "ai_feedback", "ai_finishing", "ai_finish_at", "ai_need_question",
-                "ai_autoplay", "ai_error"):
+                "ai_autoplay", "ai_error", "ai_quota"):
         ss.pop(key, None)
     ss.ai_stage = "setup"
 
@@ -94,7 +95,7 @@ def practice_weak_section() -> None:
 
 
 def begin(config: InterviewConfig, name: str, pitch: str) -> None:
-    for key in ("ai_card", "ai_feedback", "ai_finishing", "ai_finish_at", "ai_error"):
+    for key in ("ai_card", "ai_feedback", "ai_finishing", "ai_finish_at", "ai_error", "ai_quota"):
         ss.pop(key, None)
     ss.ai_session = engine.new_session(config, name=name)
     ss.ai_pitch = pitch
@@ -139,6 +140,7 @@ def setup_view() -> None:
                "every answer (Level 1 to 5), speaks each question in your language and ends with a detailed report "
                "out of 100%. Your name and contact details are removed before anything is sent to the AI.")
     resume_text, ready = "", ui.llm_ready()
+    quota_view.reserve_banner("ai_setup")
     with st.container(border=True, key="ai_setup_resume"):
         st.markdown("**:material/description: 1. Your resume**")
         existing = ready_resume()
@@ -315,12 +317,13 @@ def ask_next(session: Session) -> None:
             st.chat_message("assistant", avatar=":material/record_voice_over:"):
         st.caption(f"**Interviewer** · {turn.section} · Level {turn.level}")
         try:
-            ui.enforce_rate_limit()
+            ui.enforce_rate_limit(heavy=turn.index == 1)  # the first question starts an interview: a heavy job
             raw = st.write_stream(engine.question_stream(session, turn, usage=usage), cursor=":violet[▍]")
         except Exception as exc:
             session.turns.pop()   # nothing was asked: the next try asks this question again
             ss.ai_error = (str(exc) if isinstance(exc, ui.RateLimited)
                            else f"The free AI models could not ask the next question ({exc.__class__.__name__}).")
+            ss.ai_quota = isinstance(exc, ui.QuotaLimited)
             st.rerun()
     raw = raw if isinstance(raw, str) else "".join(str(part) for part in raw)
     question = engine.finish_question(session, turn, raw)
@@ -430,9 +433,14 @@ def live_view() -> None:
         current = session.current
 
     if ss.get("ai_error"):
-        st.error(ss.ai_error, icon=":material/error:", title="The interviewer could not continue")
+        if ss.get("ai_quota"):  # the quota governor said no: the reset time and the own-key option
+            st.warning(ss.ai_error, icon=":material/hourglass_top:", title="The interview is paused")
+            quota_view.byok_panel("ai")
+        else:
+            st.error(ss.ai_error, icon=":material/error:", title="The interviewer could not continue")
         if st.button("Try again", icon=":material/refresh:", type="primary", key="ai_retry"):
             ss.pop("ai_error", None)
+            ss.pop("ai_quota", None)
             ss.ai_need_question = True
             st.rerun()
         answer_box(session, finishing)

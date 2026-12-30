@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 log = logging.getLogger("satyasetu.cache")
 
@@ -95,6 +95,48 @@ class _Memory:
             value = int(current) + 1
             self._data[key] = (str(value), self._data[key][1])
             return value
+
+    def incrby(self, key: str, amount: int, ttl: int) -> int:
+        """Add ``amount`` to a counter; like ``incr``, the expiry is set when the counter is created."""
+        with self._lock:
+            now = time.time()
+            current = self._alive(key, now)
+            if current is None:
+                self._data[key] = (str(int(amount)), now + ttl)
+                return int(amount)
+            try:
+                value = int(current) + int(amount)
+            except ValueError:
+                value = int(amount)
+            self._data[key] = (str(value), self._data[key][1])
+            self._data.move_to_end(key)
+            return value
+
+    def sadd(self, key: str, member: str, ttl: int) -> None:
+        """Add one member to a set (stored as a JSON list); the expiry is set when the set is created."""
+        with self._lock:
+            now = time.time()
+            current = self._alive(key, now)
+            if current is None:
+                self._data[key] = (json.dumps([member]), now + ttl)
+                return
+            try:
+                members = set(json.loads(current))
+            except (TypeError, ValueError):
+                members = set()
+            members.add(member)
+            self._data[key] = (json.dumps(sorted(members)), self._data[key][1])
+            self._data.move_to_end(key)
+
+    def scard(self, key: str) -> int:
+        with self._lock:
+            current = self._alive(key, time.time())
+        if current is None:
+            return 0
+        try:
+            return len(json.loads(current))
+        except (TypeError, ValueError):
+            return 0
 
     def clear(self) -> None:
         with self._lock:
@@ -262,6 +304,62 @@ def hit(bucket: str, limit: int, window: int = 60) -> Tuple[bool, int]:
     if count <= limit:
         return True, 0
     return False, max(1, window - int(time.time() % window))
+
+
+# --- Daily counters (quota governor) ------------------------------------------------------------------------------
+def read_counters(keys: List[str], set_keys: Sequence[str] = ()) -> Tuple[List[int], List[int]]:
+    """Integer counters (0 when missing) and set sizes, in one Redis round trip (memory without Redis)."""
+    full = [NAMESPACE + k for k in keys]
+    sets = [NAMESPACE + k for k in set_keys]
+    client = _redis()
+    if client is not None:
+        try:
+            pipe = client.pipeline(transaction=False)
+            if full:
+                pipe.mget(full)
+            for key in sets:
+                pipe.scard(key)
+            out = pipe.execute()
+            values = out.pop(0) if full else []
+            return [_as_int(v) for v in values], [int(n or 0) for n in out]
+        except Exception as exc:
+            _trip(exc)
+    return [_as_int(_memory.get(k)) for k in full], [_memory.scard(k) for k in sets]
+
+
+def write_counters(increments: Dict[str, int], members: Optional[Dict[str, str]] = None, ttl: int = 86400) -> None:
+    """Add to counters and put members into sets, in one Redis round trip (memory without Redis). Every key gets
+    ``ttl`` seconds (the daily keys name their own day, so refreshing the expiry is harmless)."""
+    adds = {NAMESPACE + k: int(v) for k, v in increments.items() if int(v)}
+    sets = {NAMESPACE + k: str(m) for k, m in (members or {}).items()}
+    if not adds and not sets:
+        return
+    ttl = max(1, int(ttl))
+    client = _redis()
+    if client is not None:
+        try:
+            pipe = client.pipeline(transaction=True)
+            for key, amount in adds.items():
+                pipe.incrby(key, amount)
+                pipe.expire(key, ttl)
+            for key, member in sets.items():
+                pipe.sadd(key, member)
+                pipe.expire(key, ttl)
+            pipe.execute()
+            return
+        except Exception as exc:
+            _trip(exc)
+    for key, amount in adds.items():
+        _memory.incrby(key, amount, ttl)
+    for key, member in sets.items():
+        _memory.sadd(key, member, ttl)
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 # --- Status -------------------------------------------------------------------------------------------------------

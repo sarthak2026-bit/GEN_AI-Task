@@ -163,8 +163,7 @@ class LLMConfigError(RuntimeError):
 
 # One quick retry per model: on a lasting 429 / 503 it is faster to move to the next model in the routing
 # chain (see RoutedLLM) than to wait out several back-offs on the same one.
-@lru_cache(maxsize=32)
-def _build_groq(model: str, api_key: str, temperature: float):
+def _new_groq(model: str, api_key: str, temperature: float):
     from src import e2e_fake
 
     if e2e_fake.enabled():  # Playwright E2E server only (temp SQLite DB + flag): offline, no quota
@@ -174,8 +173,7 @@ def _build_groq(model: str, api_key: str, temperature: float):
     return ChatGroq(model=model, api_key=api_key, temperature=temperature, max_retries=1, timeout=60)
 
 
-@lru_cache(maxsize=32)
-def _build_gemini(model: str, api_key: str, temperature: float):
+def _new_gemini(model: str, api_key: str, temperature: float):
     from src import e2e_fake
 
     if e2e_fake.enabled():
@@ -185,6 +183,12 @@ def _build_gemini(model: str, api_key: str, temperature: float):
     return ChatGoogleGenerativeAI(
         model=model, google_api_key=api_key, temperature=temperature, max_retries=1, timeout=60
     )
+
+
+# The app's own keys: one client per (model, key, temperature) for the whole process. A user's own key (BYOK) uses
+# the _new_* builders directly, so it is never kept in this cache after their request.
+_build_groq = lru_cache(maxsize=32)(_new_groq)
+_build_gemini = lru_cache(maxsize=32)(_new_gemini)
 
 
 # Optional OpenAI-compatible free providers. Each one is a fallback slot: it joins the end of the routing chains
@@ -281,6 +285,105 @@ MODEL_CATALOG: List[dict] = [
 
 _MODEL_OVERRIDE: ContextVar[Optional[str]] = ContextVar("satyasetu_model_override", default=None)
 _USAGE_METER: ContextVar[Optional[dict]] = ContextVar("satyasetu_usage_meter", default=None)
+# Bring your own key (BYOK): a user's own free Groq / Gemini key for this browser session only. While it is set, every
+# LLM call in the context uses ONLY these keys (never the app's), so it neither spends nor counts against the app's
+# shared free pool. Held in memory only (st.session_state -> this ContextVar); never logged, cached or stored.
+_USER_KEYS: ContextVar[Optional[Dict[str, str]]] = ContextVar("satyasetu_user_keys", default=None)
+# Quota governor AMBER mode: answer-writing calls use the light chain (src/quota_governor.py).
+_CONSERVE: ContextVar[bool] = ContextVar("satyasetu_conserve", default=False)
+BYOK_PROVIDERS = ("groq", "gemini")
+
+
+def clean_user_keys(keys: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+    """{"groq": ..., "gemini": ...} with only non-empty keys, or None."""
+    out = {p: str((keys or {}).get(p) or "").strip() for p in BYOK_PROVIDERS}
+    out = {p: k for p, k in out.items() if k}
+    return out or None
+
+
+def set_request_policy(*, user_keys: Optional[Dict[str, Any]] = None, conserve: bool = False) -> None:
+    """Set this run's BYOK keys and conserve flag (the UI calls it at the start of every script run; worker threads
+    started with `contextvars.copy_context()` inherit it)."""
+    _USER_KEYS.set(clean_user_keys(user_keys))
+    _CONSERVE.set(bool(conserve))
+
+
+def set_conserve(flag: bool) -> None:
+    _CONSERVE.set(bool(flag))
+
+
+def user_keys_active() -> bool:
+    return bool(_USER_KEYS.get())
+
+
+@contextmanager
+def use_user_keys(keys: Optional[Dict[str, Any]]) -> Iterator[None]:
+    """Route every `get_llm()` call in this context through the user's own keys only (BYOK)."""
+    token = _USER_KEYS.set(clean_user_keys(keys))
+    try:
+        yield
+    finally:
+        _USER_KEYS.reset(token)
+
+
+@contextmanager
+def conserving(flag: bool = True) -> Iterator[None]:
+    token = _CONSERVE.set(bool(flag))
+    try:
+        yield
+    finally:
+        _CONSERVE.reset(token)
+
+
+def scrub_keys(text: Any) -> str:
+    """Text with the active BYOK keys replaced by ***: for anything logged or shown from a provider error."""
+    out = str(text)
+    for key in (_USER_KEYS.get() or {}).values():
+        if key:
+            out = out.replace(key, "***")
+    return out
+
+
+def byok_key_problem(provider: str, key: str) -> Optional[str]:
+    """Why a pasted key cannot be a free Groq / Gemini key, or None. Format only: no network call."""
+    key = (key or "").strip()
+    if provider not in BYOK_PROVIDERS:
+        return "Choose Groq or Gemini."
+    if not key:
+        return "Paste a key first."
+    if any(c.isspace() for c in key) or len(key) < 20 or len(key) > 200:
+        return "That does not look like an API key."
+    if provider == "groq" and not key.startswith("gsk_"):
+        return "Groq keys start with gsk_ (console.groq.com/keys)."
+    if provider == "gemini" and not key.startswith("AIza"):
+        return "Gemini keys start with AIza (aistudio.google.com/apikey)."
+    return None
+
+
+def _count_pool_tokens(tokens: int) -> None:
+    """Tokens one call used on the app's keys go to the quota governor's daily pool (BYOK calls never do)."""
+    if tokens <= 0 or _USER_KEYS.get():
+        return
+    try:
+        from src import quota_governor
+
+        quota_governor.add_tokens(tokens)
+    except Exception as exc:  # counting must never break an answer
+        logger.debug("Pool token count skipped: %s", exc)
+
+
+def _message_tokens(message: Any) -> int:
+    usage = getattr(message, "usage_metadata", None) or {}
+    try:
+        total = int(usage.get("total_tokens") or 0) or (int(usage.get("input_tokens") or 0)
+                                                         + int(usage.get("output_tokens") or 0))
+    except (TypeError, ValueError, AttributeError):
+        total = 0
+    return total
+
+
+def _estimate_tokens(*texts: str) -> int:
+    return sum(len(t or "") for t in texts) // 4 + 1
 
 
 def model_info(model_id: Optional[str]) -> dict:
@@ -654,6 +757,7 @@ class RoutedLLM(Runnable):
         self.task = task
         self.temperature = temperature
         self.chosen = chosen
+        self._active_chosen = chosen  # the pick this call honours (conserve mode may pause a heavy pick)
         self.note = note  # e.g. why a picked model was ignored
         self.events: List[str] = []
         self.fallbacks = 0
@@ -667,18 +771,37 @@ class RoutedLLM(Runnable):
         """(task, reason, [(model id, provider), ...]) for one call, keeping only providers that have a key."""
         s = get_settings()
         task, reason = classify_task(messages, self.task, s) if messages is not None else (self.task, TASK_REASONS[self.task])
-        keys = {"groq": s.groq_api_key, "gemini": s.google_api_key,
-                **{name: optional_provider_key(name, s) for name in OPTIONAL_PROVIDERS}}
-        order = ([self.chosen] if self.chosen else []) + task_chain(task, s)
+        user_keys = _USER_KEYS.get()
+        chosen = self.chosen
+        if user_keys:  # BYOK: only the user's own keys, never the app's (optional providers are app keys too)
+            keys = {"groq": user_keys.get("groq", ""), "gemini": user_keys.get("gemini", "")}
+            reason += "; your own key"
+        else:
+            keys = {"groq": s.groq_api_key, "gemini": s.google_api_key,
+                    **{name: optional_provider_key(name, s) for name in OPTIONAL_PROVIDERS}}
+            if _CONSERVE.get():
+                # Quota governor AMBER: answer-writing calls use the light chain (long-context work keeps its
+                # chain: the light models' context windows are smaller). A heavy picked model waits for GREEN.
+                if task == TASK_RAG:
+                    task, reason = TASK_FAST, "conserving the free pool"
+                light = {s.fast_model, s.gemini_model}
+                if chosen and chosen not in light and task != TASK_LONG:
+                    reason += f"; picked {short_model(chosen)} paused while the free pool is conserved"
+                    chosen = None
+        order = ([chosen] if chosen else []) + task_chain(task, s)
         models = [(m, _model_provider(m)) for m in dict.fromkeys(order)]
         usable = [(m, p) for m, p in models if keys.get(p)]
         if not usable:
+            if user_keys:
+                raise LLMConfigError("Your own API key has no model for this request. Add a Groq or Gemini key in "
+                                     "Plugins → Use my own free API key, or clear it to use the shared models.")
             raise LLMConfigError(
                 "No LLM API key configured. Add GROQ_API_KEY (free at https://console.groq.com/keys) "
                 "or GOOGLE_API_KEY (free at https://aistudio.google.com/apikey) to your .env file."
             )
-        if self.chosen and usable[0][0] != self.chosen:
-            reason += f"; picked {short_model(self.chosen)} has no API key"
+        if chosen and usable[0][0] != chosen:
+            reason += f"; picked {short_model(chosen)} has no API key"
+        self._active_chosen = chosen
         # Circuit breaker: models cooling down after a 429 / 503 go to the end (a last resort, never dropped).
         now = _now()
         cold = [(m, p, cooling(m, now)) for m, p in usable]
@@ -693,6 +816,11 @@ class RoutedLLM(Runnable):
 
     def _model(self, model: str, provider: str):
         s = get_settings()
+        user_keys = _USER_KEYS.get()
+        if user_keys:  # built fresh, never cached: the user's key must not outlive their session in a cache
+            if provider == "gemini":
+                return _new_gemini(model, user_keys["gemini"], self.temperature)
+            return _new_groq(model, user_keys["groq"], self.temperature)
         if provider == "gemini":
             return _build_gemini(model, s.google_api_key, self.temperature)
         if provider in OPTIONAL_PROVIDERS:
@@ -707,7 +835,7 @@ class RoutedLLM(Runnable):
 
     def _can_fall_back(self, index: int, model: str, exc: Exception) -> bool:
         # The model the user picked falls back only on a quota / limit / outage error; Auto picks on any error.
-        if index == 0 and self.chosen and model == self.chosen:
+        if index == 0 and self._active_chosen and model == self._active_chosen:
             return failure_kind(exc) is not None
         return True
 
@@ -716,7 +844,7 @@ class RoutedLLM(Runnable):
         if failures:
             why = ", ".join(f"{short_model(m)} {failure_kind(e) or 'error: ' + type(e).__name__}" for m, e in failures)
             event = f"Fallback → {short_model(model)} ({why})"
-        elif self.chosen and model == self.chosen:
+        elif self._active_chosen and model == self._active_chosen:
             event = f"Manual → {short_model(model)}"
         else:
             event = f"Auto → {short_model(model)} ({reason})"
@@ -754,11 +882,14 @@ class RoutedLLM(Runnable):
                     failures.append((model, exc))
                     self._give_up(failures, exhausted=last)
                     raise
-                logger.warning("LLM %s failed (%s): %s", model, failure_kind(exc) or type(exc).__name__, str(exc)[:200])
+                logger.warning("LLM %s failed (%s): %s", model, failure_kind(exc) or type(exc).__name__,
+                               scrub_keys(str(exc)[:200]))
                 failures.append((model, exc))
                 continue
             clear_cooldown(model)
             self._record(model, index, reason, failures)
+            _count_pool_tokens(_message_tokens(result) or _estimate_tokens(_messages_text(input)[0],
+                                                                           str(getattr(result, "content", ""))))
             return result
         raise LLMConfigError("No model was tried.")  # pragma: no cover - plan() never returns an empty list
 
@@ -767,12 +898,15 @@ class RoutedLLM(Runnable):
         failures: List[Tuple[str, Exception]] = []
         for index, (model, provider) in enumerate(models):
             started = False
+            reported, text = 0, []
             try:
                 for chunk in self._model(model, provider).stream(input, config, **kwargs):
                     if not started:
                         started = True
                         clear_cooldown(model)
                         self._record(model, index, reason, failures)
+                    reported += _message_tokens(chunk)
+                    text.append(str(getattr(chunk, "content", "") or ""))
                     yield chunk
             except Exception as exc:
                 self._note_failure(model, exc)
@@ -783,11 +917,13 @@ class RoutedLLM(Runnable):
                     failures.append((model, exc))
                     self._give_up(failures, exhausted=last)
                     raise
-                logger.warning("LLM %s failed (%s): %s", model, failure_kind(exc) or type(exc).__name__, str(exc)[:200])
+                logger.warning("LLM %s failed (%s): %s", model, failure_kind(exc) or type(exc).__name__,
+                               scrub_keys(str(exc)[:200]))
                 failures.append((model, exc))
                 continue
             if not started:  # an empty stream is still an answer from this model
                 self._record(model, index, reason, failures)
+            _count_pool_tokens(reported or _estimate_tokens(_messages_text(input)[0], "".join(text)))
             return
 
 
@@ -804,7 +940,8 @@ def get_llm(temperature: float = 0.0, model_override: Optional[str] = None, fast
     if task not in TASKS:
         raise ValueError(f"Unknown LLM task {task!r}; use one of {TASKS}.")
     s = get_settings()
-    if not (s.groq_api_key or s.google_api_key or any(optional_provider_key(p, s) for p in OPTIONAL_PROVIDERS)):
+    if not (_USER_KEYS.get() or s.groq_api_key or s.google_api_key
+            or any(optional_provider_key(p, s) for p in OPTIONAL_PROVIDERS)):
         raise LLMConfigError(
             "No LLM API key configured. Add GROQ_API_KEY (free at https://console.groq.com/keys) "
             "or GOOGLE_API_KEY (free at https://aistudio.google.com/apikey) to your .env file."

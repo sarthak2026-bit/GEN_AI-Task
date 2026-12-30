@@ -38,6 +38,7 @@ the indexer or the benchmark.
 | File | What it holds |
 |---|---|
 | `src/config.py` | Settings, **LLM factory `get_llm()`** with **Auto model routing + automatic fallback** (`RoutedLLM`, section 3a), the optional OpenAI-compatible providers (`OPTIONAL_PROVIDERS`), the circuit breaker (`cool_down` / `cooling`), the coding detector (`looks_like_code`), model catalog, embedder / reranker / Qdrant singletons |
+| `src/quota_governor.py` | **Smart Dynamic Pool Quota Governor** (section 7): today's app-wide use (UTC day; requests, heavy jobs, estimated tokens, cache hits, active users) in Upstash Redis or memory, the pool mode GREEN / AMBER / RED, per-user daily allowances, `admit()` (decide + count) and `check()` (decide only). UI: `satya_ui.enforce_rate_limit(heavy=...)`, `ui/quota_view.py` (BYOK panel, quota notice, admin Daily Pool Status card). Tests: `tests/test_quota_governor.py`, `tests/e2e/test_quota.py` |
 | `src/memory.py` | Conversation memory compression: `compress_turns()` folds the turns older than the newest 6 into one short extractive summary once a chat has more than 8 (no LLM call). Used by the Assistant, the Grill Assistant and the AI Interviewer |
 | `src/retrieval/cohere_rerank.py` | Optional Cohere Rerank (`COHERE_API_KEY`), applied on top of the local cross-encoder; 4 s timeout, any failure keeps the local order |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys, optional-provider gating, the circuit breaker, the coding detector ("Class XII (CBSE)" is not code) and memory compression (no network) |
@@ -237,6 +238,13 @@ with its own model for that task (ids like `cloudflare:@cf/openai/gpt-oss-120b`,
 `gpt-oss-120b@cloudflare`). Unconfigured providers never appear in a plan or a note. A template placeholder value
 (`your-...`, `replace-...`) counts as not set.
 
+**BYOK and conservation.** `set_request_policy()` (called by `ui/app.py` at the start of every run) sets two
+ContextVars: the session's own keys (`use_user_keys`: only the user's Groq / Gemini key is used, never the app's or
+an optional provider's; clients built uncached with `_new_groq` / `_new_gemini`; the key is masked in logs with
+`scrub_keys`) and `conserve` (quota governor AMBER: `TASK_RAG` runs on the `TASK_FAST` chain with the note
+`conserving the free pool`, a heavy picked model is paused; `TASK_LONG` keeps its chain). Every successful call on the
+app's keys adds its tokens (reported, else estimated at 4 chars a token) to the governor's pool; BYOK calls never do.
+
 **Circuit breaker.** A model that fails with a quota / outage error is cooled down (`COOLDOWN_SECONDS`: rate-limited
 45 s, token quota 90 s, overloaded / timed out / unreachable 30 s, model unavailable 10 min). While it cools down,
 later calls move it to the **end** of their plan (a last resort, never dropped) and the note says
@@ -377,7 +385,7 @@ python -m playwright install chromium     # the browser (~150 MB, stored outside
 **Run:**
 
 ```bash
-pytest tests/e2e                          # headless Chromium, ~20-30 min (99 tests)
+pytest tests/e2e                          # headless Chromium, ~20-30 min (106 tests)
 pytest tests/e2e -k vaanisetu             # just one area
 pytest tests/e2e --headed --slowmo 300    # watch it
 E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
@@ -472,6 +480,16 @@ the offline fake, which scores an answer by length: 35+ words 8.6 (up), 10+ word
 | `test_full_interview_flow` | Start disabled until a resume and a role are given; camera off by default with the privacy note; TXT upload; Quick (5 Qs); the HUD (Warm-up, "Difficulty: Level 1/5", "Question 1 / 5", "Camera: off"), End disabled before the first answer; the question shows no name or email; Skip and Repeat shown; three typed answers move the ladder L1 → L2 → L3 → L2 (HUD and the question's level agree); End Interview & Evaluate drops the unanswered question; the large "XX / 100%" score, "3 questions", trail L1 → L2 → L3, weights total 100 %, 5 bars with the camera off (33.3 %), "Not recorded", section scores, delivery snapshot, exactly 3 strengths and 3 improvements, one expander per answered turn; PDF (`%PDF`) and Markdown downloads (score, a 100.0 % total row, Q3, no name); Practice weak section again starts a new 5-question interview |
 | `test_ai_interviewer_fits` ×8 | 390, 768, 1366, 1920 in light and dark: setup, live (after one answer that holds the level) and report fit (`assert_fits` below 1024 px; no sideways scroll and nothing off screen above), report cards stacked on phones and side by side of equal height from 640 px; screenshots of each stage into the temp folder |
 
+**Quota governor (`tests/e2e/test_quota.py`, 7 tests; the pool's mode pinned per session with `?e2e_pool=`):**
+
+| Test | Checks |
+|---|---|
+| `test_admin_pill_and_pool_meter` ×2 | 1366 and 390, the seeded admin: the Usage page's Daily Pool Status card (GREEN badge, % used, requests, heavy jobs, cache hits saved, active users, reset time; still exactly 6 KPI cards, no admin list shown), the "Admin · Unlimited" pill under the name in the sidebar (drawer on phones), `assert_fits` on the phone |
+| `test_guest_sees_no_admin_pill_or_meter` | Guest in GREEN: no pill, no notice, no meter |
+| `test_red_reserve_notice_refusal_and_byok` ×2 | 1366 and 390, Guest in RED: the reserve notice on Ask (reset time in UTC and IST, cached answers still work, a collapsed "Use my own free API key"); a new question is refused politely and not added; a wrong key gets a hint and the field is emptied; a (fake) own key turns the notice off and the question is answered; the key is never in the page; Plugins shows it masked (`Groq ••••WXYZ`) and "Clear my key" removes it |
+| `test_red_reserve_on_ai_interviewer_setup` | Guest in RED: the reserve notice and BYOK panel on the AI Interviewer setup |
+| `test_amber_note_and_answers_still_work` | Guest in AMBER: the "Saving the shared free quota" note, and questions are still answered |
+
 **ResumeGrill (`tests/e2e/test_resume_grill.py`, 23 tests, as a Guest; grill and chat answered by the offline fake,
 which waits 0.4 s per grill batch on the E2E server so the live progress can be seen):**
 
@@ -529,6 +547,26 @@ Every test also fails on any **JS console error or uncaught page error**.
 - 429 / token limit / quota / 503 / timeout → `get_llm()` moves to the next model in the task's chain (section 3a). With only `GROQ_API_KEY` most chains have a single model, so set `GOOGLE_API_KEY` for real resilience.
 - Benchmarks make 300–400 calls: use `--limit`, `--sleep`, or `--skip-ragas`.
 - App-side protection: answer cache (`ANSWER_CACHE_TTL`, `src/cache/`) and per-user rate limits (`RATE_LIMIT_*`). Cached answers cost 0 tokens — keep cache keys including question, mode, model, instructions, filter and index fingerprint.
+- **Smart Dynamic Pool Quota Governor** (`src/quota_governor.py`). Every costly call goes through
+  `ui.enforce_rate_limit(heavy=...)` (`heavy=True` for a ResumeGrill grill / "+10 more" and the first question of an
+  AI interview). Order: Admin · Unlimited returns at once (still counted in the pool), then the per-minute limits,
+  then `quota_governor.admit()`. Pool used = max(request units / `QUOTA_DAILY_REQUESTS`, tokens / `QUOTA_DAILY_TOKENS`),
+  request units = requests + heavy x (`QUOTA_HEAVY_WEIGHT` - 1).
+
+  | Mode | Pool used | Members / guests / heavy a day (defaults) | Effect |
+  |---|---|---|---|
+  | GREEN | < `QUOTA_AMBER_AT` (50 %) | 60 / 20 / 10 | every model |
+  | AMBER | 50 % to < `QUOTA_RED_AT` (80 %) | 25 / 8 / 3 | `conserve`: answers on the light chain; a note on Ask |
+  | RED | >= 80 % | 0 / 0 / 0 | reserve for admins; cached answers still served; notice with the reset time (00:00 UTC = 05:30 IST) and the BYOK panel |
+
+  Admin · Unlimited = `accounts.unlimited_quota()`: with `ADMIN_EMAILS`, an admin whose SSO email is listed
+  (case-insensitive; a local account's typed email never counts); without the list, any admin (the first account).
+  BYOK users skip the governor (not counted, not refused) but keep the per-minute limits. A refusal raises
+  `ui.QuotaLimited` (a `RateLimited`), shown with `quota_view.handle_refusal()`. Counters name their UTC day, expire an
+  hour after it, and store users only as `user_hash()`. Tokens and cache hits are added up in memory and written with
+  the next admission (at most two Redis round trips per question). `QUOTA_DAILY_REQUESTS=0` turns it off;
+  `QUOTA_FORCE_MODE` pins a mode. The E2E server pins a mode per session with `?e2e_pool=green|amber|red` (honoured
+  only while `src/e2e_fake.py` is on).
 - Image Studio: HF credits run out → Pollinations backup (`IMAGE_BACKUP=off` disables it).
 
 ## 8. Git and deploy

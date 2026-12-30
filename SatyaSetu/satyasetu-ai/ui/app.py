@@ -32,14 +32,17 @@ try:
         "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_KEY", "SUPABASE_ANON_KEY", "SUPABASE_BUCKET",
         "ANSWER_CACHE_TTL", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_GUEST_PER_MINUTE",
         "RATE_LIMIT_GUESTS_TOTAL_PER_MINUTE", "QDRANT_TIMEOUT", "BM25_SYNC_SECONDS",
+        # Smart pool quota governor (src/quota_governor.py; defaults there)
+        "QUOTA_DAILY_REQUESTS", "QUOTA_DAILY_TOKENS", "QUOTA_HEAVY_WEIGHT", "QUOTA_AMBER_AT", "QUOTA_RED_AT",
+        "QUOTA_MEMBER_DAILY", "QUOTA_GUEST_DAILY", "QUOTA_HEAVY_DAILY", "QUOTA_FORCE_MODE",
     ):
         if _key in st.secrets and not os.getenv(_key):
             os.environ[_key] = str(st.secrets[_key])
 except Exception:  # no secrets.toml locally - .env is used instead
     pass
 
-from src import db  # noqa: E402
-from src.config import APP_VERSION, llm_status  # noqa: E402
+from src import db, e2e_fake  # noqa: E402
+from src.config import APP_VERSION, llm_status, set_request_policy  # noqa: E402
 
 import accounts  # noqa: E402
 import auth_view  # noqa: E402
@@ -56,6 +59,13 @@ st.set_page_config(page_title="SatyaSetu AI", page_icon=str(ui.ASSETS / "icon.sv
 logo = "logo_dark.svg" if st.context.theme.type == "dark" else "logo_light.svg"
 st.logo(str(ui.ASSETS / logo), size="large", icon_image=str(ui.ASSETS / "icon.svg"))
 glass_theme.inject()
+
+# Every run starts with this session's own policy: its BYOK keys (session_state only) and no conservation yet
+# (enforce_rate_limit turns it on in AMBER). Set before any page code, so a value can never carry over from another
+# run on this thread; worker threads copy it with contextvars.copy_context().
+set_request_policy(user_keys=ui.byok_keys(), conserve=False)
+if e2e_fake.enabled() and st.query_params.get("e2e_pool") in ("green", "amber", "red"):
+    st.session_state.e2e_pool_mode = st.query_params["e2e_pool"]  # offline E2E server only: this session's pool mode
 
 
 @st.cache_resource(show_spinner="Opening your workspace...")
@@ -271,6 +281,11 @@ with ui.database_guard(), st.sidebar:
                 st.markdown(f"**{ui.escape_md(user.get('display_name', ''))}**", width="content")
                 if guest:
                     st.badge("Guest Mode", icon=":material/person_outline:", color="violet")
+                elif ui.unlimited():  # shown to admins only; the admin list itself is never shown
+                    with st.container(key="admin_unlimited", width="content"):
+                        st.badge("Admin · Unlimited", icon=":material/all_inclusive:", color="green",
+                                 help="No daily allowance or per-minute limit applies to you; the last part of "
+                                      "the shared free quota is held in reserve for admins.")
         with st.popover("", icon=":material/settings:", type="tertiary", help="Settings and account"):
             st.markdown(f"**{ui.escape_md(user.get('display_name', ''))}**")
             if guest:

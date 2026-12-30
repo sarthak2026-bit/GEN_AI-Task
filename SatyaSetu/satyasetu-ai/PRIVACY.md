@@ -29,6 +29,8 @@ Voice recordings, generated images and Image Studio prompts are kept only for yo
 
 The interviewer's optional **camera monitor is off by default**. When you switch it on, your browser asks for camera permission (video only, never the microphone through this feature). **The video never leaves your browser**: it is analysed on your device by an open-source face model, and it is never uploaded, recorded or saved. Only four anonymous percentages (face presence, eye contact, composed expression, head stability) and a sample count are passed to the app when you click **End Interview & Evaluate**, to show in your report. To run the face model, your browser downloads its code from the jsDelivr CDN and the model file from Google's storage servers (see section 3); no image or video is sent to them.
 
+**Your own API key (optional).** When the shared free quota runs low you can paste your own free Groq or Google Gemini key (Plugins, or the quota notice). It is kept **only in the server's memory for your current browser session**: never written to the database, to disk, to a log or to the address bar, and shown back only masked (the last 4 characters). While it is on, your questions go to Groq or Gemini **with your key**, so that provider handles them under your own account and its terms. It is gone when you click **Clear my key**, close the tab or the server restarts.
+
 **Automations** you create run on a schedule on our server, even while you are signed out. Each run sends its saved prompt to the AI services in section 3 and saves the result to your chats.
 
 ## 2. Guest Mode
@@ -69,7 +71,7 @@ There is **one shared knowledge base** for all users. A PDF uploaded by a signed
 - **Hosting:** the app runs on Streamlit Community Cloud.
 - **Accounts and chats:** stored in **Supabase Postgres**, over an encrypted connection, when a database is configured. Otherwise they sit in a local file that is wiped whenever the server restarts.
 - **Uploaded PDFs:** stored on the server and, when enabled, backed up to a private **Supabase Storage** bucket. Their text and search vectors are stored in the search index (**Qdrant**, local or Qdrant Cloud).
-- **Answer cache and rate limits:** when a conversation's first question is answered from the knowledge base, the question text and the full answer are cached for up to **6 hours**. That answer can be shown to anyone who asks the same question. Rate-limit counters hold only a count and an internal ID: no IP address and no text. Both live in server memory or, when enabled, in **Upstash Redis**.
+- **Answer cache and rate limits:** when a conversation's first question is answered from the knowledge base, the question text and the full answer are cached for up to **6 hours**. That answer can be shown to anyone who asks the same question. Rate-limit counters hold only a count and an internal ID: no IP address and no text. The daily quota counters (requests, heavy jobs, estimated tokens, cache hits and the number of active users) hold only counts and a short one-way hash of an internal ID: no name, email, IP address or text; they expire about an hour after the UTC day ends. All of them live in server memory or, when enabled, in **Upstash Redis**.
 
 Data is not encrypted end to end. The operator, who holds the database credentials, can technically access stored data. The app does not let admins read other members' chats. An admin can see the member list: display name, username, sign-in type, last sign-in, role and profile photo.
 
