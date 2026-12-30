@@ -27,6 +27,7 @@ results/
 data/raw_pdfs/*.pdf
 !data/raw_pdfs/HR_Compliance_Policy.pdf
 !data/raw_pdfs/FinTech_Security_SOP.pdf
+data/user_pdfs/
 
 # OS / IDE
 .DS_Store

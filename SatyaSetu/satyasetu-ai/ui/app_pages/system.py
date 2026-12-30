@@ -59,7 +59,7 @@ with provider_col.container(border=True, height="stretch"):
 
 with health_col.container(border=True, height="stretch"):
     st.markdown("**Health checks**")
-    chunks = ui.chunks_frame()
+    n_chunks = ui.index_chunk_count()  # admin health check: the whole index (a count only, no names)
     try:
         get_qdrant_client().get_collections()
         store_ok, store_detail = True, qdrant_describe()
@@ -69,7 +69,7 @@ with health_col.container(border=True, height="stretch"):
         store_ok, store_detail = False, f"Unavailable: {exc.__class__.__name__}"
     checks = [
         ("LLM credentials", status["groq_ready"] or status["gemini_ready"], "At least one provider key is configured"),
-        ("Knowledge base", not chunks.empty, f"{len(chunks):,} chunks indexed" if len(chunks) else "Index is empty"),
+        ("Knowledge base", n_chunks > 0, f"{n_chunks:,} chunks indexed" if n_chunks else "Index is empty"),
         ("Vector store", store_ok, store_detail),
         ("BM25 index", settings.bm25_path.exists(), "Sparse index file present" if settings.bm25_path.exists() else "Missing: rebuild the index"),
         ("Evaluation set", settings.eval_dataset_path.exists(), "Ground-truth questions present" if settings.eval_dataset_path.exists() else "Missing"),

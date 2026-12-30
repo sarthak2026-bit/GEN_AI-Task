@@ -65,6 +65,7 @@ class Settings:
     collection_name: str
     bm25_path: Path
     raw_pdf_dir: Path
+    user_pdf_dir: Path      # personal Knowledge Base PDFs: <user_pdf_dir>/<user id>/<file name>
     eval_dataset_path: Path
     results_dir: Path
     chunk_size: int
@@ -113,6 +114,7 @@ def get_settings() -> Settings:
         collection_name=os.getenv("QDRANT_COLLECTION", "satyasetu_docs").strip(),
         bm25_path=_resolve_path(os.getenv("BM25_PATH", "qdrant_db/bm25_index.pkl")),
         raw_pdf_dir=_resolve_path(os.getenv("RAW_PDF_DIR", "data/raw_pdfs")),
+        user_pdf_dir=_resolve_path(os.getenv("USER_PDF_DIR", "data/user_pdfs")),
         eval_dataset_path=_resolve_path(os.getenv("EVAL_DATASET_PATH", "data/eval_dataset.json")),
         results_dir=_resolve_path(os.getenv("RESULTS_DIR", "results")),
         chunk_size=int(os.getenv("CHUNK_SIZE", "512")),
@@ -390,28 +392,57 @@ def model_info(model_id: Optional[str]) -> dict:
     return next((m for m in MODEL_CATALOG if m["id"] == model_id), MODEL_CATALOG[0])
 
 
-_live_groq: dict = {"at": 0.0, "ids": None}
+LIVE_MODELS_TTL = 3600     # s: a good Groq model list is reused this long
+LIVE_MODELS_RETRY = 300    # s: after a failed check, wait this long before asking Groq again
+LIVE_MODELS_TIMEOUT = 5    # s: never hold a page run longer than this
+_live_groq: dict = {"at": 0.0, "ids": None, "checked": 0.0, "busy": False}
+_live_lock = threading.Lock()
+
+
+def _fetch_groq_ids(api_key: str) -> Optional[set]:
+    """One call to Groq's model list; records the result (or the failure) for every session of this process."""
+    import time
+
+    try:
+        from groq import Groq
+
+        ids: Optional[set] = {m.id for m in Groq(api_key=api_key, timeout=LIVE_MODELS_TIMEOUT,
+                                                   max_retries=0).models.list().data}
+    except Exception as exc:  # offline, rate-limited or an API change: show the whole catalog
+        logger.info("Could not list Groq models: %s", exc.__class__.__name__)
+        ids = None
+    with _live_lock:
+        _live_groq.update(checked=time.time(), busy=False)
+        if ids is not None:
+            _live_groq.update(at=time.time(), ids=ids)
+    return ids
 
 
 def _groq_live_ids(api_key: str) -> Optional[set]:
-    """Model ids the Groq account can use right now (cached 1 hour; None if the check fails)."""
+    """Model ids the Groq account can use right now, or None (unknown: show the whole catalog).
+
+    Page runs call this on every rerun, so it must almost never wait on the network: a good list is reused for
+    LIVE_MODELS_TTL, a failed check is not repeated for LIVE_MODELS_RETRY (it once made every rerun of the Ask page
+    wait on Groq), only one check runs at a time per process, and a stale list is refreshed in the background
+    while the old one is still shown. Only the very first check of a process waits (at most LIVE_MODELS_TIMEOUT)."""
     import time
 
-    if _live_groq["ids"] is not None and time.time() - _live_groq["at"] < 3600:
-        return _live_groq["ids"]
     from src import e2e_fake
 
     if e2e_fake.enabled():  # the E2E server never calls Groq: show the whole catalog
         return None
-    try:
-        from groq import Groq
-
-        ids = {m.id for m in Groq(api_key=api_key, timeout=10).models.list().data}
-    except Exception as exc:  # offline or API change: show the whole catalog
-        logger.info("Could not list Groq models: %s", exc)
-        return None
-    _live_groq.update(at=time.time(), ids=ids)
-    return ids
+    now = time.time()
+    with _live_lock:
+        ids = _live_groq["ids"]
+        if ids is not None and now - _live_groq["at"] < LIVE_MODELS_TTL:
+            return ids
+        if _live_groq["busy"] or now - _live_groq["checked"] < LIVE_MODELS_RETRY:
+            return ids  # a check is running, or one just failed: the last good list (or None)
+        _live_groq["busy"] = True
+    if ids is not None:  # stale: keep showing it, refresh it without making this run wait
+        threading.Thread(target=_fetch_groq_ids, args=(api_key,), name="groq-models", daemon=True).start()
+        return ids
+    return _fetch_groq_ids(api_key)
 
 
 def available_models() -> List[dict]:

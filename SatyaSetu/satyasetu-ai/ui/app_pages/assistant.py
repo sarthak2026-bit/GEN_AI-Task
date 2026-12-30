@@ -166,6 +166,13 @@ def assistant_tools() -> Dict[str, bool]:
     return {k: k in picked for k in chat_engine.PLUGINS}
 
 
+def search_flags() -> tuple[bool, bool]:
+    """(use_kb, use_web) for the verified pipeline, from the Knowledge base / Web search tools (the Assistant ⌄
+    menu, whose defaults come from the Plugins page). Both on by default = the usual 3-tier routing."""
+    picked = st.session_state.get("plugins_sel") or []
+    return "knowledge" in picked, "web" in picked
+
+
 def _sync_kind() -> None:
     """The Assistant pill is an on/off switch: on = Assistant chat, off = verified Search (the default)."""
     st.session_state.ask_kind = "assistant" if st.session_state.get("ask_assistant") else "search"
@@ -332,6 +339,7 @@ else:
         kind, plugins = controls(show_project=False)
         submission, model, depth = ask_bar()
 mode = "assistant" if kind == "assistant" else depth
+use_kb, use_web = search_flags()
 
 # --- What to ask this run ----------------------------------------------------------------------
 prompt: Optional[str] = None
@@ -358,6 +366,13 @@ elif queued := st.session_state.pop("queued", None):
         kind = queued["kind"]
     if queued.get("mode") and kind == "search":
         mode = queued["mode"]
+
+# Assistant with only the Knowledge base tool on (web off) = strict "Knowledge Base only": the verified pipeline
+# answers from the documents with citations, or says honestly that they don't cover it (never General AI or the
+# web). A teammate keeps its own tools and chat.
+if prompt and kind == "assistant" and not teammate and plugins.get("knowledge") and not plugins.get("web"):
+    kind, mode = "search", depth
+    use_kb, use_web = True, False
 
 if prompt and home is not None:
     home.empty()  # the fresh-chat screen gives way to the conversation
@@ -499,8 +514,9 @@ def cached_search(key: Optional[str], question: str) -> Optional[tuple]:
 def run_search(question: str, turns: List[Dict[str, str]], attached: List[str]) -> Dict[str, Any]:
     instructions = chat_engine.personalization(prof, project)
     source_filter = attached or (project or {}).get("sources") or None
-    key = None if turns else answer_cache.make_key(question, mode=mode, model=model, instructions=instructions,
-                                                    sources=source_filter)
+    # Cached answers are verified knowledge-base answers: never served when the Knowledge base is off.
+    key = None if turns or not use_kb else answer_cache.make_key(
+        question, mode=mode, model=model, instructions=instructions, sources=source_filter, owner=ui.kb_owner())
     hit = None if rewrite else cached_search(key, question)  # Rewrite asks for a fresh answer
     if hit:
         result, steps, seconds = hit
@@ -509,7 +525,8 @@ def run_search(question: str, turns: List[Dict[str, str]], attached: List[str]) 
         ui.warm_models()
         result, steps, seconds = ui.run_pipeline(
             question, mode=mode, history=turns, model=model,
-            space_instructions=instructions, source_filter=source_filter,
+            space_instructions=instructions, source_filter=source_filter, use_kb=use_kb, use_web=use_web,
+            kb_owner=ui.kb_owner(),  # this user's personal Knowledge Base + the shared documents
         )
         answer_cache.put(key, result, steps, seconds, turns)
     answer = {"id": ui.new_id(), "role": "assistant", "kind": "search", "content": result["answer"],
@@ -538,7 +555,8 @@ def run_assistant(question: str, turns: List[Dict[str, str]], attachments: Dict[
         with st.status(f":shimmer[Searching {labels}]", type="compact") as searching:
             if plugins.get("knowledge"):
                 ui.warm_models()
-            docs = chat_engine.retrieve(turns, question, plugins, (project or {}).get("sources"))
+            docs = chat_engine.retrieve(turns, question, plugins, (project or {}).get("sources"),
+                                        owner=ui.kb_owner())
             searching.update(label=f"Found {ui.plural(len(docs), 'source')}", state="complete")
     usage: Dict[str, int] = {}
     messages = chat_engine.build_messages(

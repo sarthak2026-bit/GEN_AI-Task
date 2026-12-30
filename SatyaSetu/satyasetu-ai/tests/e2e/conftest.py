@@ -1,7 +1,9 @@
 """Playwright E2E fixtures: a throwaway SatyaSetu server for real-browser tests.
 
 The server runs on a free scratch port (never 8501) with a temp SQLite database and a temp library folder, so
-the tests never touch library/satyasetu.db or a running dev server. Every chat model is the offline fake
+the tests never touch library/satyasetu.db or a running dev server. Its shared PDF folder (RAW_PDF_DIR) is a temp
+copy holding only the two sample PDFs, and each account's personal PDFs go to a temp USER_PDF_DIR, so a test that
+adds or deletes a document never touches data/raw_pdfs or data/user_pdfs (or any personal PDF kept there). Every chat model is the offline fake
 (src/e2e_fake.py) and the API keys are dummies, so asking a question costs nothing; Redis and the Supabase object
 store are switched off so nothing leaves this machine except the page's own requests. Screenshots go to a temp folder that is deleted with the rest after the run unless
 E2E_KEEP_ARTIFACTS=1 is set (then its path is printed).
@@ -30,6 +32,23 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 DEV_PORT = 8501
 BOOT_TIMEOUT_S = 180
+
+# The only PDFs the test server's knowledge base starts with (copied into its temp PDF folder).
+SAMPLE_PDFS = ("HR_Compliance_Policy.pdf", "FinTech_Security_SOP.pdf")
+
+
+def _sample_pdf_dir(e2e_tmp: Path, env: Dict[str, str]) -> Path:
+    """A temp PDF folder with copies of the sample PDFs (generated first on a fresh clone, as the app would)."""
+    source = ROOT / "data" / "raw_pdfs"
+    if not all((source / name).exists() for name in SAMPLE_PDFS):
+        subprocess.run([sys.executable, "scripts/generate_sample_data.py"], cwd=ROOT, env=env, check=True,
+                       capture_output=True, timeout=120)
+    target = e2e_tmp / "raw_pdfs"
+    target.mkdir(exist_ok=True)
+    for name in SAMPLE_PDFS:
+        shutil.copy2(source / name, target / name)
+    return target
+
 
 # Switched off for the test server: set to "" so load_dotenv(override=False) cannot fill them from .env.
 DISABLED_ENV = ("REDIS_URL", "SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY",
@@ -91,7 +110,13 @@ def e2e_account() -> Dict[str, str]:
 
 
 @pytest.fixture(scope="session")
-def app_server(e2e_tmp: Path, e2e_account: Dict[str, str]) -> Iterator[str]:
+def e2e_member() -> Dict[str, str]:
+    """A second, ordinary (non-admin) account: its personal Knowledge Base must never show the admin's documents."""
+    return {"username": f"e2e_m_{secrets.token_hex(3)}", "password": f"E2e-{secrets.token_urlsafe(12)}7b"}
+
+
+@pytest.fixture(scope="session")
+def app_server(e2e_tmp: Path, e2e_account: Dict[str, str], e2e_member: Dict[str, str]) -> Iterator[str]:
     """Start `streamlit run ui/app.py` on a scratch port against a temp database; yield its base URL."""
     library_dir = e2e_tmp / "library"
     library_dir.mkdir()
@@ -101,6 +126,8 @@ def app_server(e2e_tmp: Path, e2e_account: Dict[str, str]) -> Iterator[str]:
         "SATYASETU_LIBRARY_DIR": str(library_dir),
         "E2E_USERNAME": e2e_account["username"],
         "E2E_PASSWORD": e2e_account["password"],
+        "E2E_MEMBER_USERNAME": e2e_member["username"],
+        "E2E_MEMBER_PASSWORD": e2e_member["password"],
         "PYTHONIOENCODING": "utf-8",
         **{name: "" for name in DISABLED_ENV},
         # Every chat model is the offline fake (src/e2e_fake.py; it also needs the temp DATABASE_URL above), and
@@ -128,10 +155,15 @@ def app_server(e2e_tmp: Path, e2e_account: Dict[str, str]) -> Iterator[str]:
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
     })
+    # Documents added or deleted by a test live in these temp folders only (tests/e2e/test_knowledge_base.py):
+    # the shared sample PDFs, and each signed-in account's personal PDFs (USER_PDF_DIR/<user id>/).
+    env["RAW_PDF_DIR"] = str(_sample_pdf_dir(e2e_tmp, env))
+    env["USER_PDF_DIR"] = str(e2e_tmp / "user_pdfs")
     seeded = subprocess.run([sys.executable, str(HERE / "seed_db.py")], cwd=ROOT, env=env,
                             capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert seeded.returncode == 0, f"seeding the temp DB failed:\n{seeded.stdout}\n{seeded.stderr}"
     env.pop("E2E_PASSWORD")
+    env.pop("E2E_MEMBER_PASSWORD")
 
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"

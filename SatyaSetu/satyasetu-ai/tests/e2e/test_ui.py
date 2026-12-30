@@ -644,7 +644,8 @@ def test_ask_bar_in_a_session(page: Page, app_server: str, shots: Path, e2e_acco
 def test_answer_tier_badges(page: Page, app_server: str, shots: Path, e2e_account: Dict[str, str],
                             console_errors: List[str]) -> None:
     """A seeded Search session with one answer per tier (no LLM call): each answer gets its honest badge,
-    General AI answers carry no sources or citations, and nothing shows the old "insufficient evidence" wall."""
+    General AI answers carry no sources or citations, and nothing shows the old "insufficient evidence" wall. The
+    last one is a Knowledge Base only miss: "Not in your Knowledge Base", never Verified grounded or Web Search."""
     sign_in(page, app_server, e2e_account)
     page.locator(SIDEBAR).get_by_role("button", name="E2E answer tiers").click()
     settle(page)
@@ -652,7 +653,7 @@ def test_answer_tier_badges(page: Page, app_server: str, shots: Path, e2e_accoun
     expect(main.get_by_text("E2E web down: general answer.")).to_be_visible(timeout=TIMEOUT)
 
     rows = main.locator("[class*='st-key-trust_']")
-    expect(rows).to_have_count(5)
+    expect(rows).to_have_count(6)
     # (must show, must not show) per answer, in the seeded order
     expected = [
         (["Verified grounded", "Quick", "Knowledge base"], ["General AI", "Not verified"]),
@@ -660,6 +661,8 @@ def test_answer_tier_badges(page: Page, app_server: str, shots: Path, e2e_accoun
         (["General AI", "Quick"], ["Verified grounded", "Not verified", "Not in your documents", "Knowledge base"]),
         (["General AI", "Not in your documents", "Knowledge base"], ["Verified grounded", "Not verified"]),
         (["General AI", "Web search unavailable"], ["Verified grounded", "Not verified", "Web Search"]),
+        (["Not in your Knowledge Base", "Quick"],
+         ["Verified grounded", "Web Search", "General AI", "Not verified", "Not in your documents"]),
     ]
     for i, (shown, hidden) in enumerate(expected):
         text = rows.nth(i).inner_text()
@@ -668,10 +671,11 @@ def test_answer_tier_badges(page: Page, app_server: str, shots: Path, e2e_accoun
         for label in hidden:
             assert label not in text, f"answer {i + 1}: badge {label!r} must not show in {text!r}"
 
-    # Only the two checked answers have sources; General AI answers show none (no fake citations).
+    # Only the two checked answers have sources; General AI answers and the KB-only miss show none.
     tabs = main.get_by_role("tab")
     expect(tabs.filter(has_text=re.compile(r"Sources · 1$"))).to_have_count(2)
-    expect(tabs.filter(has_text=re.compile(r"Sources · 0$"))).to_have_count(3)
+    expect(tabs.filter(has_text=re.compile(r"Sources · 0$"))).to_have_count(4)
+    expect(main.get_by_text("I could not find this information in your Knowledge Base.", exact=False)).to_be_visible()
     expect(main.get_by_text("Live web search was unavailable; answering from general AI knowledge")).to_be_visible()
     expect(main.get_by_text("the uploaded documents don't mention this specific policy", exact=False)).to_be_visible()
     expect(main.get_by_text(re.compile("could not find sufficient verified evidence", re.I))).to_have_count(0)

@@ -1,6 +1,6 @@
 # SatyaSetu AI — Terms of Service
 
-**Effective date:** 21 December 2026
+**Effective date:** 30 December 2026
 **Contact:** [sarthakkashyap2025@gmail.com](mailto:sarthakkashyap2025@gmail.com)
 
 By using SatyaSetu AI ("the app", "we"), including in Guest Mode, you agree to these terms. If you do not agree, please do not use the app.
@@ -21,7 +21,7 @@ You may sign in with Google, create a SatyaSetu account, or use Guest Mode witho
 
 You keep ownership of what you submit. You may only upload content you have the right to share. You give the app permission to process it to provide the service. This includes sending it to the third-party AI services described in the [Privacy Policy](PRIVACY.md).
 
-**PDFs uploaded to the knowledge base are shared with all users** and may appear in their answers. A file with the same name as an existing one replaces it. Never upload confidential, personal or copyrighted material you are not allowed to share.
+**PDFs you upload go to your own Personal Knowledge Base**: only your account can see, search and delete them, and another user's file with the same name never replaces yours. The shared sample documents are read-only, and only an admin can delete them. Guests cannot upload documents. The service runs on free infrastructure without per-user encryption (see the [Privacy Policy](PRIVACY.md)), so do not upload highly confidential material, or copyrighted material you are not allowed to share.
 
 ## 5. Acceptable use
 
@@ -40,7 +40,8 @@ To keep the free service available, usage is limited. The current defaults are:
 
 - about **10 questions per minute** for a signed-in account;
 - **4 per minute** for a guest session;
-- a shared ceiling for all guests together.
+- a shared ceiling for all guests together;
+- a **daily allowance** that shrinks as the app's shared free AI quota is used up (for example 60 questions a day for a signed-in account and 20 for a guest while there is plenty left). Near the end of the day's quota the rest is held in reserve, and you can add your own free Groq or Gemini API key to keep going. The quota resets at 00:00 UTC (05:30 IST).
 
 Answers served from the cache don't count toward these limits. Uploads are limited to 50 MB per file. Image generation has no per-minute limit in the app, but it depends on the providers' own free quotas. Limits may change at any time without notice.
 

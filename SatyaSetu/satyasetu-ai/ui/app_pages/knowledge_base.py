@@ -1,7 +1,10 @@
-"""Knowledge base: documents, ingestion, a retrieval playground and a chunk explorer."""
+"""Knowledge base: the user's own Personal Knowledge Base (add / delete), the shared sample documents (read-only;
+admins may manage them), a retrieval playground and a chunk explorer. Everything on this page is limited to this
+user's owner scope (their documents + the shared ones): another user's document never appears here."""
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pandas as pd
@@ -41,6 +44,63 @@ def confirm_reset() -> None:
             st.rerun()
 
 
+def delete_doc(name: str, owner: str) -> None:
+    """Delete button (after its confirmation): remove the document from every layer, then report what happened."""
+    try:
+        report = ui.delete_document(name, owner)
+    except PermissionError as exc:
+        st.session_state.kb_delete_error = str(exc)
+        return
+    except VectorStoreLockedError as exc:
+        st.session_state.kb_error = str(exc)
+        return
+    except Exception as exc:  # the index could not be changed: nothing was deleted
+        st.session_state.kb_delete_error = (f"{name} was not deleted: the index could not be changed "
+                                            f"({exc.__class__.__name__}). Nothing was removed; try again.")
+        return
+    st.session_state.kb_notice = (f"Deleted {name} ({ui.plural(report['chunks'], 'chunk')} removed).",
+                                  ":material/delete:")
+    if report.get("errors"):
+        st.session_state.kb_delete_warning = (f"{name} is out of the knowledge base and no longer searchable, but "
+                                              + "; ".join(report["errors"]) + ".")
+
+
+def doc_key(owner: str, name: str) -> str:
+    """A widget key per document (owner + name) that does not shift when another document is deleted."""
+    return hashlib.sha1(f"{owner}/{name}".encode("utf-8")).hexdigest()[:12]
+
+
+def doc_row(row, shared: bool) -> None:
+    """One document: name, its numbers, and a Delete button with a short confirmation (disabled without the
+    right to delete it)."""
+    name, owner = str(row.document), str(row.owner)
+    key = doc_key(owner, name)
+    facts = [ui.plural(int(row.pages), "page"), ui.plural(int(row.chunks), "chunk")]
+    if row.size_kb == row.size_kb and row.size_kb is not None:  # NaN when the PDF is not on this disk
+        facts.append(f"{row.size_kb:,.1f} KB")
+    may_delete = ui.can_delete_document(owner)
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", key=f"kb_doc_{key}"):
+        with st.container(gap=None, width="stretch"):
+            st.markdown(f":material/description: **{ui.escape_md(name)}**")
+            if shared:
+                facts.insert(0, "Shared" if may_delete else "Shared (read-only)")
+            st.caption(" · ".join(facts))
+        if may_delete:
+            with st.popover("Delete", icon=":material/delete:", type="tertiary", key=f"kb_del_{key}",
+                            help=f"Delete {name}" + (" for everyone (shared document)" if shared else "")):
+                st.markdown(f"Delete **{ui.escape_md(name)}**?")
+                st.caption(f"Removes its {ui.plural(int(row.chunks), 'chunk')} from search, the PDF file and its "
+                           "backup copy, so it won't come back after a restart. "
+                           + ("Every user loses this shared document. " if shared else "")
+                           + "This can't be undone.")
+                st.button("Delete document", type="primary", icon=":material/delete:", key=f"kb_del_ok_{key}",
+                          on_click=delete_doc, args=(name, owner), width="stretch")
+        else:
+            st.button("Delete", icon=":material/delete:", type="tertiary", disabled=True, key=f"kb_del_{key}",
+                      help="Sign in to create your personal Knowledge Base" if ui.is_guest()
+                      else "Shared (read-only): only an admin can delete it")
+
+
 def kb_action() -> None:
     action = st.session_state.get("kb_menu")
     if action == "Rebuild index from disk":
@@ -57,6 +117,10 @@ def kb_action() -> None:
         st.session_state.kb_confirm_reset = True
     st.cache_data.clear()
 
+
+# A long file name with no spaces wraps inside its row instead of pushing the page sideways on a phone.
+st.html('<style>[class*="st-key-kb_doc_"] > div { min-width: 0; } '
+        '[class*="st-key-kb_doc_"] [data-testid="stMarkdownContainer"] { overflow-wrap: anywhere; }</style>')
 
 # --- Header --------------------------------------------------------------------
 with st.container(horizontal=True, vertical_alignment="center"):
@@ -81,6 +145,10 @@ if storage_error := st.session_state.pop("kb_storage_error", None):
     st.warning(f"The documents are indexed and searchable, but their backup copy failed, so they may need to be "
                f"uploaded again after a server restart. {storage_error}", icon=":material/cloud_off:",
                title="Document backup failed")
+if delete_error := st.session_state.pop("kb_delete_error", None):
+    st.error(delete_error, icon=":material/error:", title="Could not delete the document")
+if delete_warning := st.session_state.pop("kb_delete_warning", None):
+    st.warning(delete_warning, icon=":material/cloud_off:", title="Deleted, with a problem")
 if st.session_state.pop("kb_confirm_reset", False):
     confirm_reset()
 
@@ -106,52 +174,59 @@ docs_tab, playground_tab, explorer_tab = st.tabs(
 # --- Documents -----------------------------------------------------------------
 with docs_tab:
     library_col, ingest_col = st.columns([3, 2], gap="medium")
+    personal = docs[~docs["shared"]] if len(docs) else docs
+    shared = docs[docs["shared"]] if len(docs) else docs
     with library_col.container(border=True, height="stretch"):
-        st.markdown("**Indexed documents**")
-        if docs.empty:
-            st.caption("No documents indexed yet. Upload PDFs or restore the sample documents from the ⋮ menu.")
-        else:
-            st.dataframe(
-                docs,
-                hide_index=True,
-                column_config={
-                    "document": st.column_config.TextColumn("Document", width="large"),
-                    "pages": st.column_config.NumberColumn("Pages"),
-                    "chunks": st.column_config.NumberColumn("Chunks"),
-                    "avg_chars": st.column_config.NumberColumn("Avg chars", format="%.0f"),
-                    "share": st.column_config.ProgressColumn("Share of index", format="percent", min_value=0, max_value=1),
-                    "size_kb": st.column_config.NumberColumn("Size", format="%.1f KB"),
-                },
-                alt="Indexed documents with page, chunk and size counts",
-            )
+        with st.container(horizontal=True, vertical_alignment="center", gap="small", key="kb_personal_head"):
+            st.markdown("**My Personal Knowledge Base**", width="content")
+            if not ui.is_guest():
+                st.badge(ui.plural(len(personal), "document"), icon=":material/lock:", color="violet",
+                         help="Only you can see, search and delete your personal documents.")
+        if ui.is_guest():
+            st.caption(":material/lock: Sign in to create your personal Knowledge Base. As a guest you can read "
+                       "the shared sample documents below.")
+        elif personal.empty:
+            st.caption("No personal documents yet. Upload PDFs: only you can see, search and delete them.")
+        for row in personal.itertuples(index=False):
+            doc_row(row, shared=False)
+        if not shared.empty:
+            with st.expander(f"Shared sample documents (read-only) · {len(shared)}", icon=":material/groups:",
+                             expanded=ui.is_guest() or personal.empty):
+                st.caption("Readable by everyone. " + ("As an admin you can delete them." if ui.is_admin()
+                                                       else "Only an admin can delete them."))
+                for row in shared.itertuples(index=False):
+                    doc_row(row, shared=True)
+        elif docs.empty and ui.is_admin():
+            st.caption("No shared documents. Restore the sample documents from the ⋮ menu.")
 
     with ingest_col.container(border=True, height="stretch"):
-        if ui.is_guest():  # the index is shared by every account: guests can search it, not change it
-            st.markdown("**Add documents**")
-            st.info("Guests can search the sample documents here and in Ask. To ask about your own PDF, attach it "
-                    "in the Ask box: it is read for that answer only and never added to the shared knowledge base.",
-                    icon=":material/timer:")
+        st.markdown("**Add documents**")
+        if ui.is_guest():  # guests never write anything: no personal Knowledge Base, no shared changes
+            st.info("Sign in to create your personal Knowledge Base. To ask about your own PDF as a guest, attach it "
+                    "in the Ask box: it is read for that answer only and never stored.", icon=":material/timer:")
             st.page_link("app_pages/assistant.py", label="Open Ask", icon=":material/attach_file:")
         else:
-            st.markdown("**Add documents**")
-            st.caption("PDFs are parsed page by page, so every answer can cite an exact page.")
+            st.caption("Added to your personal Knowledge Base: only you can see and search it. PDFs are parsed page "
+                       "by page, so every answer can cite an exact page.")
             uploads = st.file_uploader("Upload PDF files", type=["pdf"], accept_multiple_files=True, label_visibility="collapsed")
             if st.button("Index documents", type="primary", icon=":material/upload:", width="stretch", disabled=not uploads):
-                from src.ingestion.indexer import index_files
+                from src.ingestion.indexer import doc_dir, index_files
 
-                settings.raw_pdf_dir.mkdir(parents=True, exist_ok=True)
+                owner = ui.kb_owner()
+                folder = doc_dir(owner)  # <USER_PDF_DIR>/<your id>/: another user's same-named file is elsewhere
+                folder.mkdir(parents=True, exist_ok=True)
                 paths = []
                 for up in uploads or []:
-                    target = settings.raw_pdf_dir / Path(up.name).name
+                    target = folder / Path(up.name).name
                     target.write_bytes(up.getbuffer())
                     paths.append(target)
                 with st.spinner(f"Embedding and indexing {ui.plural(len(paths), 'file')}..."):
-                    summary = run_index_job(index_files, paths)
+                    summary = run_index_job(index_files, paths, owner)
                 st.cache_data.clear()
                 if summary is None:
                     st.rerun()
                 elif summary["chunks"]:
-                    st.session_state.kb_notice = (f"Indexed {summary['chunks']} chunks from {ui.plural(len(summary['files']), 'file')}.", ":material/check_circle:")
+                    st.session_state.kb_notice = (f"Indexed {ui.plural(summary['chunks'], 'chunk')} from {ui.plural(len(summary['files']), 'file')}.",":material/check_circle:")
                     if (summary.get("storage") or {}).get("error"):
                         st.session_state.kb_storage_error = summary["storage"]["error"]
                     st.rerun()
@@ -160,7 +235,8 @@ with docs_tab:
 
 # --- Retrieval playground -------------------------------------------------------
 with playground_tab:
-    st.caption("Run a query through every retrieval stage and see how each one ranks the passages. No LLM calls are made.")
+    st.caption("Run a query through every retrieval stage and see how each one ranks the passages (your documents and "
+               "the shared ones). No LLM calls are made.")
     with st.form("playground", border=False):
         with st.container(horizontal=True, vertical_alignment="bottom"):
             query = st.text_input(
@@ -177,11 +253,11 @@ with playground_tab:
         with st.spinner("Running dense, sparse, fusion and rerank stages..."):
             ui.warm_models()
             try:
-                dense = retriever.dense_search(query, retriever.candidate_k)
+                dense = retriever.dense_search(query, retriever.candidate_k, owners=ui.kb_scope())
             except VectorStoreLockedError as exc:
                 st.error(str(exc), icon=":material/lock:", title="Vector store is busy")
                 st.stop()
-            sparse = retriever.sparse_search(query, retriever.candidate_k)
+            sparse = retriever.sparse_search(query, retriever.candidate_k, owners=ui.kb_scope())
             fused = retriever.reciprocal_rank_fusion([dense, sparse], settings.fusion_top_k)
             reranked = retriever.rerank(query, [dict(d, scores=dict(d["scores"])) for d in fused], len(fused))
         dense_rank = {d["id"]: i for i, d in enumerate(dense, 1)}
@@ -266,11 +342,13 @@ with explorer_tab:
         if needle.strip():
             view = view[view["text"].str.contains(needle.strip(), case=False, regex=False)]
         st.caption(f"Showing {len(view):,} of {len(chunks):,} chunks")
+        view = view.assign(owner=["Shared" if o == "shared" else "Mine" for o in view["owner"]])  # never an id
         st.dataframe(
             view,
             hide_index=True,
             column_config={
                 "source": st.column_config.TextColumn("Document"),
+                "owner": st.column_config.TextColumn("Knowledge base", width="small"),
                 "page": st.column_config.NumberColumn("Page", width="small"),
                 "chunk": st.column_config.NumberColumn("Chunk #", width="small"),
                 "chars": st.column_config.NumberColumn("Chars", width="small"),

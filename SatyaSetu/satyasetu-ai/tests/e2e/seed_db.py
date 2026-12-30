@@ -1,4 +1,4 @@
-"""Seed the throwaway E2E database: one local account and one usage row with a model fallback.
+"""Seed the throwaway E2E database: the admin account (plus an ordinary member) and one usage row with a model fallback.
 
 Run by conftest.py in a subprocess whose environment points DATABASE_URL and SATYASETU_LIBRARY_DIR at a temp
 folder, so it can never write to the real library/satyasetu.db. The account name and password come from the
@@ -23,6 +23,10 @@ import accounts  # noqa: E402  (needs ui/ on sys.path)
 import library  # noqa: E402
 
 user = accounts.create_user(os.environ["E2E_USERNAME"], os.environ["E2E_PASSWORD"], display_name="E2E Tester")
+# A second, ordinary member (the first account is the admin), for the personal Knowledge Base isolation tests.
+if os.environ.get("E2E_MEMBER_USERNAME"):
+    accounts.create_user(os.environ["E2E_MEMBER_USERNAME"], os.environ["E2E_MEMBER_PASSWORD"],
+                         display_name="E2E Member")
 library.UserLibrary(user["id"]).log_usage({
     "kind": "search", "mode": "quick", "model": "default", "latency_ms": 1234, "grounded": True,
     "input_tokens": 120, "output_tokens": 80, "llm_calls": 3, "fallbacks": 1,
@@ -77,6 +81,10 @@ tiers["messages"] = (
                     "> Live web search was unavailable; answering from general AI knowledge — please "
                     "double-check time-sensitive facts.\n\nE2E web down: general answer.",
                     route="web_search", general_reason="web_unavailable")
+    # Knowledge Base only (web search off) and nothing in the documents: the honest fixed reply, 0 sources.
+    + search_answer("E2E tiers: weather today, knowledge base only",
+                    "I could not find this information in your Knowledge Base. Try uploading the relevant "
+                    "document or turning on Web search.", route="vectorstore", answer_type="kb_miss")
 )
 tiers["title"] = "E2E answer tiers"
 library.UserLibrary(user["id"]).save_thread(tiers)

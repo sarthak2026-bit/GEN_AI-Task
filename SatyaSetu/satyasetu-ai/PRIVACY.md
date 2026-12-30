@@ -19,7 +19,7 @@ We do not sell your data. We do not show ads. The app contains no analytics or t
 - **Your saved items.** Projects, custom assistants ("teammates"), automations, saved artifacts and profile settings (including the optional "About you" and "Department" text).
 - **A profile photo**, only if you upload one. Other members can see it.
 - **Usage records.** For each request we record the feature, the model, response time and token counts. These records contain **no prompt or answer text**.
-- **Uploaded PDFs.** See section 4: they are shared with every user.
+- **Uploaded PDFs.** See section 4: they go to your own Personal Knowledge Base, which only you can see and search.
 
 Voice recordings, generated images and Image Studio prompts are kept only for your current session. They are not saved to the database. A voice practice transcript is saved only if you choose **Save to Artifacts**.
 
@@ -35,12 +35,12 @@ The interviewer's optional **camera monitor is off by default**. When you switch
 
 ## 2. Guest Mode
 
-"Continue as Guest" needs no sign-up. A guest's chats, settings and other items are held **in the server's memory for that session only**. They are never written to the database or to disk, and they disappear when you close the tab, click "Exit Guest Mode" or the server restarts. Guests cannot upload documents to the shared knowledge base: a PDF a guest attaches is read for that answer only.
+"Continue as Guest" needs no sign-up. A guest's chats, settings and other items are held **in the server's memory for that session only**. They are never written to the database or to disk, and they disappear when you close the tab, click "Exit Guest Mode" or the server restarts. Guests have no Personal Knowledge Base and cannot add or delete documents: they can only read the shared sample documents, and a PDF a guest attaches is read for that answer only.
 
 Two honest caveats apply to guests:
 
 - A guest's prompts are still sent to the third-party AI services listed in section 3, just like a signed-in user's.
-- The first question of a conversation, if answered from the knowledge base, may be kept in the shared answer cache (section 5).
+- The first question of a conversation, if answered from the shared sample documents, may be kept in the answer cache that all guests share (section 5).
 
 ## 3. Third-party services that process your prompts
 
@@ -51,8 +51,8 @@ The app runs on free tiers of outside services. To answer you, it sends data to 
 | **Groq** | Your question and recent chat turns, the text of files you attach, passages from documents and web results, and your profile, project and teammate instructions. Also your **voice recordings**, for speech-to-text (Whisper). In ResumeGrill: the text of the resume you grill (with emails, phone numbers, profile links and the name at the top removed first), your optional target role and job description, and the bullet points or details you ask the AI to polish. In the ResumeGrill **Grill Assistant** chat: the same redacted resume text, the interview questions and answers generated for it, your chat message and up to 6 earlier messages and replies of that chat (each with emails, phone numbers, profile links and your name removed). In the **AI Interviewer**: the redacted resume text, your target role, candidate level, optional job description and interview language, each question and your answer (typed, or transcribed from your recording; redacted the same way), and a short summary of the earlier turns. Long chats in the Assistant and the Grill Assistant send older turns as a short summary instead of in full. | Every chat or search answer, every voice turn and every automation run; in ResumeGrill only when you click an AI button, "Grill my resume" or send a Grill Assistant message; in the AI Interviewer for every question, answer and the final report |
 | **Google Gemini** (Google AI) | The same prompt content as Groq | When it is selected, or as a backup when Groq is unavailable |
 | **Cloudflare Workers AI**, **SambaNova Cloud**, **OpenRouter** (optional) | The same prompt content as Groq | Only if the operator has added that provider's key, and only as a last-resort backup when Groq and Gemini are busy or unavailable. None is configured by default. OpenRouter's free models are run by third-party hosts whose data policies differ (some may log prompts or use them for training), so it is the last backup tried |
-| **Cohere** (optional) | Your search question and the text of up to 12 candidate passages from the shared knowledge base | Only if the operator has added a Cohere key: it re-orders the passages before an answer is written. Not configured by default |
-| **DuckDuckGo** | A search query based on your question, sent from our server (not from your device) | In Assistant and Voice, web search is on by default and can be switched off under Plugins. In Search mode the app decides automatically, and this cannot be switched off: it uses the web for questions about outside information, when your documents don't cover the question, and in Deep mode. Automations use it the same way. |
+| **Cohere** (optional) | Your search question and the text of up to 12 candidate passages from your Knowledge Base (your own documents and the shared sample documents) | Only if the operator has added a Cohere key: it re-orders the passages before an answer is written. Not configured by default |
+| **DuckDuckGo** | A search query based on your question, sent from our server (not from your device) | In Assistant and Voice, web search is on by default and can be switched off under Plugins. In Search mode, with both tools on (the default), the app decides automatically: it uses the web for questions about outside information and in Deep mode. Untick **Web search** in the Assistant ⌄ menu (or on the Plugins page) and no query is sent to DuckDuckGo at all, in Search mode too; with only the Knowledge base on, answers come from your documents alone. Scheduled Search automations always make the automatic choice (both tools on). |
 | **Hugging Face** (and its partner inference providers) | Your Image Studio prompt, or its AI-enhanced version | When you generate an image |
 | **Pollinations.ai** | Your Image Studio prompt (or its enhanced version), placed in a web address | When Hugging Face is not set up or fails |
 | **Microsoft Edge text-to-speech** | The text of the AI's spoken reply | When the Voice page reads an answer aloud |
@@ -62,16 +62,22 @@ The app runs on free tiers of outside services. To answer you, it sends data to 
 Your name and email address are **not** sent to these AI services. Image Studio's "Enhance prompt" option is on by default. While it is on, your image idea is first sent to Groq or Gemini to be rewritten.
 Please do not enter passwords, financial data, health data or other sensitive personal information in prompts.
 
-## 4. Uploaded documents are shared
+## 4. Your Personal Knowledge Base
 
-There is **one shared knowledge base** for all users. A PDF uploaded by a signed-in user, either on the Knowledge base page or by attaching it to a search, is added to that shared base. Its text can appear in **other users' answers** and is visible on the Knowledge base page. Documents are not linked to the person who uploaded them. A new upload with the same file name replaces the earlier file. **Do not upload confidential or personal documents.**
+Every signed-in user has a **Personal Knowledge Base**. A PDF you upload, either on the Knowledge base page or by attaching it to a search, is tagged with your internal account ID (never your name or email) and added to your base only. Your searches, answers, citations, cached answers, document lists and counts use **your documents plus the shared sample documents**, and never another user's documents. Another user who uploads a file with the same name gets a separate copy; yours is not replaced. Your automations search the same documents you do.
+
+The **shared sample documents** are readable by everyone, labelled "Shared (read-only)", and only an admin can delete them. Documents added before personal Knowledge Bases existed (and documents added through the developer API) count as shared.
+
+You can delete your own documents on the Knowledge base page; guests cannot add or delete anything. Deleting a document removes its text and search vectors, the file on the server and its backup copy in Supabase Storage. If the backup can't be reached at that moment, the file is recorded as deleted so it is never restored, and the backup copy is removed at the next attempt.
+
+Personal documents are kept apart by the app, not encrypted per user: the operator, who runs the server and holds the storage credentials, can technically access them (section 5). Text from your documents is sent to the AI services in section 3 when it is used to answer you.
 
 ## 5. Where data is stored
 
 - **Hosting:** the app runs on Streamlit Community Cloud.
 - **Accounts and chats:** stored in **Supabase Postgres**, over an encrypted connection, when a database is configured. Otherwise they sit in a local file that is wiped whenever the server restarts.
-- **Uploaded PDFs:** stored on the server and, when enabled, backed up to a private **Supabase Storage** bucket. Their text and search vectors are stored in the search index (**Qdrant**, local or Qdrant Cloud).
-- **Answer cache and rate limits:** when a conversation's first question is answered from the knowledge base, the question text and the full answer are cached for up to **6 hours**. That answer can be shown to anyone who asks the same question. Rate-limit counters hold only a count and an internal ID: no IP address and no text. The daily quota counters (requests, heavy jobs, estimated tokens, cache hits and the number of active users) hold only counts and a short one-way hash of an internal ID: no name, email, IP address or text; they expire about an hour after the UTC day ends. All of them live in server memory or, when enabled, in **Upstash Redis**.
+- **Uploaded PDFs:** stored on the server in a folder per account and, when enabled, backed up to a private **Supabase Storage** bucket under the same per-account folder. Their text and search vectors are stored in the search index (**Qdrant**, local or Qdrant Cloud), each tagged with the owner's internal account ID so searches only read the owner's own documents and the shared ones.
+- **Answer cache and rate limits:** when a conversation's first question is answered from the Knowledge Base, the question text and the full answer are cached for up to **6 hours**. The cache is kept per Knowledge Base: a signed-in user's cached answer is shown only to that same account when they ask the same question again, and an answer from the shared sample documents alone may be shown to any guest who asks the same question. Rate-limit counters hold only a count and an internal ID: no IP address and no text. The daily quota counters (requests, heavy jobs, estimated tokens, cache hits and the number of active users) hold only counts and a short one-way hash of an internal ID: no name, email, IP address or text; they expire about an hour after the UTC day ends. All of them live in server memory or, when enabled, in **Upstash Redis**.
 
 Data is not encrypted end to end. The operator, who holds the database credentials, can technically access stored data. The app does not let admins read other members' chats. An admin can see the member list: display name, username, sign-in type, last sign-in, role and profile photo.
 
@@ -83,7 +89,7 @@ We keep account data and chats until you delete them. There is no automatic expi
 - **download your data** as a ZIP file (Profile → Data);
 - **delete your account** (Profile → Data). This erases your account, chats, saved items, usage records and profile photo.
 
-Deleting your account does **not** remove PDFs you added to the shared knowledge base, and the app has no button to delete a single document. To have a document removed, or for any other privacy request, email **sarthakkashyap2025@gmail.com**. We will act on it manually.
+Deleting your account does **not** yet remove the PDFs in your Personal Knowledge Base: delete them on the Knowledge base page (section 4) first. No other user can see them in the meantime. To have a document removed for you, or for any other privacy request, email **sarthakkashyap2025@gmail.com**. We will act on it manually.
 
 ## 7. Google user data
 

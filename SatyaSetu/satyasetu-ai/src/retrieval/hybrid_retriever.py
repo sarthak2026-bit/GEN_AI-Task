@@ -6,21 +6,36 @@
 
 Every result is a plain dict so it serializes cleanly through LangGraph state,
 FastAPI and Streamlit:
-    {"id", "content", "metadata": {"source", "page", ...}, "scores": {...}}
+    {"id", "content", "metadata": {"source", "page", "owner_id", ...}, "scores": {...}}
+
+Personal Knowledge Bases: every search takes `owners`, the owner scope of the person asking
+(`indexer.owner_scope(user_id)` = their own documents plus the shared ones). Qdrant filters on `owner_id`, and the
+BM25 index (scores, IDF and all) is built over that scope's chunks only. `owners=None` means the shared documents
+only, so a caller that forgets the scope can never see a personal document.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, List, Optional, Sequence
+from collections import OrderedDict
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from src.config import get_embedder, get_qdrant_client, get_reranker, get_settings, qdrant_is_remote
-from src.ingestion.indexer import load_bm25_store, sync_bm25_with_qdrant, tokenize
+from rank_bm25 import BM25Okapi
+
+from src.ingestion.indexer import (SHARED_OWNER, chunks_in_scope, index_version, load_bm25_store, owner_filter,
+                                   owner_of, sync_bm25_with_qdrant, tokenize)
 
 logger = logging.getLogger("satyasetu.retrieval")
 
 RRF_K = 60  # standard RRF damping constant
+SCOPE_CACHE = 64  # per-scope BM25 indexes kept in memory
+
+
+def scope_of(owners: Optional[Sequence[str]]) -> Tuple[str, ...]:
+    """A normalised owner scope (sorted, unique). None or empty = the shared documents only."""
+    return tuple(sorted(set(owners or ()))) or (SHARED_OWNER,)
 
 
 class HybridRetriever:
@@ -29,6 +44,7 @@ class HybridRetriever:
         self._bm25_store: Optional[Dict] = None
         self._bm25_mtime: float = -1.0
         self._lock = threading.Lock()
+        self._scoped: "OrderedDict[tuple, Dict]" = OrderedDict()  # (store version, scope) -> chunks, bm25, version
 
     # ------------------------------------------------------------------ BM25
     def _bm25(self) -> Dict:
@@ -47,13 +63,34 @@ class HybridRetriever:
                 self._bm25_mtime = mtime
             return self._bm25_store
 
-    def index_version(self) -> str:
-        """Fingerprint of the indexed chunks (changes after any re-index); part of the answer-cache key."""
-        return str(self._bm25().get("version") or "")
-
-    def sparse_search(self, query: str, k: int, sources: Optional[Sequence[str]] = None) -> List[Dict]:
+    def _scope(self, owners: Optional[Sequence[str]]) -> Dict:
+        """The chunks, BM25 index and fingerprint of one owner scope (cached until the index changes)."""
         store = self._bm25()
-        bm25, chunks = store.get("bm25"), store.get("chunks", [])
+        scope = scope_of(owners)
+        key = (store.get("version"), id(store), scope)
+        with self._lock:
+            hit = self._scoped.get(key)
+            if hit is not None:
+                self._scoped.move_to_end(key)
+                return hit
+        chunks = chunks_in_scope(store.get("chunks", []), scope)
+        entry = {"chunks": chunks, "bm25": BM25Okapi([tokenize(c["text"]) for c in chunks]) if chunks else None,
+                 "version": index_version(chunks)}
+        with self._lock:
+            self._scoped[key] = entry
+            while len(self._scoped) > SCOPE_CACHE:
+                self._scoped.popitem(last=False)
+        return entry
+
+    def index_version(self, owners: Optional[Sequence[str]] = None) -> str:
+        """Fingerprint of the chunks one owner scope can read (changes after any add / delete in that scope, and
+        only then); part of the answer-cache key."""
+        return str(self._scope(owners).get("version") or "")
+
+    def sparse_search(self, query: str, k: int, sources: Optional[Sequence[str]] = None,
+                      owners: Optional[Sequence[str]] = None) -> List[Dict]:
+        scoped = self._scope(owners)
+        bm25, chunks = scoped.get("bm25"), scoped.get("chunks", [])
         tokens = tokenize(query)
         if bm25 is None or not chunks or not tokens:
             return []
@@ -65,7 +102,7 @@ class HybridRetriever:
             {
                 "id": chunks[i]["id"],
                 "content": chunks[i]["text"],
-                "metadata": dict(chunks[i]["metadata"]),
+                "metadata": {**chunks[i]["metadata"], "owner_id": owner_of(chunks[i]["metadata"])},
                 "scores": {"bm25": float(scores[i])},
             }
             for i in ranked
@@ -73,7 +110,8 @@ class HybridRetriever:
         ]
 
     # ----------------------------------------------------------------- Dense
-    def dense_search(self, query: str, k: int, sources: Optional[Sequence[str]] = None) -> List[Dict]:
+    def dense_search(self, query: str, k: int, sources: Optional[Sequence[str]] = None,
+                     owners: Optional[Sequence[str]] = None) -> List[Dict]:
         from qdrant_client import models
 
         client = get_qdrant_client()
@@ -81,11 +119,10 @@ class HybridRetriever:
         if not client.collection_exists(name):
             return []
         vector = get_embedder().embed_query(query)
-        query_filter = (
-            models.Filter(must=[models.FieldCondition(key="source", match=models.MatchAny(any=list(sources)))])
-            if sources
-            else None
-        )
+        must = [owner_filter(scope_of(owners))]  # always: only documents this scope may read
+        if sources:
+            must.append(models.FieldCondition(key="source", match=models.MatchAny(any=list(sources))))
+        query_filter = models.Filter(must=must)
         response = client.query_points(
             collection_name=name, query=vector, query_filter=query_filter, limit=k, with_payload=True
         )
@@ -101,6 +138,7 @@ class HybridRetriever:
                         "page": payload.get("page", 0),
                         "chunk_index": payload.get("chunk_index", 0),
                         "chunk_id": payload.get("chunk_id", str(point.id)),
+                        "owner_id": owner_of(payload),
                     },
                     "scores": {"dense": float(point.score)},
                 }
@@ -146,11 +184,13 @@ class HybridRetriever:
         *,
         sub_queries: Optional[Sequence[str]] = None,
         sources: Optional[Sequence[str]] = None,
+        owners: Optional[Sequence[str]] = None,
     ) -> List[Dict]:
         """Hybrid search for `query` (plus any planner sub-queries), fused with RRF and
         reranked against `query` by the cross-encoder.
 
-        `sources` restricts both indexes to those documents (used by Spaces).
+        `sources` restricts both indexes to those documents (used by Spaces). `owners` is the asker's owner scope
+        (None = shared documents only).
         """
         s = get_settings()
         queries = list(dict.fromkeys([q for q in (sub_queries or []) if q.strip()] or [query]))
@@ -158,8 +198,8 @@ class HybridRetriever:
         final_k = final_k or s.rerank_top_k
         lists: List[List[Dict]] = []
         for q in queries:
-            lists.append(self.dense_search(q, self.candidate_k, sources))
-            lists.append(self.sparse_search(q, self.candidate_k, sources))
+            lists.append(self.dense_search(q, self.candidate_k, sources, owners))
+            lists.append(self.sparse_search(q, self.candidate_k, sources, owners))
         fused = self.reciprocal_rank_fusion(lists, fusion_k)
         reranked = self.rerank(query, fused, final_k)
         logger.info(

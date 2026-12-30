@@ -7,8 +7,11 @@ Only answers that are safe to repeat are stored:
   * not a General AI answer (the "direct answer" route, or a "not in your documents" / unverified hand-off).
 
 The key covers everything that changes the answer: the normalised question, search mode, model, personal
-instructions, document filter and the index fingerprint (``index_version``). Re-indexing therefore makes every old
-entry unreachable on its own; entries also expire after ``ANSWER_CACHE_TTL`` seconds (default 6 hours, 0 = off).
+instructions, document filter, the **owner** (whose personal Knowledge Base was searched) and the fingerprint of
+exactly the documents that owner can read (``index_version`` of their owner scope). So user A's answer from a
+private document is never served to user B, and an add / delete in A's Knowledge Base makes A's old entries
+unreachable without touching anyone else's; entries also expire after ``ANSWER_CACHE_TTL`` seconds (default 6
+hours, 0 = off).
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from src.cache import redis_layer
 log = logging.getLogger("satyasetu.cache")
 
 DEFAULT_TTL = 6 * 60 * 60
-SCHEMA = "v1"  # bump when the stored shape changes
+SCHEMA = "v2"  # bump when the stored shape or the key changes (v2: per-owner keys)
 
 
 def ttl() -> int:
@@ -46,25 +49,33 @@ def normalise(question: str) -> str:
     return re.sub(r"[\s?.!]+$", "", text)
 
 
-def current_index_version() -> str:
+def current_index_version(owner: Optional[str] = None) -> str:
+    """Fingerprint of the documents `owner` may read (default: the shared documents)."""
     try:
+        from src.ingestion.indexer import owner_scope
         from src.retrieval.hybrid_retriever import get_retriever
 
-        return get_retriever().index_version()
+        return get_retriever().index_version(owner_scope(owner))
     except Exception as exc:  # no index yet, Qdrant unreachable...: then nothing is cached
         log.debug("Index version unavailable: %s", exc)
         return ""
 
 
 def make_key(question: str, *, mode: str, model: Optional[str], instructions: str = "",
-             sources: Optional[Sequence[str]] = None, version: Optional[str] = None) -> Optional[str]:
-    """Cache key, or None when the answer must not be cached (no index fingerprint, empty question)."""
+             sources: Optional[Sequence[str]] = None, version: Optional[str] = None,
+             owner: Optional[str] = None) -> Optional[str]:
+    """Cache key, or None when the answer must not be cached (no index fingerprint, empty question).
+
+    `owner`: the signed-in user whose Knowledge Base is searched (None = a guest / shared documents only)."""
+    from src.ingestion.indexer import owner_scope
+
     norm = normalise(question)
-    version = current_index_version() if version is None else version
+    scope = owner_scope(owner)
+    version = current_index_version(owner) if version is None else version
     if not norm or not version:
         return None
     material = json.dumps([SCHEMA, norm, mode or "quick", model or "default", instructions or "",
-                           sorted(sources or []), version], ensure_ascii=False)
+                           sorted(sources or []), list(scope), version], ensure_ascii=False)
     return "answer:" + hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 

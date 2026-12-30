@@ -238,6 +238,17 @@ WEB_UNVERIFIED_NOTE = (
 )
 GENERAL_GUIDANCE_HEADING = "**General guidance**"
 
+# Strict "Knowledge Base only" mode (Knowledge base on, Web search off): when nothing in the documents can be
+# verified, the user gets this fixed reply (no LLM call), never a General AI or web answer.
+KB_ONLY_MISS_ANSWER = (
+    "I could not find this information in your Knowledge Base. "
+    "Try uploading the relevant document or turning on Web search."
+)
+KB_ONLY_UNVERIFIED_ANSWER = (
+    "I could not find this information in your Knowledge Base: related passages were found, but no answer "
+    "could be verified against them. Try uploading the relevant document or turning on Web search."
+)
+
 MODELS_BUSY_ANSWER = (
     "All of SatyaSetu AI's free AI models are busy right now (free-tier rate limits). "
     "Please try again in a minute."

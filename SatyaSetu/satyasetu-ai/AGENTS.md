@@ -23,7 +23,8 @@ cp .env.example .env                      # paste GROQ_API_KEY
 python scripts/generate_sample_data.py    # sample PDFs + eval dataset
 python -m src.ingestion.indexer           # build Qdrant + BM25 index (--reset to rebuild)
 streamlit run ui/app.py                   # UI  -> http://localhost:8501
-uvicorn api.main:app --port 8000          # API -> /health, /ingest, /ask
+uvicorn api.main:app --port 8000          # API -> /healthz, /health, /ask, /ingest (docs/SCALING_10K_FREE.md)
+python landing/build.py --out <gh-pages checkout>   # rebuild the public landing site (validates HTML / JSON-LD / XML)
 python -m src.graph "your question"       # run the pipeline once, prints JSON with the trace
 python -m src.evaluation.benchmark --limit 5   # quick RAGAS check (use --skip-ragas to save quota)
 python -m unittest discover -s tests -v   # routing unit tests (no network)
@@ -43,8 +44,15 @@ the indexer or the benchmark.
 | `src/retrieval/cohere_rerank.py` | Optional Cohere Rerank (`COHERE_API_KEY`), applied on top of the local cross-encoder; 4 s timeout, any failure keeps the local order |
 | `tests/test_model_routing.py` | Unit tests for the routing chains, manual picks, fallback on 429 / token limit / 503 / timeout, missing keys, optional-provider gating, the circuit breaker, the coding detector ("Class XII (CBSE)" is not code) and memory compression (no network) |
 | `src/ai_interviewer/` | AI Interviewer backend: `schema.py` (config, turns, session, sections, lengths, ladder thresholds), `engine.py` (redaction, question plan, L1-5 ladder, streamed questions, silent scoring, closing feedback), `metrics.py` (fillers in English / Hinglish / Hindi, words per minute, camera score, weights that always sum to 100 %, scorecard), `report_pdf.py` (PDF with fpdf2 core fonts, and Markdown). Page: `ui/app_pages/ai_interviewer.py`; browser-only camera monitor: `ui/interview_camera.py` (CCv2). Tests: `tests/test_ai_interviewer.py`, `tests/e2e/test_ai_interviewer.py` |
-| `tests/test_answer_routing.py` | Unit tests for 3-tier answer routing through the real graph (fake LLM / retriever / DuckDuckGo): verified KB answers, General AI, web failure hand-off, "not in your documents", cache rules |
-| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (every page at 360-1920 px, phones, tablet drawer), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py`, `test_ai_interviewer.py` |
+| `tests/test_answer_routing.py` | Unit tests for 3-tier answer routing through the real graph (fake LLM / retriever / DuckDuckGo): verified KB answers, General AI, web failure hand-off, "not in your documents", cache rules, and the Knowledge base / Web search toggles (KB only: 0 DuckDuckGo calls even for live questions, honest "not in your Knowledge Base", cited verified answers; web only: 0 retrievals; both off: neither; both on: unchanged) |
+| `tests/test_kb_delete.py` | Unit tests for deleting a knowledge-base document (in-memory Qdrant / bucket / database stubs): Qdrant points, BM25 chunks, local PDF and bucket copy removed, cached answers invalidated (index fingerprint), no ghost restore, bucket offline → pending-delete mark (never restored, retried later), index failure deletes nothing, guests refused |
+| `src/ingestion/indexer.py` → owner helpers | **Personal Knowledge Base** isolation (section 3b): `SHARED_OWNER`, `safe_owner`, `owner_scope`, `owner_of`, `doc_dir`, `owner_filter`; `index_files(paths, owner)` / `delete_document(source, owner)`. Retrieval (`hybrid_retriever.retrieve(owners=...)`), the answer cache (`make_key(owner=...)`), the bucket (`object_store.*(owner=...)`) and the UI (`satya_ui.kb_owner()` / `kb_scope()` / `can_delete_document()`) all take the owner explicitly |
+| `tests/test_personal_kb.py` | Unit tests for per-user isolation on a real embedded Qdrant (fake embedder / reranker / bucket): user A's chunks, keyword hits, local file, bucket key and cached answers are invisible to user B; same-file-name isolation and delete; A can't delete B's or shared documents, an admin can delete shared ones; guests can't add or delete (nothing written); legacy owner-less chunks are shared; restore and rebuild put each file back under its owner and never a deleted one; owner ids can't name a path; default mode = own KB + web, KB-only = 0 web calls and the honest reply |
+| `api/main.py` | FastAPI service, built by `create_app()`: `GET /healthz` (cheap liveness / readiness, no secrets), `/health`, `POST /ask` (`use_kb` / `use_web`; shared documents only; per-client `API_RATE_LIMIT_PER_MINUTE` + the quota governor as a guest, 429 + `Retry-After`; `X-API-Key` = `API_ADMIN_KEY` is unlimited), `POST /ingest` (needs the admin key, else loopback only). CORS only from `CORS_ORIGINS` (never credentials); every response has `X-Request-Id`, `X-Response-Time-Ms`, `Server-Timing`. Clients are counted by a hash of their address (`API_TRUST_PROXY=1` reads `X-Forwarded-For`). Tests: `tests/test_api.py` |
+| `landing/` | Source of the public landing site (GitHub Pages `gh-pages` branch): `index.html` (SEO tags, `SoftwareApplication` + `FAQPage` JSON-LD, a visible FAQ that matches it), `site.css` (inlined into every page: one request, no web fonts, no JS), `build.py` (renders `privacy.html` / `terms.html` from `PRIVACY.md` / `TERMS.md`, writes `sitemap.xml`, `robots.txt`, `404.html`; validates first; never deletes the Search Console `google*.html` file), `make_images.py` (Open Graph image and touch icon from `assets/icon.svg`). Change the policies in the `.md` files, then rebuild |
+| `docs/SCALING_10K_FREE.md` | Free-tier scaling runbook: Cloudflare Pages, FastAPI readiness and settings, Supabase Free + pgvector option, Upstash Redis, honest limits and when to pay |
+| `tests/test_startup_speed.py` | Page-run speed guards: the Groq model-list check behind every Ask / VaaniSetu rerun (`src/config.py: _groq_live_ids`) reuses a good list for an hour, never repeats a failed check for 5 minutes, refreshes a stale list in the background and runs one check at a time |
+| `tests/e2e/` | Playwright E2E suite in real Chromium (section 6a): `conftest.py` (scratch server + temp DB), `seed_db.py`, `test_ui.py`, `test_responsive.py` (every page at 360-1920 px, phones, tablet drawer), `test_autoscroll.py` (smart auto-scroll), `test_home_row.py` (Home quick row), `test_resume_grill.py`, `test_ai_interviewer.py`, `test_quota.py`, `test_knowledge_base.py` (personal add / delete, isolation between two accounts, guests read-only, Knowledge Base only answers) |
 | `src/e2e_fake.py` | Offline fake chat model for the E2E suite only (on only with `SATYASETU_E2E_FAKE_LLM=1` **and** a temp `satyasetu_e2e_` SQLite DB); web search returns nothing while it is on |
 | `ui/glass_theme.py` → `_TURN_SCROLL` | Smart auto-scroll for new turns in chat and VaaniSetu. Each user turn is wrapped in `satya_ui.turn_anchor()` (`.st-key-ssq_<group>_<id>`, `ssnew_` in the run that adds it). Keep `tests/test_page_script.py` passing: `st.html` drops a script silently if it contains `<` before a letter, `/` or `!` |
 | `.streamlit/config.toml` | Theme and UI settings (Geist, indigo, 14px base). A byte-for-byte copy lives at the **repository root** (`GenAi-Task/.streamlit/config.toml`), because Streamlit Community Cloud runs from the repo root and loads only that one; edit both (`tests/test_streamlit_config.py` fails if they differ or if either holds a secret) |
@@ -99,7 +107,8 @@ All defaults live in `src/config.py` → `get_settings()` and can be overridden 
 | `gemini-helium` | Google | Long context (1M input tokens: big attachments, long threads), free tier |
 | `gemini-3.5-flash-lite` | Google | Fast, generous free quota, safe default fallback |
 
-`available_models()` hides Groq models that the account cannot use right now (live list cached 1 hour).
+`available_models()` hides Groq models that the account cannot use right now (live list cached 1 hour, a failed check
+retried after 5 minutes, refreshed in the background: page runs never wait on it; `tests/test_startup_speed.py`).
 **Never hard-code a model id inside a node.** Add it to `MODEL_CATALOG` / settings and go through `get_llm()`.
 
 > Note: `README.md` says the RAGAS judge default is `llama-3.1-8b-instant`, but `src/config.py` and
@@ -185,11 +194,50 @@ router ─┬─ Tier 1 vectorstore, quick      -> retrieve
 retrieve -> grade_documents ─┬─ >=1 relevant, quick/pro -> generate
                              ├─ >=1 relevant, deep      -> web_augment -> generate
                              ├─ 0 & retry < 2           -> rewrite_query -> retrieve
-                             └─ 0 & retry >= 2          -> direct_answer ("not in your documents" note)
+                             ├─ 0 & retry >= 2          -> direct_answer ("not in your documents" note)
+                             └─ 0 & retry >= 2, KB only -> kb_not_found -> END
 generate -> hallucination_check ─┬─ grounded                 -> related -> END
                                  ├─ hallucinated & retry < 2 -> generate (strict)
-                                 └─ otherwise                -> direct_answer ("not verified" note)
+                                 ├─ otherwise                -> direct_answer ("not verified" note)
+                                 └─ otherwise, KB only       -> kb_not_found -> END
 ```
+
+**Knowledge base / Web search toggles** (`use_kb` / `use_web` in `AgentState`, `run_query` / `stream_query`, the
+API's `/ask`; the UI takes them from the Assistant ⌄ tools, whose defaults come from the Plugins page). They are
+enforced in code (`forced_route`, and hard blocks inside `retrieve`, `web_search`, `web_augment` and
+`direct_answer`), never by a prompt:
+
+| Toggles | Routing |
+|---|---|
+| both on (default) | the diagram above, unchanged |
+| KB only (web off) | router skipped → `vectorstore`; 0 web calls (Deep's `web_augment` adds none); nothing verified after the retries → `kb_not_found`: `P.KB_ONLY_MISS_ANSWER` (or `KB_ONLY_UNVERIFIED_ANSWER`; `MODELS_BUSY_ANSWER` when the writer failed), `answer_type` `kb_miss`, badge **Not in your Knowledge Base**, 0 sources, never cached, never General AI |
+| web only (KB off) | the router decides, `vectorstore` becomes `web_search`; `retrieve` returns nothing; the Ask page skips the answer cache |
+| both off | router skipped → `direct_answer`; 0 retrieval and 0 web calls |
+
+In the UI, verified Search (Assistant off) passes the tools' state; Assistant on with **only** Knowledge base ticked
+runs this pipeline in KB-only mode (a teammate keeps its own tools and chat). Tests: `tests/test_answer_routing.py`
+(`KnowledgeBaseOnly`, `WebOnly`, `BothOff`, `BothOnUnchanged`), `tests/e2e/test_knowledge_base.py`.
+
+### 3b. Personal Knowledge Base (owner scope)
+
+`kb_owner` in `AgentState` (`run_query` / `stream_query(kb_owner=...)`) is the signed-in user's id; `retrieve` reads
+only `owner_scope(kb_owner)` = (that user, `shared`). `None`, `""` or a guest id = (`shared`,) only: a missing owner
+fails safe to the shared documents, never to everyone's. Every layer is keyed by the owner:
+
+| Layer | Isolation |
+|---|---|
+| Qdrant | `owner_id` in every point's payload (indexed on a remote cluster); every dense search has `must=[owner_filter(scope)]`; a point with no `owner_id` (indexed before this change) counts as shared (`IsEmptyCondition`). Personal chunk ids include the owner, so two users' `notes.pdf` never collide; shared ids are unchanged |
+| BM25 | chunks carry `owner_id`; a BM25 index is built per owner scope (LRU-cached), so neither hits nor IDF statistics leak between users |
+| Disk | shared: `RAW_PDF_DIR` (`data/raw_pdfs/`); personal: `USER_PDF_DIR/<owner>/` (`data/user_pdfs/`, git-ignored) |
+| Supabase Storage | shared: `pdfs/<name>`; personal: `users/<owner>/<name>`; pending-delete marks are `<owner>/<name>` (a bare name = shared) |
+| Answer cache | the key holds the owner scope and that scope's index fingerprint (`SCHEMA` `v2`) |
+| UI caches | `satya_ui._chunks_frame(stamp, scope)`: one `st.cache_data` entry per owner scope and index stamp (nanosecond mtime + size of the BM25 file), so an entry never holds another user's chunks; whole-index checks use `index_chunk_count()` (a number only) |
+
+Owner ids must match `^[A-Za-z0-9_-]{1,64}$` and never start with `guest-` (`safe_owner` raises), so an id can't name
+a path. Permissions (`satya_ui.can_delete_document`): a member adds and deletes only their own documents; shared ones
+are "Shared (read-only)" and only an admin deletes them (an admin can never delete another user's personal
+document); guests write nothing. The API's `/ask` and `/ingest` use the shared scope. Every caller of retrieval
+(Ask, the Assistant's Knowledge plugin, VaaniSetu, automations) passes the owner. Tests: `tests/test_personal_kb.py`.
 
 **3-tier answers, no dead ends.** There is no "insufficient verified evidence" reply any more: every path ends in
 a real answer. `answer_type` in the result says how it was made and drives the badge: `verified` (Tier 1, checked
@@ -215,6 +263,7 @@ If the LLM router fails, `heuristic_route()` (keywords) picks the tier. Tests: `
 | `hallucination_check` | `check_hallucination` | Groundedness + answer relevance check | `rag` (`long` by itself for long evidence) |
 | `related` | `suggest_related` | Three follow-up questions | `fast` |
 | `direct_answer` | `direct_answer` | **General AI**: full markdown answer in the user's language, with the thread's history, no retrieval and no citations; also the no-dead-end hand-off (with a one-line notice) | `rag` (`general_task`: `translate` for Indian scripts / translation, `long` in Deep Research; coding moves to `long` by itself) |
+| `kb_not_found` | `kb_not_found` | Knowledge Base only mode with nothing verified: the fixed honest reply, no sources, no General AI | no LLM |
 
 `fast=True` in `call_llm_json(...)` / `get_llm(fast=True)` = the `fast` chain; `task=...` picks another chain.
 A model picked by the user goes first in every chain (section 3a).
@@ -385,7 +434,7 @@ python -m playwright install chromium     # the browser (~150 MB, stored outside
 **Run:**
 
 ```bash
-pytest tests/e2e                          # headless Chromium, ~20-30 min (106 tests)
+pytest tests/e2e                          # headless Chromium, ~20-30 min (113 tests)
 pytest tests/e2e -k vaanisetu             # just one area
 pytest tests/e2e --headed --slowmo 300    # watch it
 E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, server log) and print its path
@@ -394,9 +443,11 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 **Isolation. Never weaken it:**
 - `conftest.py` starts `streamlit run ui/app.py` on a **free scratch port (never 8501)**, against a **temp
   SQLite DB** (`DATABASE_URL`) and **temp library dir** (`SATYASETU_LIBRARY_DIR`) under `%TEMP%/satyasetu_e2e_*`.
-  It seeds one throwaway account plus one usage row and one saved session (`seed_db.py`, which refuses to run
-  on any other DB) and
-  deletes the folder afterwards.
+  It seeds one throwaway admin account, one ordinary member (`e2e_member`, for the isolation tests), one usage row
+  and one saved session (`seed_db.py`, which refuses to run on any other DB) and
+  deletes the folder afterwards. Its shared PDF folder (`RAW_PDF_DIR`) is a temp copy of only the two sample PDFs and
+  its personal folders (`USER_PDF_DIR`) are temp too, so a test that adds or deletes a document never touches
+  `data/raw_pdfs/` or `data/user_pdfs/` (or a personal PDF kept there).
 - It never writes `library/satyasetu.db` or `.env` (the app only reads `.env` for keys). Redis and the
   Supabase object store are switched off for the run.
 - Screenshots go only to the temp folder. Never save them in the repo or commit them, nor `test-results/`.
@@ -423,7 +474,7 @@ E2E_KEEP_ARTIFACTS=1 pytest tests/e2e     # keep the temp folder (screenshots, s
 | `test_assistant_tools_arrow_inside_pill` | The tools arrow sits inside the Assistant pill (one box, nothing opens to the side); its dropdown opens below, compact like the model menu, with a checkbox per tool; ticking a tool turns Assistant on; choices survive reruns |
 | `test_theme_switch_without_rerun_restyles_everything` | Switching dark → light → dark while the page is open (no rerun, so `st.context.theme` lags): sidebar, heading, Assistant pill and logo all follow the theme the browser shows, text stays readable, the page does not move |
 | `test_ask_bar_in_a_session` | Seeded saved session (no LLM call): the pinned ask bar has the same in-box depth + model pickers and Assistant arrow, and no selectbox in the row |
-| `test_answer_tier_badges` | Seeded Search session with one answer per tier (no LLM call): **Verified grounded** / **Web Search** / **General AI** badges (+ "Not in your documents", "Web search unavailable"), General AI answers show 0 sources, no "insufficient evidence" text |
+| `test_answer_tier_badges` | Seeded Search session with one answer per tier (no LLM call): **Verified grounded** / **Web Search** / **General AI** badges (+ "Not in your documents", "Web search unavailable") and a Knowledge Base only miss (**Not in your Knowledge Base**, never Verified / Web / General AI), General AI answers and the miss show 0 sources, no "insufficient evidence" text |
 | `test_image_studio_renders` | Page title, no exception, no sideways scroll |
 | `test_usage_shows_fallbacks_kpi_and_routing_column` | Signed-in account: `Model fallbacks` KPI = 1, Activity log has the `Fallbacks` and `Model routing` columns and the seeded routing note |
 
@@ -489,6 +540,15 @@ the offline fake, which scores an answer by length: 35+ words 8.6 (up), 10+ word
 | `test_red_reserve_notice_refusal_and_byok` ×2 | 1366 and 390, Guest in RED: the reserve notice on Ask (reset time in UTC and IST, cached answers still work, a collapsed "Use my own free API key"); a new question is refused politely and not added; a wrong key gets a hint and the field is emptied; a (fake) own key turns the notice off and the question is answered; the key is never in the page; Plugins shows it masked (`Groq ••••WXYZ`) and "Clear my key" removes it |
 | `test_red_reserve_on_ai_interviewer_setup` | Guest in RED: the reserve notice and BYOK panel on the AI Interviewer setup |
 | `test_amber_note_and_answers_still_work` | Guest in AMBER: the "Saving the shared free quota" note, and questions are still answered |
+
+**Knowledge base (`tests/e2e/test_knowledge_base.py`, 7 tests):**
+
+| Test | Checks |
+|---|---|
+| `test_add_then_delete_a_document` ×2 | 1366 and 390, the seeded admin: upload and index a throwaway PDF into **My Personal Knowledge Base** (row with its pages / chunks, not "Shared"; document count and the personal "N documents" badge +1; the file in the account's own temp folder `USER_PDF_DIR/<id>/`, never the shared one); a Delete button on every personal row (≥ 40 px on the phone, `assert_fits`); the shared section, labelled "Shared" with a Delete button for the admin (never used); the confirmation ("can't be undone", no "Every user loses"); after it the toast "Deleted <file> (N chunks removed).", the row gone, both counts back at once, the file deleted, no error, no sideways scroll |
+| `test_personal_documents_stay_private` ×2 | 1366 and 390: the admin uploads a private PDF; the seeded member then sees "0 documents", "No personal documents yet", no row, name or chunk-explorer cell of it, a Documents count equal to the shared rows, the shared rows "Shared (read-only)" with disabled Delete buttons and no confirmation popover (`assert_fits`); the member uploads a PDF **with the same name** (two separate files on disk), deletes it, and the admin's copy is untouched; the admin still sees and deletes theirs |
+| `test_guest_sees_the_list_read_only` | 390, Guest: "Sign in to create your personal Knowledge Base", no personal count, only the shared rows ("Shared (read-only)"), a disabled Delete on every row, no confirmation popover, no uploader, no guest folder on disk, `assert_fits` |
+| `test_knowledge_base_only_never_falls_back` ×2 | 1366 and 390: Assistant ⌄ with only Knowledge base ticked, "What is today's weather in Delhi?" runs the real pipeline (retrieval + 2 rewrites on the sample PDFs, offline fake) and ends in "I could not find this information in your Knowledge Base." with **Not in your Knowledge Base**, no General AI / Web Search / Verified badge, Sources · 0 |
 
 **ResumeGrill (`tests/e2e/test_resume_grill.py`, 23 tests, as a Guest; grill and chat answered by the offline fake,
 which waits 0.4 s per grill batch on the E2E server so the live progress can be seen):**

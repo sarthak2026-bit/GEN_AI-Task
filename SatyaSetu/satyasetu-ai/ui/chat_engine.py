@@ -164,14 +164,17 @@ def search_query(history: List[Dict[str, str]], message: str) -> str:
         return message
 
 
-def gather_sources(query: str, plugins: Dict[str, bool], scope: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-    """Run the enabled plugins and return numbered-source documents."""
+def gather_sources(query: str, plugins: Dict[str, bool], scope: Optional[List[str]] = None,
+                   owner: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Run the enabled plugins and return numbered-source documents. The Knowledge base plugin reads only
+    `owner`'s personal documents plus the shared ones (None, e.g. a guest = the shared documents only)."""
     docs: List[Dict[str, Any]] = []
     if plugins.get("knowledge"):
         try:
+            from src.ingestion.indexer import owner_scope
             from src.retrieval.hybrid_retriever import get_retriever
 
-            hits = get_retriever().retrieve(query, final_k=4, sources=scope or None)
+            hits = get_retriever().retrieve(query, final_k=4, sources=scope or None, owners=owner_scope(owner))
             docs += [d for d in hits if d.get("scores", {}).get("rerank", 0.0) >= KNOWLEDGE_MIN_SCORE]
         except Exception as exc:
             logger.warning("Knowledge plugin failed: %s", exc)
@@ -186,12 +189,13 @@ def gather_sources(query: str, plugins: Dict[str, bool], scope: Optional[List[st
 
 
 def retrieve(history: List[Dict[str, str]], message: str, plugins: Dict[str, bool],
-             scope: Optional[List[str]] = None, query: Optional[str] = None) -> List[Dict[str, Any]]:
+             scope: Optional[List[str]] = None, query: Optional[str] = None,
+             owner: Optional[str] = None) -> List[Dict[str, Any]]:
     """Grounding step shared by text chat and voice: rewrite a follow-up (unless `query` is given),
     then run the enabled plugins."""
     if not any(plugins.values()):
         return []
-    return gather_sources(query or search_query(history, message), plugins, scope)
+    return gather_sources(query or search_query(history, message), plugins, scope, owner)
 
 
 def _sources_block(docs: List[Dict[str, Any]]) -> str:

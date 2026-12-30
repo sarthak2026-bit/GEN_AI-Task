@@ -105,14 +105,16 @@ start_scheduler()
 @st.cache_resource(show_spinner=False)
 def restore_documents() -> bool:
     """Once per server process: bring back uploaded PDFs from object storage (Supabase Storage) that this fresh
-    disk is missing, in the background so the first page is not delayed. Without storage settings: nothing."""
+    disk is missing (the shared ones, and each user's personal ones into that user's own folder), in the
+    background so the first page is not delayed. Without storage settings: nothing."""
     import threading
 
     from src.config import get_settings
     from src.storage import object_store
 
     if object_store.configured():
-        threading.Thread(target=object_store.restore_missing, args=(get_settings().raw_pdf_dir,),
+        s = get_settings()
+        threading.Thread(target=object_store.restore_all, args=(s.raw_pdf_dir, s.user_pdf_dir),
                          name="restore-documents", daemon=True).start()
     return True
 
@@ -149,7 +151,7 @@ guest = ui.is_guest()
 # First run on a fresh machine or Streamlit Cloud: build the sample knowledge base once.
 if "kb_bootstrapped" not in st.session_state:
     st.session_state.kb_bootstrapped = True
-    if ui.chunks_frame().empty:
+    if ui.index_chunk_count() == 0:  # the whole index (every owner) is empty: a fresh disk
         with st.spinner("Preparing the sample knowledge base (first run only)..."):
             try:
                 ui.build_sample_corpus()

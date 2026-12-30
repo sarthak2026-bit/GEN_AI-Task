@@ -342,7 +342,8 @@ with talk_tab:
                 instructions = (chat_engine.personalization({**prof, "language": "Auto"}) + "\n\n"
                                 + ve.persona_instructions(persona)).strip()
                 answer, docs = ve.talk_reply(paired_turns(talk), question, model=cfg["model"], usage=usage,
-                                             plugins=plugins, instructions=instructions, lang=lang, progress=orb)
+                                             plugins=plugins, instructions=instructions, lang=lang, progress=orb,
+                                             owner=ui.kb_owner())
             except Exception as exc:
                 orb("ready")
                 message = str(exc) if isinstance(exc, (ve.VoiceError, ui.RateLimited)) else f"{exc.__class__.__name__}: {exc}"
@@ -752,7 +753,7 @@ with translator_tab:
                     reply_text, docs = ve.translate_answer(
                         context, said, src=q_src, tgt=q_tgt, model=tr_cfg["model"], usage=usage, plugins=plugins,
                         instructions=chat_engine.personalization({**prof, "language": "Auto"}).strip(),
-                        progress=tr_orb)
+                        progress=tr_orb, owner=ui.kb_owner())
             except Exception as exc:
                 tr_orb("ready")
                 message = str(exc) if isinstance(exc, (ve.VoiceError, ui.RateLimited)) else f"{exc.__class__.__name__}: {exc}"

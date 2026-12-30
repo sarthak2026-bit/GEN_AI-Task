@@ -28,6 +28,11 @@ class AgentState(TypedDict, total=False):
     space_instructions: str            # custom instructions from the active Space
     source_filter: List[str]           # restrict retrieval to these documents (empty = all)
     related_questions: List[str]       # follow-up suggestions after the answer
+    use_kb: bool                       # Knowledge base toggle: False = no KB / vector-store retrieval at all
+    use_web: bool                      # Web search toggle: False = no DuckDuckGo call at all
+                                       #   (KB on + web off = strict "Knowledge Base only": no General AI either)
+    kb_owner: str                      # whose personal Knowledge Base is searched (their documents + the shared
+                                       #   ones); "" = the shared documents only (guests, the API, the CLI)
 
     # Control fields
     strict_mode: bool                  # regenerate with stricter grounding instructions
@@ -36,7 +41,8 @@ class AgentState(TypedDict, total=False):
     web_searched: bool                 # web results are part of the evidence
 
     # How the final answer was produced (drives the UI badge; only "verified" answers are cached)
-    answer_type: str                   # verified (KB, checked) | web (web, checked) | general (General AI) | "" (not yet)
+    answer_type: str                   # verified (KB, checked) | web (web, checked) | general (General AI)
+                                       #   | kb_miss (KB-only mode, nothing verified: honest "not found") | "" (not yet)
     general_reason: str                # why General AI answered: "" (routed there) | kb_gap | kb_unverified
                                        #   | web_unavailable | web_unverified
 
@@ -48,6 +54,9 @@ def initial_state(
     chat_history: Optional[List[Dict[str, str]]] = None,
     space_instructions: str = "",
     source_filter: Optional[List[str]] = None,
+    use_kb: bool = True,
+    use_web: bool = True,
+    kb_owner: Optional[str] = None,
 ) -> AgentState:
     question = question.strip()
     return AgentState(
@@ -67,6 +76,9 @@ def initial_state(
         space_instructions=space_instructions.strip(),
         source_filter=list(source_filter or []),
         related_questions=[],
+        use_kb=bool(use_kb),
+        use_web=bool(use_web),
+        kb_owner=str(kb_owner or ""),
         strict_mode=False,
         hallucination_decision="",
         answer_relevant=False,

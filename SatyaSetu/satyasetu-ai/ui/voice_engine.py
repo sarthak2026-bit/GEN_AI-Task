@@ -672,7 +672,8 @@ def ensure_language(answer: str, lang: str) -> str:
 def talk_reply(turns: List[Dict[str, str]], message: str, *, model: Optional[str], instructions: str = "",
                usage: Optional[Dict[str, int]] = None, plugins: Optional[Dict[str, bool]] = None,
                scope: Optional[List[str]] = None, lang: str = "", source_lang: str = "",
-               progress: Optional[Callable[[str], None]] = None) -> Tuple[str, List[Dict[str, Any]]]:
+               progress: Optional[Callable[[str], None]] = None,
+               owner: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
     """One spoken reply and the sources it used. `turns` are earlier {question, answer} pairs.
 
     Runs exactly what the text chat runs - chat_engine.retrieve -> build_messages -> stream_reply - with a
@@ -685,7 +686,7 @@ def talk_reply(turns: List[Dict[str, str]], message: str, *, model: Optional[str
     if any(plugins.values()) and progress:
         progress("searching")
     query = english_search_query(turns, message, source_lang or lang) if any(plugins.values()) else None
-    docs = chat_engine.retrieve(turns, message, plugins, scope, query=query)
+    docs = chat_engine.retrieve(turns, message, plugins, scope, query=query, owner=owner)  # owner's KB + shared
     if progress:
         progress("thinking")
     style = voice_style(lang) if lang in LANGUAGES else SPOKEN_STYLE
@@ -758,13 +759,14 @@ def translate(text: str, src: str, tgt: str, *, model: Optional[str],
 def translate_answer(turns: List[Dict[str, str]], message: str, *, src: str, tgt: str, model: Optional[str],
                      instructions: str = "", usage: Optional[Dict[str, int]] = None,
                      plugins: Optional[Dict[str, bool]] = None,
-                     progress: Optional[Callable[[str], None]] = None) -> Tuple[str, List[Dict[str, Any]]]:
+                     progress: Optional[Callable[[str], None]] = None,
+                     owner: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
     """Understand `message` (in `src`) and answer it in `tgt`, grounded like Talk when plugins are on."""
     s, t = LANGUAGES[src]["english"], LANGUAGES[tgt]["english"]
     bridge = (f"The user speaks {s}, but wants to hear the reply in {t}. Understand the question in {s} and "
               f"answer it directly in {t} only. Do not repeat or translate the question; answer it.")
     return talk_reply(turns, message, model=model, instructions=(bridge + "\n\n" + instructions).strip(),
-                      usage=usage, plugins=plugins, lang=tgt, source_lang=src, progress=progress)
+                      usage=usage, plugins=plugins, lang=tgt, source_lang=src, progress=progress, owner=owner)
 
 
 def session_turn(topic: str, transcript: List[Dict[str, str]], *, ai_name: str, style: str, role: str,

@@ -10,10 +10,20 @@
     retrieve -> grade_documents ─┬─ >=1 relevant, quick/pro -> generate
                                  ├─ >=1 relevant, deep      -> web_augment -> generate
                                  ├─ 0 & retry < 2           -> rewrite_query -> retrieve
-                                 └─ 0 & retry >= 2          -> direct_answer ("not in your documents" note)
+                                 ├─ 0 & retry >= 2          -> direct_answer ("not in your documents" note)
+                                 └─ 0 & retry >= 2, KB only -> kb_not_found -> END
     generate -> hallucination_check ─┬─ grounded                 -> related -> END   (Verified grounded / Web Search)
                                      ├─ hallucinated & retry < 2 -> generate (strict, retry+1)
-                                     └─ otherwise                -> direct_answer ("not verified" note)
+                                     ├─ otherwise                -> direct_answer ("not verified" note)
+                                     └─ otherwise, KB only       -> kb_not_found -> END
+
+    Toggles (`use_kb`, `use_web`; both on by default = the routing above, unchanged):
+      KB only (web off)  -> router always picks vectorstore (no router call); 0 web calls (web_augment adds none);
+                            nothing verified -> kb_not_found: a fixed "not in your Knowledge Base" reply, no General AI
+      web only (KB off)  -> the router decides, vectorstore becomes web_search; retrieve is blocked (0 KB calls)
+      both off           -> direct_answer (General AI), no router call, 0 KB and 0 web calls
+
+    Retrieval only ever reads the asker's owner scope (`kb_owner`'s personal documents + the shared ones).
 """
 
 from __future__ import annotations
@@ -46,6 +56,7 @@ def build_graph():
     graph.add_node("hallucination_check", N.check_hallucination)
     graph.add_node("related", N.suggest_related)
     graph.add_node("direct_answer", N.direct_answer)  # General AI (Tier 3 and every no-dead-end hand-off)
+    graph.add_node("kb_not_found", N.kb_not_found)    # Knowledge Base only, nothing verified: honest "not found"
 
     graph.add_conditional_edges(START, N.decide_start, {"contextualize": "contextualize", "router": "router"})
     graph.add_edge("contextualize", "router")
@@ -60,7 +71,7 @@ def build_graph():
         "grade_documents",
         N.decide_after_grading,
         {"generate": "generate", "web_augment": "web_augment", "rewrite_query": "rewrite_query",
-         "direct_answer": "direct_answer"},
+         "direct_answer": "direct_answer", "kb_not_found": "kb_not_found"},
     )
     graph.add_edge("rewrite_query", "retrieve")
     graph.add_conditional_edges(
@@ -70,10 +81,11 @@ def build_graph():
     graph.add_conditional_edges(
         "hallucination_check",
         N.decide_after_hallucination,
-        {"end": "related", "regenerate": "generate", "fallback": "direct_answer"},
+        {"end": "related", "regenerate": "generate", "fallback": "direct_answer", "kb_not_found": "kb_not_found"},
     )
     graph.add_edge("related", END)
     graph.add_edge("direct_answer", END)
+    graph.add_edge("kb_not_found", END)
     return graph.compile()
 
 
@@ -100,8 +112,10 @@ def _result(state: Dict[str, Any], started: float, usage: Optional[Dict[str, int
         "is_grounded": state.get("is_grounded", False),
         "answer_relevant": state.get("answer_relevant", False),
         "web_searched": state.get("web_searched", False),
-        "answer_type": state.get("answer_type", ""),        # verified | web | general
+        "answer_type": state.get("answer_type", ""),        # verified | web | general | kb_miss
         "general_reason": state.get("general_reason", ""),  # kb_gap | kb_unverified | web_unavailable | ...
+        "use_kb": state.get("use_kb", True),
+        "use_web": state.get("use_web", True),
         "documents": state.get("documents", []),
         "trace": state.get("trace", []),
         "routing": list((usage or {}).get("routing") or []),  # e.g. "Auto → gpt-oss-20b (fast/control task)"
@@ -117,11 +131,18 @@ def run_query(
     space_instructions: str = "",
     source_filter: Optional[List[str]] = None,
     model: Optional[str] = None,
+    use_kb: bool = True,
+    use_web: bool = True,
+    kb_owner: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run the full self-correcting pipeline and return a JSON-serializable result."""
+    """Run the full self-correcting pipeline and return a JSON-serializable result.
+
+    `use_kb` / `use_web` are the Knowledge base and Web search toggles (see the module docstring). `kb_owner` is the
+    signed-in user whose personal Knowledge Base is searched (plus the shared documents); None = shared only."""
     started = time.perf_counter()
     state = initial_state(question, mode=mode, chat_history=chat_history,
-                          space_instructions=space_instructions, source_filter=source_filter)
+                          space_instructions=space_instructions, source_filter=source_filter,
+                          use_kb=use_kb, use_web=use_web, kb_owner=kb_owner)
     with use_model(model), usage_meter() as meter, route_notes():
         final = get_graph().invoke(state, config={"recursion_limit": RECURSION_LIMIT})
     return _result(final, started, meter, model)
@@ -135,6 +156,9 @@ def stream_query(
     space_instructions: str = "",
     source_filter: Optional[List[str]] = None,
     model: Optional[str] = None,
+    use_kb: bool = True,
+    use_web: bool = True,
+    kb_owner: Optional[str] = None,
 ) -> Iterator[Dict[str, Any]]:
     """Yield `{"node", "trace", "state"}` after each node, then `{"node": "__final__", "result": ...}`.
 
@@ -143,7 +167,8 @@ def stream_query(
     """
     started = time.perf_counter()
     init = initial_state(question, mode=mode, chat_history=chat_history,
-                         space_instructions=space_instructions, source_filter=source_filter)
+                         space_instructions=space_instructions, source_filter=source_filter,
+                         use_kb=use_kb, use_web=use_web, kb_owner=kb_owner)
     state: Dict[str, Any] = dict(init)
     meter: Dict[str, Any] = {"llm_calls": 0, "input_tokens": 0, "output_tokens": 0}
     notes: List[str] = []

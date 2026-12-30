@@ -1,6 +1,7 @@
 """Unit tests for 3-tier answer routing with no dead ends (src/graph.py, src/agents/nodes.py).
 
-Tier 1 vectorstore (verified, cited), Tier 2 web_search (cited web), Tier 3 direct_answer (General AI). Every
+Tier 1 vectorstore (verified, cited), Tier 2 web_search (cited web), Tier 3 direct_answer (General AI), plus the
+Knowledge base / Web search toggles (use_kb / use_web: strict Knowledge Base only, web only, both off). Every
 test runs the real compiled LangGraph; the LLM, the retriever and DuckDuckGo are fakes, so there is no network
 and no API quota. Run from the satyasetu-ai folder:  python -m unittest discover -s tests -v
 """
@@ -73,6 +74,8 @@ class Harness:
         self.general_calls: List[Dict[str, Any]] = []
         self.retrievals = 0
         self.web_calls = 0
+        self.router_calls = 0
+        self.owner_scopes: List[Any] = []  # the owner scope of every retrieval (personal Knowledge Bases)
 
     # --- fakes -----------------------------------------------------------------------------------------
     def call_llm_json(self, system: str, user: str, temperature: float = 0.0, fast: bool = False,
@@ -80,6 +83,7 @@ class Harness:
         if system == P.CONTEXTUALIZE_SYSTEM:
             return {"standalone_question": user.rsplit("Follow-up message: ", 1)[-1]}, ""
         if system == P.ROUTER_SYSTEM:
+            self.router_calls += 1
             if self.router_error:
                 raise RuntimeError("router model down")
             return {"datasource": self.route, "reasoning": "test"}, ""
@@ -104,8 +108,9 @@ class Harness:
         harness = self
 
         class _Retriever:
-            def retrieve(self, query, final_k=None, sub_queries=None, sources=None):
+            def retrieve(self, query, final_k=None, sub_queries=None, sources=None, owners=None):
                 harness.retrievals += 1
+                harness.owner_scopes.append(owners)
                 return [dict(d) for d in harness.docs]
 
         return _Retriever()
@@ -311,6 +316,167 @@ class CacheRules(unittest.TestCase):
         self.assertFalse(answer_cache.cacheable(dict(base, answer_type="general"), None))
         self.assertFalse(answer_cache.cacheable(dict(base, answer_type="web"), None))
         self.assertFalse(answer_cache.cacheable(dict(base, answer_type="verified"), [{"question": "q"}]))
+
+
+LIVE_QUESTIONS = ("What is today's weather in Delhi?", "What is the latest Python version?")
+
+
+class KnowledgeBaseOnly(AnswerChecks):
+    """use_kb=True, use_web=False: documents only. Never DuckDuckGo, never General AI."""
+
+    def assert_kb_miss(self, result: Dict[str, Any], harness: Harness) -> None:
+        self.assertEqual(result["answer"], P.KB_ONLY_MISS_ANSWER)
+        self.assertIn("could not find this information in your knowledge base", result["answer"].lower())
+        self.assertEqual(result["answer_type"], "kb_miss")
+        self.assertFalse(result["is_grounded"], "a miss must never be labelled Verified grounded")
+        self.assertFalse(result["web_searched"])
+        self.assertEqual(result["documents"], [], "0 sources")
+        self.assertEqual(result["citations"], [])
+        self.assertEqual(harness.web_calls, 0, "DuckDuckGo must never be called with web search off")
+        self.assertEqual(harness.general_calls, [], "no General AI fallback in Knowledge Base only mode")
+        nodes = [t["node"] for t in result["trace"]]
+        self.assertIn("kb_not_found", nodes)
+        self.assertNotIn("direct_answer", nodes)
+        self.assertNotIn("web_search", nodes)
+
+    def test_live_questions_never_call_duckduckgo(self):
+        for question in LIVE_QUESTIONS:
+            for mode in ("quick", "pro", "deep"):
+                with self.subTest(question=question, mode=mode):
+                    # The LLM router would send these to the web, and DuckDuckGo would answer: both must be ignored.
+                    h = Harness("web_search", docs=[], web=[WEB_DOC])
+                    result = h.run(question, mode=mode, use_kb=True, use_web=False)
+                    self.assertEqual(h.router_calls, 0, "the toggles decide the route: no router call")
+                    self.assertEqual(result["route"], "vectorstore")
+                    self.assertGreaterEqual(h.retrievals, 1, "the knowledge base is searched")
+                    self.assert_kb_miss(result, h)
+
+    def test_question_not_in_the_knowledge_base_gets_the_honest_message(self):
+        # The router would pick General AI for this one: Knowledge Base only must not.
+        h = Harness("direct_answer", docs=[TRAVEL_DOC], relevant=False, web=[WEB_DOC])
+        result = h.run("What is the leave policy for Mars travel?", use_kb=True, use_web=False)
+        self.assertEqual(h.retrievals, 3, "full RAG: the first search plus 2 query-rewrite retries")
+        self.assertEqual(result["retry_count"], 2)
+        self.assert_kb_miss(result, h)
+
+    def test_matching_evidence_gives_a_cited_verified_grounded_answer(self):
+        for mode in ("quick", "deep"):
+            with self.subTest(mode=mode):
+                h = Harness("web_search", docs=[LEAVE_DOC], web=[WEB_DOC])
+                result = h.run("How many days of paid annual leave do full-time employees get?", mode=mode,
+                               use_kb=True, use_web=False)
+                self.assertEqual(result["answer_type"], "verified")
+                self.assertTrue(result["is_grounded"])
+                self.assertIn("[1]", result["answer"])
+                self.assertEqual(result["citations"][0]["index"], 1)
+                self.assertEqual(result["citations"][0]["source"], "hr_leave_policy.pdf")
+                self.assertFalse(result["web_searched"])
+                self.assertTrue(all(d["metadata"].get("type") != "web" for d in result["documents"]))
+                self.assertEqual(h.web_calls, 0, "Deep Research adds no web sources with web search off")
+                self.assertEqual(h.general_calls, [])
+                self.assertTrue(answer_cache.cacheable(result, []), "a verified KB answer stays cacheable")
+
+    def test_unverifiable_answer_gets_an_honest_message_not_general_ai(self):
+        h = Harness("vectorstore", docs=[LEAVE_DOC], grounded=False)
+        result = h.run("How many days of paid annual leave do full-time employees get?", use_kb=True,
+                       use_web=False)
+        self.assertEqual(result["answer"], P.KB_ONLY_UNVERIFIED_ANSWER)
+        self.assertEqual(result["answer_type"], "kb_miss")
+        self.assertFalse(result["is_grounded"])
+        self.assertEqual(result["documents"], [])
+        self.assertEqual(result["citations"], [])
+        self.assertEqual(h.web_calls, 0)
+        self.assertEqual(h.general_calls, [])
+        self.assertFalse(answer_cache.cacheable(result, []), "a miss is never cached")
+
+    def test_writer_failure_is_not_reported_as_missing_from_the_documents(self):
+        h = Harness("vectorstore", docs=[LEAVE_DOC])
+        original = h.call_llm_json
+
+        def failing_writer(system, user, **kwargs):
+            if system.startswith(P.GENERATOR_SYSTEM):
+                raise RuntimeError("every model rate-limited")
+            return original(system, user, **kwargs)
+
+        h.call_llm_json = failing_writer
+        result = h.run("How many days of paid annual leave do full-time employees get?", use_kb=True,
+                       use_web=False)
+        self.assertEqual(result["answer"], P.MODELS_BUSY_ANSWER)
+        self.assertNotEqual(result["answer_type"], "verified")
+        self.assertEqual(h.web_calls, 0)
+        self.assertEqual(h.general_calls, [])
+
+    def test_follow_up_in_knowledge_base_only_mode(self):
+        h = Harness("web_search", docs=[])
+        result = h.run("And what about today's weather?", use_kb=True, use_web=False,
+                       chat_history=[{"question": "Leave days?", "answer": "24 days [1]."}])
+        self.assert_kb_miss(result, h)
+
+
+class WebOnly(AnswerChecks):
+    """use_kb=False, use_web=True: never the knowledge base; web search, then General AI as the fallback."""
+
+    def test_knowledge_base_is_never_searched(self):
+        for route in ("vectorstore", "web_search"):
+            with self.subTest(router_says=route):
+                h = Harness(route, docs=[LEAVE_DOC], web=[WEB_DOC])
+                result = h.run("What is the RBI repo rate?", use_kb=False, use_web=True)
+                self.assertEqual(h.retrievals, 0, "retriever must not be called with the knowledge base off")
+                self.assertEqual(result["route"], "web_search")
+                self.assertEqual(h.web_calls, 1)
+                self.assertEqual(result["answer_type"], "web")
+
+    def test_web_failure_falls_back_to_general_ai(self):
+        h = Harness("vectorstore", docs=[LEAVE_DOC], web=RuntimeError("ddg rate limit"))
+        result = h.run("How many leave days do I get?", use_kb=False, use_web=True)
+        self.assertEqual(h.retrievals, 0)
+        self.assert_general_ai(result, "web_unavailable")
+
+    def test_pro_and_deep_never_search_the_knowledge_base(self):
+        for mode in ("pro", "deep"):
+            with self.subTest(mode=mode):
+                h = Harness("vectorstore", docs=[LEAVE_DOC], web=[WEB_DOC])
+                result = h.run("How many leave days do I get?", mode=mode, use_kb=False, use_web=True)
+                self.assertEqual(h.retrievals, 0)
+                self.assertNotIn("plan", [t["node"] for t in result["trace"]])
+                self.assertNotIn("retrieve", [t["node"] for t in result["trace"]])
+
+
+class BothOff(AnswerChecks):
+    """use_kb=False, use_web=False: straight to General AI."""
+
+    def test_no_retrieval_and_no_web_search(self):
+        for question in (*LIVE_QUESTIONS, "How many days of paid annual leave do full-time employees get?"):
+            with self.subTest(question=question):
+                h = Harness("vectorstore", docs=[LEAVE_DOC], web=[WEB_DOC])
+                result = h.run(question, use_kb=False, use_web=False)
+                self.assertEqual(h.retrievals, 0)
+                self.assertEqual(h.web_calls, 0)
+                self.assertEqual(h.router_calls, 0)
+                self.assertEqual(result["route"], "direct_answer")
+                self.assertEqual(len(h.general_calls), 1)
+                self.assert_general_ai(result, "")
+
+
+class BothOnUnchanged(AnswerChecks):
+    """The default (both on) keeps the 3-tier routing, router call included."""
+
+    def test_default_flags_match_explicit_both_on(self):
+        for route, kwargs in (("vectorstore", {"docs": [LEAVE_DOC]}), ("web_search", {"web": [WEB_DOC]}),
+                              ("direct_answer", {})):
+            with self.subTest(route=route):
+                a, b = Harness(route, **kwargs), Harness(route, **kwargs)
+                default = a.run("Some question?")
+                explicit = b.run("Some question?", use_kb=True, use_web=True)
+                self.assertEqual(a.router_calls, 1)
+                for key in ("answer", "answer_type", "route", "general_reason", "is_grounded"):
+                    self.assertEqual(default[key], explicit[key], key)
+                self.assertEqual((a.retrievals, a.web_calls), (b.retrievals, b.web_calls))
+
+    def test_kb_gap_still_gets_general_guidance_when_both_are_on(self):
+        h = Harness("vectorstore", docs=[TRAVEL_DOC], relevant=False)
+        result = h.run("What is the leave policy for Mars travel?")
+        self.assert_general_ai(result, "kb_gap")
 
 
 if __name__ == "__main__":

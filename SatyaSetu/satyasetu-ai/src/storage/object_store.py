@@ -12,11 +12,20 @@ Without them every function works on the local folder only (`data/raw_pdfs`), ex
 The local folder stays the working copy: the indexer reads PDFs from it. This module copies new PDFs up
 (`upload_files`) and restores the ones a fresh container is missing (`restore_missing`). It talks to the
 Storage REST API with `requests`, so no extra SDK is needed.
+
+Object keys: shared (sample / demo) PDFs are `pdfs/<file>`; a user's personal PDFs are `users/<user id>/<file>`,
+restored only into that user's folder (`<USER_PDF_DIR>/<user id>/`), so two users' `notes.pdf` never collide.
+
+Deleting a document (`src.ingestion.indexer.delete_document`) removes its stored copy too. If the bucket can't be
+reached then, the name is kept as a *pending delete* in the app database (`app_meta`, which outlives a reboot):
+`restore_missing` never brings a pending file back and retries the delete first; uploading the same file again
+clears the mark.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
@@ -30,7 +39,10 @@ import requests
 
 log = logging.getLogger("satyasetu.storage")
 
-PREFIX = "pdfs"  # objects are stored as <bucket>/pdfs/<file name>
+PREFIX = "pdfs"  # shared objects: <bucket>/pdfs/<file name>
+USER_PREFIX = "users"  # personal objects: <bucket>/users/<owner id>/<file name>
+SHARED = "shared"
+_OWNER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 TIMEOUT = 30
 DEFAULT_BUCKET = "satyasetu-docs"
 
@@ -141,11 +153,23 @@ def _file_name(obj: str) -> str:
     return obj
 
 
-def _object_path(name: str) -> str:
+def _owner(owner: Optional[str]) -> str:
+    owner = str(owner or SHARED)
+    if not _OWNER_RE.match(owner) or owner.startswith("guest-"):
+        raise ValueError("Not a valid knowledge-base owner.")
+    return owner
+
+
+def _prefix(owner: Optional[str] = None) -> str:
+    owner = _owner(owner)
+    return PREFIX if owner == SHARED else f"{USER_PREFIX}/{owner}"
+
+
+def _object_path(name: str, owner: Optional[str] = None) -> str:
     name = Path(name).name  # never a path outside the prefix
     if not name or name in (".", ".."):
         raise ValueError("Empty file name.")
-    return f"{PREFIX}/{_object_name(name)}"
+    return f"{_prefix(owner)}/{_object_name(name)}"
 
 
 def ensure_bucket() -> None:
@@ -165,9 +189,9 @@ def ensure_bucket() -> None:
     raise _fail(made, f"creating bucket '{bucket}'")
 
 
-def upload_bytes(name: str, data: bytes, content_type: str = "application/pdf") -> str:
+def upload_bytes(name: str, data: bytes, content_type: str = "application/pdf", owner: Optional[str] = None) -> str:
     ensure_bucket()
-    path = _object_path(name)
+    path = _object_path(name, owner)
     response = _request("POST", f"object/{quote(settings()['bucket'])}/{quote(path)}",
                         headers={**_headers(content_type), "x-upsert": "true", "cache-control": "3600"}, data=data)
     if response.status_code not in (200, 201):
@@ -175,38 +199,53 @@ def upload_bytes(name: str, data: bytes, content_type: str = "application/pdf") 
     return path
 
 
-def download_bytes(name: str) -> bytes:
-    response = _request("GET", f"object/{quote(settings()['bucket'])}/{quote(_object_path(name))}", headers=_headers())
+def download_bytes(name: str, owner: Optional[str] = None) -> bytes:
+    response = _request("GET", f"object/{quote(settings()['bucket'])}/{quote(_object_path(name, owner))}",
+                        headers=_headers())
     if response.status_code != 200:
         raise _fail(response, f"download of {Path(name).name}")
     return response.content
 
 
-def list_files() -> Dict[str, int]:
-    """{file name: size in bytes} of the stored PDFs ({} without a bucket)."""
-    if not configured():
-        return {}
+def _list(prefix: str) -> List[dict]:
     ensure_bucket()
-    out: Dict[str, int] = {}
+    items_all: List[dict] = []
     offset = 0
     while True:
         response = _request("POST", f"object/list/{quote(settings()['bucket'])}", headers=_headers("application/json"),
-                            json={"prefix": PREFIX, "limit": 1000, "offset": offset,
+                            json={"prefix": prefix, "limit": 1000, "offset": offset,
                                   "sortBy": {"column": "name", "order": "asc"}})
         if response.status_code != 200:
             raise _fail(response, "listing")
         items = response.json() or []
-        for item in items:
-            if item.get("id") is None:  # a folder placeholder
-                continue
-            out[_file_name(item["name"])] = int((item.get("metadata") or {}).get("size") or 0)
+        items_all.extend(items)
         if len(items) < 1000:
-            return out
+            return items_all
         offset += 1000
 
 
-def delete_files(names: Iterable[str]) -> int:
-    paths = [_object_path(n) for n in names]
+def list_files(owner: Optional[str] = None) -> Dict[str, int]:
+    """{file name: size in bytes} of one owner's stored PDFs (default: the shared ones; {} without a bucket)."""
+    if not configured():
+        return {}
+    out: Dict[str, int] = {}
+    for item in _list(_prefix(owner)):
+        if item.get("id") is None:  # a folder placeholder
+            continue
+        out[_file_name(item["name"])] = int((item.get("metadata") or {}).get("size") or 0)
+    return out
+
+
+def list_owners() -> List[str]:
+    """Owner ids that have personal PDFs in the bucket (the folders under users/)."""
+    if not configured():
+        return []
+    return sorted(item["name"] for item in _list(USER_PREFIX)
+                  if item.get("id") is None and _OWNER_RE.match(str(item.get("name") or "")))
+
+
+def delete_files(names: Iterable[str], owner: Optional[str] = None) -> int:
+    paths = [_object_path(n, owner) for n in names]
     if not paths or not configured():
         return 0
     response = _request("DELETE", f"object/{quote(settings()['bucket'])}", headers=_headers("application/json"),
@@ -216,9 +255,103 @@ def delete_files(names: Iterable[str]) -> int:
     return len(response.json() or [])
 
 
+# --- pending deletes (no ghost restores) -----------------------------------------------------------------
+PENDING_KEY = "kb_pending_storage_deletes"
+
+
+def _read_pending() -> Dict[str, float]:
+    from src import db
+
+    with db.db_conn() as conn:
+        raw = db.get_meta(conn, PENDING_KEY)
+    data = json.loads(raw) if raw else {}
+    return {str(k): float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def _write_pending(pending: Dict[str, float]) -> None:
+    from src import db
+
+    with db.db_conn() as conn:
+        db.set_meta(conn, PENDING_KEY, json.dumps(pending, ensure_ascii=False))
+
+
+def _pending_key(name: str, owner: Optional[str]) -> str:
+    return f"{_owner(owner)}/{Path(name).name}"
+
+
+def _split_key(key: str) -> tuple:
+    owner, _, name = key.partition("/")
+    return (owner, name) if name else (SHARED, owner)  # a bare name = shared
+
+
+def pending_deletes(owner: Optional[str] = None) -> List[str]:
+    """File names of one owner's deleted documents whose stored copy could not be removed yet (default: shared).
+    Never raises ([] if the database is down)."""
+    owner = _owner(owner)
+    try:
+        return sorted(name for o, name in map(_split_key, _read_pending()) if o == owner)
+    except Exception as exc:  # noqa: BLE001 - a missing mark must never break a restore or an upload
+        log.warning("Could not read pending document deletes: %s", type(exc).__name__)
+        return []
+
+
+def mark_pending_delete(names: Iterable[str], owner: Optional[str] = None) -> bool:
+    """Remember deleted documents whose stored copy is still in the bucket. Returns False if it could not."""
+    keys = [_pending_key(n, owner) for n in names if Path(n).name]
+    if not keys:
+        return True
+    try:
+        pending = _read_pending()
+        pending.update({k: time.time() for k in keys})
+        _write_pending(pending)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not record pending document deletes: %s", type(exc).__name__)
+        return False
+
+
+def clear_pending(names: Iterable[str], owner: Optional[str] = None) -> None:
+    """The documents were deleted from the bucket, or uploaded again on purpose: stop treating them as deleted."""
+    keys = {_pending_key(n, owner) for n in names}
+    try:
+        pending = _read_pending()
+        normalised = {"/".join(_split_key(k)): k for k in pending}
+        drop = {normalised[k] for k in keys if k in normalised}
+        if drop:
+            _write_pending({k: v for k, v in pending.items() if k not in drop})
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not clear pending document deletes: %s", type(exc).__name__)
+
+
+def retry_pending_deletes() -> Dict[str, object]:
+    """Try again to remove the stored copies of deleted documents (every owner). Never raises."""
+    report: Dict[str, object] = {"deleted": [], "error": None}
+    if not configured():
+        return report
+    try:
+        keys = list(_read_pending())
+    except Exception as exc:  # noqa: BLE001
+        report["error"] = type(exc).__name__
+        return report
+    by_owner: Dict[str, List[str]] = {}
+    for owner, name in map(_split_key, keys):
+        by_owner.setdefault(owner, []).append(name)
+    for owner, names in by_owner.items():
+        try:
+            delete_files(names, owner)
+        except (StorageError, ValueError, OSError) as exc:
+            report["error"] = str(exc)
+            continue
+        clear_pending(names, owner)
+        report["deleted"].extend(f"{owner}/{n}" for n in names)
+    if report["deleted"]:
+        log.info("Removed %d deleted document(s) from %s", len(report["deleted"]), describe())
+    return report
+
+
 # --- local-folder workflows used by the app --------------------------------------------------------------
 
-def upload_files(paths: Iterable[Path]) -> Dict[str, object]:
+def upload_files(paths: Iterable[Path], owner: Optional[str] = None) -> Dict[str, object]:
     """Copy local PDFs to the bucket (skips files already stored with the same size). Never raises.
 
     One file that fails does not stop the others; `error` names every file that could not be stored."""
@@ -226,7 +359,7 @@ def upload_files(paths: Iterable[Path]) -> Dict[str, object]:
     if not configured():
         return report
     try:
-        remote = list_files()
+        remote = list_files(owner)
     except (StorageError, ValueError, OSError) as exc:
         report["error"] = str(exc)
         log.warning("Could not copy documents to object storage: %s", exc)
@@ -240,7 +373,7 @@ def upload_files(paths: Iterable[Path]) -> Dict[str, object]:
             if remote.get(path.name) == path.stat().st_size:
                 report["skipped"].append(path.name)
                 continue
-            upload_bytes(path.name, path.read_bytes())
+            upload_bytes(path.name, path.read_bytes(), owner=owner)
             report["stored"].append(path.name)
         except (StorageError, ValueError, OSError) as exc:
             report["failed"].append(path.name)
@@ -248,11 +381,14 @@ def upload_files(paths: Iterable[Path]) -> Dict[str, object]:
     if problems:
         report["error"] = "; ".join(problems)[:600]
         log.warning("Could not copy %d document(s) to object storage: %s", len(problems), report["error"])
+    if report["stored"] or report["skipped"]:
+        clear_pending([*report["stored"], *report["skipped"]], owner)  # added again on purpose: no longer deleted
     return report
 
 
-def restore_missing(folder: Path) -> Dict[str, object]:
-    """Download stored PDFs that the local folder lacks (a fresh container after a reboot). Never raises."""
+def restore_missing(folder: Path, owner: Optional[str] = None) -> Dict[str, object]:
+    """Download one owner's stored PDFs that the local folder lacks (a fresh container after a reboot). Never
+    raises. Default owner: the shared documents."""
     report: Dict[str, object] = {"restored": [], "error": None}
     if not configured():
         return report
@@ -260,20 +396,43 @@ def restore_missing(folder: Path) -> Dict[str, object]:
     # The start-up restore thread and a first-run index_directory may both call this: one at a time, so a file is
     # never written by two threads (the second call then finds everything present and downloads nothing).
     with _restore_lock:
-        _restore_into(folder, report)
+        _restore_into(folder, report, _owner(owner))
     if report["restored"]:
         log.info("Restored %d document(s) from %s", len(report["restored"]), describe())
     return report
 
 
+def restore_all(shared_folder: Path, users_root: Path) -> Dict[str, object]:
+    """Restore the shared PDFs into `shared_folder` and every user's personal PDFs into `users_root/<owner>/`
+    (each file only into its own owner's folder). Never raises."""
+    report = restore_missing(shared_folder)
+    restored = list(report.get("restored") or [])
+    errors = [report["error"]] if report.get("error") else []
+    if configured():
+        try:
+            owners = list_owners()
+        except (StorageError, ValueError, OSError) as exc:
+            owners, errors = [], errors + [str(exc)]
+        for owner in owners:
+            part = restore_missing(Path(users_root) / owner, owner)
+            restored += [f"{owner}/{n}" for n in part.get("restored") or []]
+            if part.get("error"):
+                errors.append(str(part["error"]))
+    return {"restored": restored, "error": "; ".join(errors)[:600] or None}
+
+
 _restore_lock = threading.Lock()
 
 
-def _restore_into(folder: Path, report: Dict[str, object]) -> None:
+def _restore_into(folder: Path, report: Dict[str, object], owner: str = SHARED) -> None:
     """Only files that are MISSING here are downloaded: a local file, even with another size, may be a newer
     upload whose copy to the bucket has not happened yet, so it is never overwritten with the stored one."""
+    # Deleted documents whose stored copy is (or was, until the retry below) still in the bucket: never restored.
+    deleted = set(pending_deletes(owner))
+    if deleted:
+        retry_pending_deletes()  # a delete that failed while the bucket was down: finish it now
     try:
-        stored = list_files()
+        stored = list_files(owner)
     except (StorageError, ValueError, OSError) as exc:
         report["error"] = str(exc)
         log.warning("Could not restore documents from object storage: %s", exc)
@@ -281,12 +440,12 @@ def _restore_into(folder: Path, report: Dict[str, object]) -> None:
     problems: List[str] = []
     for name in stored:
         target = folder / Path(name).name
-        if target.exists():
+        if target.exists() or target.name in deleted:
             continue
         tmp = target.with_suffix(target.suffix + ".part")
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            tmp.write_bytes(download_bytes(name))
+            tmp.write_bytes(download_bytes(name, owner))
             tmp.replace(target)
             report["restored"].append(target.name)
         except (StorageError, ValueError, OSError) as exc:
@@ -304,7 +463,7 @@ def status() -> Dict[str, object]:
     if not out["configured"]:
         return out
     try:
-        out["files"] = len(list_files())
+        out["files"] = len(list_files())  # shared documents (personal ones are not counted here)
         out["ok"] = True
     except StorageError as exc:
         out["ok"], out["error"] = False, str(exc)
@@ -319,4 +478,5 @@ def _reset_for_tests() -> None:
 
 
 __all__: List[str] = ["configured", "describe", "upload_bytes", "download_bytes", "list_files", "delete_files",
-                      "upload_files", "restore_missing", "status", "StorageError", "ensure_bucket"]
+                      "upload_files", "restore_missing", "status", "StorageError", "ensure_bucket", "pending_deletes",
+                      "mark_pending_delete", "clear_pending", "retry_pending_deletes", "list_owners", "restore_all"]

@@ -37,7 +37,7 @@ USER satya
 EXPOSE 8501 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
-  CMD curl -fs http://localhost:8501/_stcore/health || curl -fs http://localhost:8000/health || exit 1
+  CMD curl -fs http://localhost:8501/_stcore/health || curl -fs http://localhost:8000/healthz || exit 1
 
 # Default: build the index if missing, then start the Streamlit UI.
 CMD ["sh", "-c", "[ -f \"$BM25_PATH\" ] || python -m src.ingestion.indexer; exec streamlit run ui/app.py --server.port 8501 --server.address 0.0.0.0 --browser.gatherUsageStats false"]

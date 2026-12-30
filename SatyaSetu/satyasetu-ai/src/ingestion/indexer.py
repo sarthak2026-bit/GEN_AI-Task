@@ -11,6 +11,16 @@ payload, so the BM25 pickle is only a local cache: it is rebuilt from Qdrant whe
 a reboot) or when the cluster's chunk count no longer matches (another replica indexed or removed documents).
 With object storage configured (src/storage/object_store.py), indexed PDFs are also copied to the bucket, and
 `index_directory` first restores any PDFs this disk is missing.
+
+**Personal Knowledge Bases.** Every chunk carries an `owner_id`: a signed-in user's id for their personal documents,
+or `"shared"` for the sample / demo documents everyone can read (points and BM25 chunks written before owners
+existed have none and count as shared). Personal PDFs live in `<USER_PDF_DIR>/<user id>/` (shared ones in
+`RAW_PDF_DIR`), so two users' `notes.pdf` never collide; their chunk ids include the owner too. Every read goes
+through an owner scope (`owner_scope`): the user's own documents plus the shared ones, never anyone else's.
+
+`delete_document(source, owner)` removes one document everywhere: its Qdrant points, its BM25 chunks (the index
+fingerprint changes, so cached answers that used it are never served again), the local PDF and the stored copy
+(or a pending-delete mark when the bucket is down, so a reboot never restores it).
 """
 
 from __future__ import annotations
@@ -25,7 +35,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -47,13 +57,54 @@ _STOPWORDS = frozenset(
 )
 
 
+# --- Owners ------------------------------------------------------------------------------------------------------
+SHARED_OWNER = "shared"          # sample / demo documents: readable by everyone, managed by admins
+GUEST_PREFIX = "guest-"          # guest ids (ui/accounts.py): never own documents
+_OWNER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def safe_owner(owner: Optional[str]) -> str:
+    """The owner id as stored (and used as a folder / object-key part). None or "" = shared. Anything that is
+    not a plain id (a path, spaces, a guest) is refused, so it can never name a folder outside its root."""
+    owner = str(owner or SHARED_OWNER)
+    if not _OWNER_RE.match(owner) or owner.startswith(GUEST_PREFIX):
+        raise ValueError("Not a valid knowledge-base owner.")
+    return owner
+
+
+def owner_scope(owner: Optional[str]) -> Tuple[str, ...]:
+    """Which documents a user may read: their own plus the shared ones. No owner, a guest or "shared" = only the
+    shared documents."""
+    if not owner or owner == SHARED_OWNER or str(owner).startswith(GUEST_PREFIX):
+        return (SHARED_OWNER,)
+    return (safe_owner(owner), SHARED_OWNER)
+
+
+def owner_of(meta: Dict) -> str:
+    """The owner of a chunk / payload. Written before owners existed = shared."""
+    return str((meta or {}).get("owner_id") or SHARED_OWNER)
+
+
+def doc_dir(owner: Optional[str] = None) -> Path:
+    """The folder that holds an owner's PDFs: RAW_PDF_DIR for shared, USER_PDF_DIR/<owner> for a user."""
+    owner = safe_owner(owner)
+    s = get_settings()
+    return s.raw_pdf_dir if owner == SHARED_OWNER else s.user_pdf_dir / owner
+
+
+def chunks_in_scope(chunks: Iterable[Dict], owners: Sequence[str]) -> List[Dict]:
+    allowed = set(owners)
+    return [c for c in chunks if owner_of(c["metadata"]) in allowed]
+
+
 def tokenize(text: str) -> List[str]:
     """Lowercase alphanumeric tokenizer used for BM25 (index and query side)."""
     return [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
 
 
-def chunk_documents(pages: Sequence[Document]) -> List[Document]:
+def chunk_documents(pages: Sequence[Document], owner: str = SHARED_OWNER) -> List[Document]:
     s = get_settings()
+    owner = safe_owner(owner)
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=s.chunk_size,
         chunk_overlap=s.chunk_overlap,
@@ -71,7 +122,11 @@ def chunk_documents(pages: Sequence[Document]) -> List[Document]:
             counters[source] = idx + 1
             meta = dict(page.metadata)
             meta["chunk_index"] = idx
-            meta["chunk_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{source}::{meta['page']}::{idx}"))
+            meta["owner_id"] = owner
+            # Shared chunk ids are unchanged from before owners existed; a personal one includes its owner, so
+            # two users' notes.pdf never share a point.
+            key = f"{source}::{meta['page']}::{idx}" if owner == SHARED_OWNER else f"{owner}::{source}::{meta['page']}::{idx}"
+            meta["chunk_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
             chunks.append(Document(page_content=piece, metadata=meta))
     return chunks
 
@@ -156,7 +211,7 @@ def _chunk_record(payload: Dict, point_id: str) -> Dict:
     return {"id": str(payload.get("chunk_id") or point_id), "text": payload.get("text", ""),
             "metadata": {"source": payload.get("source", "unknown"), "page": int(payload.get("page") or 0),
                          "chunk_index": int(payload.get("chunk_index") or 0),
-                         "chunk_id": str(payload.get("chunk_id") or point_id)}}
+                         "chunk_id": str(payload.get("chunk_id") or point_id), "owner_id": owner_of(payload)}}
 
 
 def remote_chunk_count() -> int:
@@ -182,7 +237,8 @@ def rebuild_bm25_from_qdrant() -> int:
                 chunks.extend(_chunk_record(p.payload or {}, str(p.id)) for p in points)
                 if offset is None:
                     break
-        chunks.sort(key=lambda c: (c["metadata"]["source"], c["metadata"]["page"], c["metadata"]["chunk_index"]))
+        chunks.sort(key=lambda c: (owner_of(c["metadata"]), c["metadata"]["source"], c["metadata"]["page"],
+                                   c["metadata"]["chunk_index"]))
         _save_bm25_store(chunks, generation)
         logger.info("Rebuilt the BM25 index from Qdrant: %d chunks", len(chunks))
         return len(chunks)
@@ -242,27 +298,41 @@ def _ensure_collection(dimension: int) -> None:
     if qdrant_is_remote():
         # A keyword index on `source` keeps project/attachment filters and per-document deletes fast on a server
         # (and is required when the cluster runs in strict mode). Creating it again is a no-op.
-        try:
-            client.create_payload_index(collection_name=name, field_name="source",
-                                        field_schema=models.PayloadSchemaType.KEYWORD, wait=True)
-        except Exception as exc:  # noqa: BLE001 - an existing index or an older server: filtering still works
-            logger.debug("Payload index on 'source' not created: %s", exc)
+        for field in ("source", "owner_id"):  # owner_id: every search is filtered by its owner scope
+            try:
+                client.create_payload_index(collection_name=name, field_name=field,
+                                            field_schema=models.PayloadSchemaType.KEYWORD, wait=True)
+            except Exception as exc:  # noqa: BLE001 - an existing index or an older server: filtering still works
+                logger.debug("Payload index on %r not created: %s", field, exc)
 
 
-def _delete_source(source: str) -> None:
+def owner_filter(owners: Sequence[str]):
+    """Qdrant condition "the point belongs to one of `owners`". A point with no owner_id (indexed before owners
+    existed) counts as shared."""
+    from qdrant_client import models
+
+    should = [models.FieldCondition(key="owner_id", match=models.MatchAny(any=list(owners)))]
+    if SHARED_OWNER in owners:
+        should.append(models.IsEmptyCondition(is_empty=models.PayloadField(key="owner_id")))
+    return models.Filter(should=should)
+
+
+def document_filter(source: str, owner: str):
+    """Qdrant filter for one document: this file name AND this owner (so a.pdf of user A never matches B's)."""
+    from qdrant_client import models
+
+    return models.Filter(must=[models.FieldCondition(key="source", match=models.MatchValue(value=source)),
+                               owner_filter([owner])])
+
+
+def _delete_source(source: str, owner: str = SHARED_OWNER) -> None:
     from qdrant_client import models
 
     client = get_qdrant_client()
     name = get_settings().collection_name
     if client.collection_exists(name):
-        client.delete(
-            collection_name=name,
-            points_selector=models.FilterSelector(
-                filter=models.Filter(
-                    must=[models.FieldCondition(key="source", match=models.MatchValue(value=source))]
-                )
-            ),
-        )
+        client.delete(collection_name=name,
+                      points_selector=models.FilterSelector(filter=document_filter(source, safe_owner(owner))))
 
 
 def reset_index() -> None:
@@ -280,15 +350,17 @@ def reset_index() -> None:
         logger.info("Index reset.")
 
 
-def index_documents(pages: Sequence[Document]) -> Dict:
-    """Chunk pages and upsert them into Qdrant + BM25. Re-indexing a source replaces it."""
+def index_documents(pages: Sequence[Document], owner: str = SHARED_OWNER) -> Dict:
+    """Chunk pages and upsert them into Qdrant + BM25 for `owner`. Re-indexing a source replaces that owner's
+    copy only."""
     from qdrant_client import models
 
+    owner = safe_owner(owner)
     if not pages:
-        return {"files": [], "pages": 0, "chunks": 0}
+        return {"files": [], "pages": 0, "chunks": 0, "owner": owner}
 
     with _index_lock:
-        chunks = chunk_documents(pages)
+        chunks = chunk_documents(pages, owner)
         sources = sorted({c.metadata["source"] for c in chunks})
         embedder = get_embedder()
         _ensure_collection(embedder.dimension)
@@ -296,7 +368,7 @@ def index_documents(pages: Sequence[Document]) -> Dict:
         name = get_settings().collection_name
 
         for src in sources:
-            _delete_source(src)
+            _delete_source(src, owner)
 
         batch = 64
         for start in range(0, len(chunks), batch):
@@ -312,6 +384,7 @@ def index_documents(pages: Sequence[Document]) -> Dict:
                         "page": int(c.metadata["page"]),
                         "chunk_index": int(c.metadata["chunk_index"]),
                         "chunk_id": c.metadata["chunk_id"],
+                        "owner_id": owner,
                     },
                 )
                 for c, vec in zip(part, vectors)
@@ -323,7 +396,8 @@ def index_documents(pages: Sequence[Document]) -> Dict:
             rebuild_bm25_from_qdrant()  # Qdrant holds every replica's documents: it is the truth
         else:
             store = _read_bm25_file()
-            kept = [c for c in store.get("chunks", []) if c["metadata"]["source"] not in sources]
+            kept = [c for c in store.get("chunks", [])
+                    if not (c["metadata"]["source"] in sources and owner_of(c["metadata"]) == owner)]
             kept.extend(
                 {
                     "id": c.metadata["chunk_id"],
@@ -333,46 +407,158 @@ def index_documents(pages: Sequence[Document]) -> Dict:
                         "page": int(c.metadata["page"]),
                         "chunk_index": int(c.metadata["chunk_index"]),
                         "chunk_id": c.metadata["chunk_id"],
+                        "owner_id": owner,
                     },
                 }
                 for c in chunks
             )
             _save_bm25_store(kept)
 
-    summary = {"files": sources, "pages": len(pages), "chunks": len(chunks)}
-    logger.info("Indexed %s", summary)
+    summary = {"files": sources, "pages": len(pages), "chunks": len(chunks), "owner": owner}
+    logger.info("Indexed %s", {**summary, "owner": "shared" if owner == SHARED_OWNER else "a user"})
     return summary
 
 
-def index_files(paths: Iterable[Path]) -> Dict:
-    """Index PDFs, then copy them to object storage (if configured) so they survive a reboot."""
+def index_files(paths: Iterable[Path], owner: str = SHARED_OWNER) -> Dict:
+    """Index PDFs for `owner`, then copy them to object storage (if configured) so they survive a reboot."""
+    owner = safe_owner(owner)
     paths = [Path(p) for p in paths]
-    summary = index_documents(load_pdfs(paths))
+    summary = index_documents(load_pdfs(paths), owner)
     if summary.get("chunks"):
-        summary["storage"] = object_store.upload_files(p for p in paths if p.name in summary["files"])
+        summary["storage"] = object_store.upload_files((p for p in paths if p.name in summary["files"]), owner)
+    return summary
+
+
+def _index_folder(directory: Path, owner: str) -> Dict:
+    """Index one owner's folder, skipping documents deleted while the bucket was down."""
+    deleted = set(object_store.pending_deletes(owner)) if object_store.configured() else set()
+    pages = [p for p in load_directory(directory) if p.metadata.get("source") not in deleted] \
+        if directory.is_dir() else []
+    summary = index_documents(pages, owner)
+    if summary.get("chunks"):
+        summary["storage"] = object_store.upload_files(
+            (p for p in sorted(directory.glob("*.pdf")) if p.name not in deleted), owner)
     return summary
 
 
 def index_directory(directory: Path | None = None) -> Dict:
-    """Index every PDF in the folder. With object storage, PDFs missing here are restored first, and local PDFs
-    not yet in the bucket are copied up afterwards."""
-    directory = Path(directory or get_settings().raw_pdf_dir)
-    restored = object_store.restore_missing(directory)
-    summary = index_documents(load_directory(directory))
+    """Index PDFs from disk. With object storage, PDFs missing here are restored first, and local PDFs not yet in
+    the bucket are copied up afterwards. A deleted document still waiting for its stored copy to be removed
+    (`object_store.pending_deletes`) is skipped, so it never comes back.
+
+    With `directory`: that folder only, as shared documents (the API's /ingest, the CLI's --dir). Without: the
+    shared folder plus every user's personal folder, each indexed under its own owner (a fresh disk after a reboot
+    gets every personal Knowledge Base back)."""
+    if directory is not None:
+        directory = Path(directory)
+        restored = object_store.restore_missing(directory)
+        summary = _index_folder(directory, SHARED_OWNER)
+        summary["restored"] = restored.get("restored", [])
+        return summary
+    s = get_settings()
+    restored = object_store.restore_all(s.raw_pdf_dir, s.user_pdf_dir)
+    summary = _index_folder(s.raw_pdf_dir, SHARED_OWNER)
+    users = sorted(p for p in s.user_pdf_dir.iterdir() if p.is_dir() and _OWNER_RE.match(p.name)) \
+        if s.user_pdf_dir.is_dir() else []
+    personal = {"owners": 0, "files": 0, "chunks": 0}
+    for folder in users:
+        part = _index_folder(folder, folder.name)
+        if part.get("chunks"):
+            personal["owners"] += 1
+            personal["files"] += len(part["files"])
+            personal["chunks"] += part["chunks"]
+            if (part.get("storage") or {}).get("error") and not (summary.get("storage") or {}).get("error"):
+                summary["storage"] = part["storage"]
     summary["restored"] = restored.get("restored", [])
-    if summary.get("chunks"):
-        summary["storage"] = object_store.upload_files(sorted(directory.glob("*.pdf")))
+    summary["personal"] = personal
+    summary["chunks"] = summary.get("chunks", 0) + personal["chunks"]
     return summary
 
 
-def index_stats() -> Dict:
-    """Number of indexed chunks, the indexed sources, and the index version."""
+def _source_chunk_count(source: str, owner: str) -> int:
+    if qdrant_is_remote():
+        client = get_qdrant_client()
+        name = get_settings().collection_name
+        if not client.collection_exists(name):
+            return 0
+        return int(client.count(collection_name=name, count_filter=document_filter(source, owner), exact=True).count)
+    return sum(1 for c in _read_bm25_file().get("chunks", [])
+               if c["metadata"]["source"] == source and owner_of(c["metadata"]) == owner)
+
+
+def delete_document(source: str, owner: str = SHARED_OWNER, directory: Path | None = None) -> Dict:
+    """Delete one indexed document of one owner from every layer (another owner's file with the same name is
+    never touched). Who may delete what is decided by the caller (ui/satya_ui.py: delete_document). Returns an
+    honest per-layer report:
+
+        {"source", "owner", "chunks" (removed), "index": "deleted",
+         "file": "deleted" | "missing" | "<error>",
+         "storage": "deleted" | "not configured" | "pending" (bucket down: marked so it is never restored)
+                    | "<error>",
+         "errors": [what failed, for the UI]}
+
+    The index goes first: if Qdrant can't be changed (locked, unreachable) this raises and nothing else is
+    touched, so the document stays whole. The file and the bucket copy are removed after that, and a failure
+    there is reported, not raised (the document is already out of search)."""
+    name = Path(str(source or "")).name
+    if not name or name != source or name in (".", ".."):
+        raise ValueError("Not a document name.")
+    owner = safe_owner(owner)
+    report: Dict = {"source": name, "owner": owner, "chunks": 0, "index": "", "file": "", "storage": "",
+                    "errors": []}
+
+    with _index_lock:
+        report["chunks"] = _source_chunk_count(name, owner)
+        _delete_source(name, owner)  # Qdrant points of this file name AND this owner
+        if qdrant_is_remote():
+            _write_generation()  # every other replica rebuilds its BM25 cache without it
+            rebuild_bm25_from_qdrant()
+        else:
+            store = _read_bm25_file()
+            _save_bm25_store([c for c in store.get("chunks", [])
+                              if not (c["metadata"]["source"] == name and owner_of(c["metadata"]) == owner)])
+        report["index"] = "deleted"
+
+    path = Path(directory or doc_dir(owner)) / name
+    try:
+        if path.exists():
+            path.unlink()
+            report["file"] = "deleted"
+        else:
+            report["file"] = "missing"
+    except OSError as exc:
+        report["file"] = f"{type(exc).__name__}: {exc}"
+        report["errors"].append(f"the PDF file could not be removed ({type(exc).__name__})")
+
+    if not object_store.configured():
+        report["storage"] = "not configured"
+    else:
+        try:
+            object_store.delete_files([name], owner)
+            object_store.clear_pending([name], owner)
+            report["storage"] = "deleted"
+        except (object_store.StorageError, ValueError, OSError) as exc:
+            if object_store.mark_pending_delete([name], owner):
+                report["storage"] = "pending"
+                report["errors"].append("the backup copy could not be removed now (it is marked deleted and "
+                                        "will never be restored; the delete is retried later)")
+            else:
+                report["storage"] = str(exc)
+                report["errors"].append("the backup copy could not be removed and could not be marked deleted, "
+                                        "so it may come back after a server restart")
+    logger.info("Deleted a %s document: %s", "shared" if owner == SHARED_OWNER else "personal",
+                {k: v for k, v in report.items() if k not in ("errors", "owner")})
+    return report
+
+
+def index_stats(owner: Optional[str] = None) -> Dict:
+    """Chunks, sources and fingerprint of what `owner` may read (default: the shared documents only)."""
     store = load_bm25_store()
-    chunks = store.get("chunks", [])
+    chunks = chunks_in_scope(store.get("chunks", []), owner_scope(owner))
     sources: Dict[str, int] = {}
     for c in chunks:
         sources[c["metadata"]["source"]] = sources.get(c["metadata"]["source"], 0) + 1
-    return {"chunks": len(chunks), "sources": sources, "version": store.get("version")}
+    return {"chunks": len(chunks), "sources": sources, "version": index_version(chunks)}
 
 
 def main() -> None:

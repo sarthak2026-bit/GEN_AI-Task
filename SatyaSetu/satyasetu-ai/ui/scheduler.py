@@ -73,6 +73,9 @@ def run_automation(user_id: Optional[str], automation: Dict[str, Any], *, lib: O
     project = lib.projects.get(automation.get("project_id"))
     teammate = lib.teammates.get(automation.get("teammate_id"))
     prompt = automation["prompt"]
+    # The automation's owner searches their own personal Knowledge Base (plus the shared documents); a guest
+    # automation, only the shared ones.
+    kb_owner = None if accounts.is_guest({"id": user_id or ""}) or not user_id else user_id
     started = time.perf_counter()
     message_id = library.new_id()
     try:
@@ -83,13 +86,14 @@ def run_automation(user_id: Optional[str], automation: Dict[str, Any], *, lib: O
                 prompt, mode=automation.get("search_mode", "quick"),
                 space_instructions=chat_engine.personalization(profile, project),
                 source_filter=(project or {}).get("sources") or None, model=automation.get("model"),
+                kb_owner=kb_owner,
             )
             answer = {"id": message_id, "role": "assistant", "kind": "search", "content": result["answer"],
                       "result": result, "steps": [], "seconds": result["latency_ms"] / 1000}
             usage = result.get("usage", {})
         else:
             plugins = (teammate or {}).get("plugins") or profile.get("plugins") or {}
-            docs = chat_engine.gather_sources(prompt, plugins, (project or {}).get("sources"))
+            docs = chat_engine.gather_sources(prompt, plugins, (project or {}).get("sources"), owner=kb_owner)
             usage: Dict[str, int] = {}
             messages = chat_engine.build_messages(
                 [], prompt, instructions=chat_engine.personalization(profile, project, teammate), docs=docs)

@@ -33,6 +33,7 @@ from src.agents import prompts as P
 from src.agents.state import AgentState
 from src.config import (TASK_LONG, TASK_RAG, TASK_TRANSLATE, drain_route_notes, get_llm, get_settings,
                         record_usage)
+from src.ingestion.indexer import owner_scope
 from src.retrieval.hybrid_retriever import get_retriever
 
 logger = logging.getLogger("satyasetu.agents")
@@ -364,10 +365,42 @@ def contextualize(state: AgentState) -> Dict[str, Any]:
     }
 
 
+def kb_enabled(state: AgentState) -> bool:
+    return state.get("use_kb", True) is not False
+
+
+def web_enabled(state: AgentState) -> bool:
+    return state.get("use_web", True) is not False
+
+
+def kb_only(state: AgentState) -> bool:
+    """Strict "Knowledge Base only": KB on, web off. No web call and no General AI answer."""
+    return kb_enabled(state) and not web_enabled(state)
+
+
+def forced_route(state: AgentState) -> Optional[str]:
+    """The route the user's toggles leave no choice about (None = both on, or web only: the router decides)."""
+    if kb_only(state):
+        return "vectorstore"
+    if not kb_enabled(state) and not web_enabled(state):
+        return "direct_answer"
+    return None
+
+
 def route_question(state: AgentState) -> Dict[str, Any]:
     t0 = time.perf_counter()
     question = _question(state)
     has_documents = bool(state.get("source_filter"))
+    forced = forced_route(state)
+    if forced:  # no router call: the toggles decide
+        why = ("Knowledge base only (web search off): searching your documents only" if forced == "vectorstore"
+               else "Knowledge base and web search both off: answering with General AI")
+        return {
+            "route": forced,
+            "rewritten_question": question,
+            "trace": [_trace("router", f"Routed to '{forced}'", t0, reasoning=why, mode=state.get("mode", "quick"),
+                             use_kb=kb_enabled(state), use_web=web_enabled(state))],
+        }
     try:
         parsed, raw = call_llm_json(
             P.ROUTER_SYSTEM, P.ROUTER_USER.format(question=question, attached="yes" if has_documents else "no"),
@@ -381,6 +414,9 @@ def route_question(state: AgentState) -> Dict[str, Any]:
     except Exception as exc:
         route = heuristic_route(question, has_documents)
         reasoning = f"Router error ({exc.__class__.__name__}: {exc}); keyword router picked '{route}'."
+    if route == "vectorstore" and not kb_enabled(state):  # web only: the knowledge base is off
+        route = "web_search"
+        reasoning = f"{reasoning} Knowledge base is off, so searching the web instead.".strip()
     return {
         "route": route,
         "rewritten_question": question,
@@ -413,8 +449,12 @@ def retrieve(state: AgentState) -> Dict[str, Any]:
     sub_queries = state.get("sub_queries") or []
     sources = state.get("source_filter") or []
     final_k = EVIDENCE_PER_MODE.get(state.get("mode", "quick"))
+    if not kb_enabled(state):  # hard block: the Knowledge base toggle is off
+        return {"documents": [], "trace": [_trace("retrieve", "Knowledge base is off: no retrieval", t0, query=query)]}
     try:
-        docs = get_retriever().retrieve(query, final_k=final_k, sub_queries=sub_queries, sources=sources)
+        # Only the asker's own documents plus the shared ones (no owner = shared only).
+        docs = get_retriever().retrieve(query, final_k=final_k, sub_queries=sub_queries, sources=sources,
+                                        owners=owner_scope(state.get("kb_owner") or None))
         searches = len(sub_queries) or 1
         msg = f"Hybrid search over {searches} quer{'y' if searches == 1 else 'ies'} -> top-{len(docs)} after cross-encoder rerank"
         details = {
@@ -502,12 +542,15 @@ def web_search(state: AgentState) -> Dict[str, Any]:
     t0 = time.perf_counter()
     query = _question(state)
     docs: List[Dict[str, Any]] = []
-    try:
-        docs = _web_documents(query)
-        msg = f"Web search returned {len(docs)} result(s)"
-    except Exception as exc:
-        msg = f"Web search failed: {exc.__class__.__name__}: {exc}"
-        logger.warning(msg)
+    if not web_enabled(state):  # hard block: the Web search toggle is off (routing never comes here then)
+        msg = "Web search is off: no web call"
+    else:
+        try:
+            docs = _web_documents(query)
+            msg = f"Web search returned {len(docs)} result(s)"
+        except Exception as exc:
+            msg = f"Web search failed: {exc.__class__.__name__}: {exc}"
+            logger.warning(msg)
     update: Dict[str, Any] = {"documents": docs, "web_searched": bool(docs)}
     if not docs:
         update["general_reason"] = "web_unavailable"
@@ -522,12 +565,15 @@ def web_augment(state: AgentState) -> Dict[str, Any]:
     t0 = time.perf_counter()
     internal = state.get("documents", [])
     web: List[Dict[str, Any]] = []
-    try:
-        web = _web_documents(_question(state), start_index=len(internal))
-        msg = f"Added {len(web)} web source(s) to {len(internal)} internal passage(s)"
-    except Exception as exc:
-        msg = f"Web augmentation skipped: {exc.__class__.__name__}: {exc}"
-        logger.warning(msg)
+    if not web_enabled(state):  # Knowledge Base only: Deep Research stays inside the documents
+        msg = f"Web search is off: kept {len(internal)} internal passage(s), no web call"
+    else:
+        try:
+            web = _web_documents(_question(state), start_index=len(internal))
+            msg = f"Added {len(web)} web source(s) to {len(internal)} internal passage(s)"
+        except Exception as exc:
+            msg = f"Web augmentation skipped: {exc.__class__.__name__}: {exc}"
+            logger.warning(msg)
     return {
         "documents": internal + web,
         "web_searched": bool(web),
@@ -687,6 +733,8 @@ def direct_answer(state: AgentState) -> Dict[str, Any]:
     Reached when the router picks it (general knowledge, coding, writing, career, chat), and as the no-dead-end
     path when the documents don't cover a question, the web is unavailable or an answer could not be verified.
     Then a one-line notice comes first. Never labelled as grounded, and never cached."""
+    if kb_only(state):  # strict Knowledge Base only: never a General AI answer (routing never comes here then)
+        return kb_not_found(state)
     t0 = time.perf_counter()
     reason = general_reason(state)
     task = general_task(state["question"], state.get("mode", "quick"))
@@ -722,6 +770,39 @@ def direct_answer(state: AgentState) -> Dict[str, Any]:
     }
 
 
+def kb_not_found(state: AgentState) -> Dict[str, Any]:
+    """Strict "Knowledge Base only" (KB on, web off) with nothing verified: an honest fixed reply, no LLM call.
+
+    Reached when retrieval retries found no relevant passage, or no answer could be verified against the passages
+    that were found. Never labelled Verified grounded or Web Search, never cached, and shows no sources."""
+    t0 = time.perf_counter()
+    has_docs = bool(state.get("documents"))
+    generation = state.get("generation") or ""
+    if has_docs and generation == P.FALLBACK_ANSWER:
+        # Relevant passages were found but the writer model failed (quota / outage): saying "not in your
+        # Knowledge Base" would be untrue, so say the models are busy.
+        reason, answer, kind = "models_busy", P.MODELS_BUSY_ANSWER, "unverified"
+        msg = "Relevant passages found, but the answer writer failed (web search and General AI are off)"
+    elif has_docs and generation:
+        reason, answer, kind = "kb_unverified", P.KB_ONLY_UNVERIFIED_ANSWER, "kb_miss"
+        msg = "No answer could be verified against your Knowledge Base (web search and General AI are off)"
+    else:
+        reason, answer, kind = "kb_gap", P.KB_ONLY_MISS_ANSWER, "kb_miss"
+        msg = "Not found in your Knowledge Base (web search and General AI are off)"
+    return {
+        "generation": answer,
+        "citations": [],
+        "documents": [],
+        "related_questions": [],
+        "is_grounded": False,
+        "answer_relevant": False,
+        "web_searched": False,
+        "answer_type": kind,
+        "general_reason": "",
+        "trace": [_trace("kb_not_found", msg, t0, reason=reason)],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Conditional-edge functions
 # ---------------------------------------------------------------------------
@@ -742,6 +823,8 @@ def decide_after_grading(state: AgentState) -> str:
         return "web_augment" if state.get("mode") == "deep" else "generate"
     if state.get("retry_count", 0) < get_settings().max_retries:
         return "rewrite_query"
+    if kb_only(state):
+        return "kb_not_found"  # Knowledge Base only: an honest "not found", never General AI or the web
     return "direct_answer"  # the documents don't cover it: General AI guidance with a one-line notice
 
 
@@ -750,5 +833,9 @@ def decide_after_web_search(state: AgentState) -> str:
 
 
 def decide_after_hallucination(state: AgentState) -> str:
-    """end -> related questions, regenerate -> generate (strict), fallback -> General AI with a notice."""
-    return state.get("hallucination_decision") or "fallback"
+    """end -> related questions, regenerate -> generate (strict), fallback -> General AI with a notice
+    (kb_not_found in Knowledge Base only mode)."""
+    decision = state.get("hallucination_decision") or "fallback"
+    if decision == "fallback" and kb_only(state):
+        return "kb_not_found"
+    return decision

@@ -75,6 +75,7 @@ NODES: Dict[str, tuple[str, str]] = {
     "related": ("Follow-up suggester", ":material/lightbulb:"),
     "fallback": ("Safe fallback", ":material/block:"),  # only in sessions saved before General AI hand-offs
     "direct_answer": ("General AI", ":material/auto_awesome:"),
+    "kb_not_found": ("Knowledge base only", ":material/search_off:"),
 }
 
 ROUTES = {
@@ -94,6 +95,9 @@ ANSWER_BADGES: Dict[str, tuple[str, str, str, str]] = {
                 "so it has no citations."),
     "unverified": ("Not verified", ":material/gpp_maybe:", "orange",
                    "This answer could not be verified against its sources."),
+    "kb_miss": ("Not in your Knowledge Base", ":material/search_off:", "gray",
+                "Knowledge base only mode (web search off): nothing in your documents could be verified for this "
+                "question, so no General AI or web answer was given."),
 }
 
 # general_reason -> small extra badge explaining why General AI answered
@@ -119,6 +123,7 @@ RUNNING_LABELS = {
     "related": "Suggesting follow-up questions",
     "fallback": "Preparing a safe response",
     "direct_answer": "Writing a General AI answer",
+    "kb_not_found": "Checking your Knowledge Base",
 }
 
 SUGGESTIONS = {
@@ -191,7 +196,9 @@ def llm_ready() -> bool:
 # Knowledge base data
 # ---------------------------------------------------------------------------
 
-def _bm25_mtime() -> float:
+def _bm25_mtime() -> str:
+    """The keyword index file's version stamp (nanosecond mtime + size; "" when there is none): the cache key of
+    every Knowledge base frame, so a re-index shows at once on every page and replica."""
     from src.config import get_settings, qdrant_is_remote
 
     if qdrant_is_remote():  # pick up documents another replica indexed (throttled, never blocks on indexing)
@@ -199,29 +206,66 @@ def _bm25_mtime() -> float:
 
         sync_bm25_with_qdrant()
     path = get_settings().bm25_path
-    return path.stat().st_mtime if path.exists() else 0.0
+    try:
+        info = path.stat()
+    except OSError:
+        return ""
+    return f"{info.st_mtime_ns}:{info.st_size}"
 
 
-@st.cache_data(show_spinner=False, max_entries=4)
-def _chunks_frame(_mtime: float) -> pd.DataFrame:
+@st.cache_resource(show_spinner=False, max_entries=1)
+def _index_chunks(mtime: str) -> tuple:
+    """The keyword index's chunks, read from disk once per index version (not once per page run). Server memory
+    only, like the retriever's own copy: never returned to a page as it is. Treat as read-only."""
     from src.ingestion.indexer import load_bm25_store
+
+    return tuple(load_bm25_store().get("chunks", []))
+
+
+@st.cache_data(show_spinner=False, max_entries=256, ttl=3600)
+def _chunks_frame(mtime: str, scope: tuple) -> pd.DataFrame:
+    """The chunks of ONE owner scope (one user's own documents plus the shared ones), cached per scope and index
+    version. A cache entry never holds another user's chunks, so nothing private can be served across users.
+    `mtime` is a real cache key (no leading underscore: Streamlit does not hash `_` parameters)."""
+    from src.ingestion.indexer import chunks_in_scope, owner_of
 
     rows = [
         {
             "source": c["metadata"]["source"],
+            "owner": owner_of(c["metadata"]),
             "page": int(c["metadata"]["page"]),
             "chunk": int(c["metadata"]["chunk_index"]),
             "chars": len(c["text"]),
             "text": c["text"],
         }
-        for c in load_bm25_store().get("chunks", [])
+        for c in chunks_in_scope(_index_chunks(mtime), scope)
     ]
-    return pd.DataFrame(rows, columns=["source", "page", "chunk", "chars", "text"])
+    return pd.DataFrame(rows, columns=["source", "owner", "page", "chunk", "chars", "text"])
+
+
+def kb_owner() -> Optional[str]:
+    """Whose personal Knowledge Base this session reads and writes: the signed-in user's id; None for a guest
+    (guests read the shared documents only and never write)."""
+    return None if is_guest() else str(current_user()["id"])
+
+
+def kb_scope() -> tuple:
+    """The owners whose documents this session may read: its own plus the shared ones."""
+    from src.ingestion.indexer import owner_scope
+
+    return owner_scope(kb_owner())
+
+
+def index_chunk_count() -> int:
+    """How many chunks the whole index holds (every owner): only for whole-index checks (is it empty? the admin's
+    health count). A number, never names or text."""
+    return len(_index_chunks(_bm25_mtime()))
 
 
 def chunks_frame() -> pd.DataFrame:
-    """All indexed chunks (cached until the index file changes)."""
-    return _chunks_frame(_bm25_mtime())
+    """The chunks this session may read: its own personal documents plus the shared ones (cached per owner scope
+    until the index file changes). Another user's documents never appear here."""
+    return _chunks_frame(_bm25_mtime(), tuple(kb_scope()))
 
 
 def indexed_sources() -> List[str]:
@@ -230,23 +274,27 @@ def indexed_sources() -> List[str]:
 
 
 def documents_frame() -> pd.DataFrame:
-    from src.config import get_settings
+    """One row per document this session may read, with its owner and `shared` (read-only to non-admins)."""
+    from src.ingestion.indexer import SHARED_OWNER, doc_dir
 
     chunks = chunks_frame()
+    columns = ["document", "owner", "shared", "pages", "chunks", "avg_chars", "share", "size_kb"]
     if chunks.empty:
-        return pd.DataFrame(columns=["document", "pages", "chunks", "avg_chars", "share", "size_kb"])
+        return pd.DataFrame(columns=columns)
     docs = (
-        chunks.groupby("source")
+        chunks.groupby(["owner", "source"])
         .agg(pages=("page", "nunique"), chunks=("chunk", "count"), avg_chars=("chars", "mean"))
         .reset_index()
         .rename(columns={"source": "document"})
     )
+    docs["shared"] = docs["owner"] == SHARED_OWNER
     docs["share"] = docs["chunks"] / docs["chunks"].sum()
-    pdf_dir = get_settings().raw_pdf_dir
-    docs["size_kb"] = [
-        round((pdf_dir / d).stat().st_size / 1024, 1) if (pdf_dir / d).exists() else None for d in docs["document"]
-    ]
-    return docs.sort_values("chunks", ascending=False)
+    sizes = []
+    for owner, name in zip(docs["owner"], docs["document"]):
+        path = doc_dir(owner) / name
+        sizes.append(round(path.stat().st_size / 1024, 1) if path.exists() else None)
+    docs["size_kb"] = sizes
+    return docs.sort_values(["shared", "chunks"], ascending=[True, False])[columns]
 
 
 def load_generator():
@@ -272,14 +320,48 @@ def warm_models() -> bool:
     return True
 
 
-def save_and_index_pdfs(files: List[Any]) -> List[str]:
-    """Save uploaded PDFs to the corpus folder and index them. Returns the indexed file names."""
-    if is_guest():
-        raise PermissionError("Guests cannot add documents to the shared knowledge base.")
-    from src.config import get_settings
-    from src.ingestion.indexer import index_files
+def can_edit_knowledge_base() -> bool:
+    """Adding documents: every signed-in account (members and admins) has its own personal Knowledge Base;
+    guests only read the shared documents (and never write anything)."""
+    return not is_guest()
 
-    folder = get_settings().raw_pdf_dir
+
+def can_delete_document(owner: str) -> bool:
+    """A signed-in user may delete only their own documents; an admin may also delete shared ones. Guests none,
+    and nobody may delete another user's personal document."""
+    from src.ingestion.indexer import SHARED_OWNER
+
+    if is_guest():
+        return False
+    if owner == SHARED_OWNER:
+        return is_admin()
+    return owner == kb_owner()
+
+
+def delete_document(source: str, owner: Optional[str] = None) -> Dict[str, Any]:
+    """Delete one document of one owner everywhere (src.ingestion.indexer.delete_document). Default owner: this
+    user's personal Knowledge Base. Refused unless `can_delete_document(owner)`."""
+    from src.ingestion.indexer import delete_document as delete
+
+    owner = owner or kb_owner()
+    if not owner or not can_delete_document(owner):
+        if is_guest():
+            raise PermissionError("Guests cannot delete documents. Sign in to create your personal Knowledge Base.")
+        raise PermissionError("You can delete only your own documents (shared documents: admins only).")
+    report = delete(source, owner)
+    st.cache_data.clear()  # the documents and chunks tables are read again on the next run
+    return report
+
+
+def save_and_index_pdfs(files: List[Any]) -> List[str]:
+    """Save uploaded PDFs to this user's personal folder and index them into their personal Knowledge Base.
+    Returns the indexed file names. Guests are refused (they never write)."""
+    if is_guest():
+        raise PermissionError("Guests cannot add documents. Sign in to create your personal Knowledge Base.")
+    from src.ingestion.indexer import doc_dir, index_files
+
+    owner = kb_owner()
+    folder = doc_dir(owner)
     folder.mkdir(parents=True, exist_ok=True)
     saved: List[Path] = []
     for upload in files:
@@ -290,7 +372,8 @@ def save_and_index_pdfs(files: List[Any]) -> List[str]:
         target = folder / name
         target.write_bytes(data)
         saved.append(target)
-    summary = index_files(saved)
+    summary = index_files(saved, owner)
+    st.cache_data.clear()
     if not summary.get("chunks"):
         raise ValueError("No extractable text found. Are the PDFs scanned images?")
     return [p.name for p in saved]
@@ -702,6 +785,10 @@ def make_step(node: str, trace: List[Dict[str, Any]], state: Dict[str, Any]) -> 
     elif node == "fallback":
         label = "Withheld the answer: not enough verified evidence"
         status = "error"
+    elif node == "kb_not_found":
+        label = ("Relevant passages found, but the answer writer was busy" if details.get("reason") == "models_busy"
+                 else "Not found in your Knowledge Base (web search and General AI off)")
+        status = "error"
     elif node == "direct_answer":
         label = {
             "kb_gap": "Not in your documents: answered with General AI guidance",
@@ -749,8 +836,9 @@ def next_node(node: str, state: Dict[str, Any]) -> Optional[str]:
         return N.decide_after_web_search(state)  # type: ignore[arg-type]
     if node == "hallucination_check":
         decision = N.decide_after_hallucination(state)  # type: ignore[arg-type]
-        return {"end": "related", "regenerate": "generate", "fallback": "direct_answer"}.get(decision)
-    return None  # related, direct_answer -> END
+        return {"end": "related", "regenerate": "generate", "fallback": "direct_answer",
+                "kb_not_found": "kb_not_found"}.get(decision)
+    return None  # related, direct_answer, kb_not_found -> END
 
 
 def _web_results(results: List[str], fallback: str) -> None:
@@ -843,8 +931,13 @@ def run_pipeline(
     space_instructions: str = "",
     source_filter: Optional[List[str]] = None,
     model: Optional[str] = None,
+    use_kb: bool = True,
+    use_web: bool = True,
+    kb_owner: Optional[str] = None,
 ) -> tuple[Dict[str, Any], List[Dict[str, Any]], float]:
-    """Run the LangGraph pipeline, drawing each agent step as it completes."""
+    """Run the LangGraph pipeline, drawing each agent step as it completes.
+
+    `use_kb` / `use_web` are the Knowledge base and Web search toggles (src/graph.py)."""
     from src.graph import stream_query
 
     started = time.monotonic()
@@ -855,7 +948,8 @@ def run_pipeline(
     run_key = new_id()
     try:
         for event in stream_query(question, mode=mode, chat_history=history, space_instructions=space_instructions,
-                                  source_filter=source_filter, model=model):
+                                  source_filter=source_filter, model=model, use_kb=use_kb, use_web=use_web,
+                                  kb_owner=kb_owner):
             if event["node"] == "__final__":
                 result = event["result"]
                 continue
