@@ -14,6 +14,11 @@ Ladder (`next_level`): score >= 7.5 -> level up (+1, max 5); 4.5-7.4 -> hold and
 < 4.5 -> level down (-1, min 1). It always opens at level 1-2. The Experience section is skipped when the resume
 lists no internship or job (never invented).
 
+Custom plan (`InterviewConfig.section_counts`, "Custom counts per section"): exactly the chosen number of questions
+per section, in the order Skills → Projects → Experience → Technical → HR & Behavioral, sections with 0 skipped, no
+Warm-up; `total` is their sum, so the interview finishes after the last one (`custom_plan`, `normalize_counts`,
+`progress` for the HUD). The ladder runs across the section boundaries unchanged.
+
 Models: questions go through the free router (`get_llm`, streaming, with automatic fallback): the standard chain in
 English, the translation / regional chain for the other six languages. Scoring and the closing feedback use the fast
 JSON chain. If the evaluator is unavailable or returns bad JSON, a transparent heuristic scores the answer (marked
@@ -30,8 +35,9 @@ import re
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from src.agents import prompts as P
-from src.ai_interviewer.schema import (EXPERIENCE, HOLD_AT, HR, LEVEL_GUIDE, LEVEL_UP_AT, MAX_LEVEL, MIN_LEVEL,
-                                       PROJECTS, SKILLS, TECHNICAL, WARM_UP, InterviewConfig, Session, Turn)
+from src.ai_interviewer.schema import (CUSTOM_SECTIONS, EXPERIENCE, HOLD_AT, HR, LEVEL_GUIDE, LEVEL_UP_AT,
+                                       MAX_LEVEL, MAX_SECTION_COUNT, MIN_LEVEL, PROJECTS, SHORT_LABELS, SKILLS,
+                                       TECHNICAL, WARM_UP, InterviewConfig, Session, Turn)
 
 logger = logging.getLogger("satyasetu.interviewer")
 
@@ -91,8 +97,50 @@ def _sections(config: InterviewConfig) -> List[str]:
     return wanted
 
 
+class PlanError(ValueError):
+    """A custom plan with no question at all."""
+
+
+def normalize_counts(counts: Dict[str, Any], has_experience: bool = True) -> Dict[str, int]:
+    """Exact questions per section for "Custom counts per section": every CUSTOM_SECTIONS key, each 0 (skipped) or
+    1-MAX_SECTION_COUNT, unknown keys dropped. Experience is always 0 when the resume lists no internship or job,
+    whatever was ticked before (never invented)."""
+    out: Dict[str, int] = {}
+    for section in CUSTOM_SECTIONS:
+        try:
+            n = int((counts or {}).get(section) or 0)
+        except (TypeError, ValueError):
+            n = 0
+        out[section] = max(0, min(MAX_SECTION_COUNT, n))
+    if not has_experience:
+        out[EXPERIENCE] = 0
+    return out
+
+
+def custom_plan(counts: Dict[str, Any], has_experience: bool = True) -> List[str]:
+    """The section of every question of a custom plan, in interview order (Skills → Projects → Experience →
+    Technical → HR & Behavioral), sections with 0 skipped. Raises PlanError when the total is 0."""
+    counts = normalize_counts(counts, has_experience)
+    plan = [s for s in CUSTOM_SECTIONS for _ in range(counts[s])]
+    if not plan:
+        raise PlanError("Pick at least one section with 1 or more questions.")
+    return plan
+
+
+def plan_summary(counts: Dict[str, Any], has_experience: bool = True) -> str:
+    """'Total: 11 questions — Skills 2 · Projects 4 · Technical 3 · HR 2' (sections with 0 left out)."""
+    counts = normalize_counts(counts, has_experience)
+    total = sum(counts.values())
+    parts = " · ".join(f"{SHORT_LABELS[s]} {n}" for s, n in counts.items() if n)
+    noun = "question" if total == 1 else "questions"
+    return f"Total: {total} {noun}" + (f" — {parts}" if parts else "")
+
+
 def build_plan(config: InterviewConfig) -> List[str]:
-    """The section of every question, in order. Open-ended interviews get a first block and grow on demand."""
+    """The section of every question, in order. Open-ended interviews get a first block and grow on demand; a custom
+    plan asks exactly the chosen number per section."""
+    if config.custom:
+        return custom_plan(config.section_counts, config.has_experience)
     sections = _sections(config)
     if config.total is None:
         return _open_block(sections, 0)
@@ -132,11 +180,33 @@ def _open_block(sections: Sequence[str], done: int) -> List[str]:
 
 
 def new_session(config: InterviewConfig, name: str = "") -> Session:
+    """A fresh interview. A custom plan is normalized first and fixes the length: `total` = its sum (PlanError for 0)."""
+    if config.custom:
+        config.section_counts = normalize_counts(config.section_counts, config.has_experience)
+        config.total = sum(config.section_counts.values())
     return Session(config=config, plan=build_plan(config), level=start_level(config.candidate_level), name=name)
 
 
 def total_questions(session: Session) -> Optional[int]:
     return session.config.total
+
+
+def progress(session: Session) -> Dict[str, Any]:
+    """Where the interview is, for the HUD: the section of the current (or last) question, its place in that
+    section's block, the overall number and the total ({"section": None, ...} before the first question).
+
+        {"section": "Projects", "section_pos": 2, "section_total": 4, "number": 4, "total": 11}
+
+    `section_total` is None in an open-ended interview (its plan grows)."""
+    turn = session.current or (session.turns[-1] if session.turns else None)
+    if turn is None:
+        return {"section": None, "section_pos": 0, "section_total": None, "number": 1, "total": session.config.total}
+    i = turn.index - 1
+    planned = session.plan[: i + 1]
+    fixed = session.config.total is not None
+    return {"section": turn.section, "section_pos": sum(s == turn.section for s in planned) if fixed else None,
+            "section_total": session.plan.count(turn.section) if fixed else None,
+            "number": turn.index, "total": session.config.total}
 
 
 def is_complete(session: Session) -> bool:
@@ -499,6 +569,15 @@ def final_feedback(session: Session, card: Dict[str, Any]) -> Dict[str, Any]:
     summary = " ".join(str(parsed.get("summary") or "").split())[:900] or base["summary"]
     return {"summary": summary, "strengths": three("strengths"), "improvements": three("improvements"),
             "estimated": False}
+
+
+def practice_config(session: Session) -> Optional[InterviewConfig]:
+    """"Practice weak section again": the same resume, role, language and voice, 5 questions on the weakest section
+    (a custom plan is not carried over). None when nothing was answered."""
+    weak = weakest_section(session)
+    if not weak:
+        return None
+    return InterviewConfig(**{**session.config.to_dict(), "focus": [weak], "total": 5, "section_counts": {}})
 
 
 def weakest_section(session: Session) -> Optional[str]:

@@ -2,9 +2,11 @@
 
 Three stages (st.session_state["ai_stage"]):
   * setup  - the wizard: resume (upload / "Use My ResumeGrill Resume" / paste; redacted before any call), language
-             and voice (VaaniSetu's 7 languages and voices), candidate level, role + optional JD, focus, length and
-             the optional browser-only camera monitor (off by default).
-  * live   - the HUD (section, difficulty Level X/5, question N / total, camera, End Interview & Evaluate), each
+             and voice (VaaniSetu's 7 languages and voices), candidate level, role + optional JD, focus, length (or
+             "Custom counts per section": a checkbox and a 1-15 stepper per section, Experience locked at 0 without
+             any, a live total) and the optional browser-only camera monitor (off by default).
+  * live   - the HUD (section, difficulty Level X/5, question N / total, camera, End Interview & Evaluate; a custom
+             plan shows "Projects (2/4)", "Overall 4/11", "Level 3/5"), each
              question streamed token by token and spoken by a free voice with the same text underneath, answers by
              microphone (Whisper with the quiet-mic boost) or typing, Skip and Repeat (voice). Every answer is scored
              silently and moves the difficulty ladder (src/ai_interviewer/engine.py).
@@ -28,8 +30,9 @@ import satya_ui as ui
 import voice_engine as ve
 from interview_camera import camera_monitor
 from src.ai_interviewer import engine, metrics, report_pdf
-from src.ai_interviewer.schema import (CANDIDATE_LEVELS, FULL_INTERVIEW, LENGTHS, MAX_LEVEL, TARGETS,
-                                       InterviewConfig, Session, Turn)
+from src.ai_interviewer.schema import (CANDIDATE_LEVELS, CUSTOM_LENGTH, CUSTOM_SECTIONS, DEFAULT_SECTION_COUNTS,
+                                       EXPERIENCE, FULL_INTERVIEW, LENGTHS, MAX_LEVEL, MAX_SECTION_COUNT,
+                                       MIN_SECTION_COUNT, TARGETS, InterviewConfig, Session, Turn)
 from src.resume_grill import parser
 
 st.set_page_config(layout="centered")
@@ -86,11 +89,10 @@ def reset_to_setup() -> None:
 def practice_weak_section() -> None:
     """A fresh 5-question interview on the weakest section, same resume, role, language and voice."""
     old: Session = ss.ai_session
-    weak = engine.weakest_section(old)
-    if not weak:
+    config = engine.practice_config(old)
+    if config is None:
         reset_to_setup()
         return
-    config = InterviewConfig(**{**old.config.to_dict(), "focus": [weak], "total": 5})
     begin(config, old.name, ss.get("ai_pitch", "+0Hz"))
 
 
@@ -134,6 +136,61 @@ def repeat_question() -> None:
 # ------------------------------------------------------------------------------------------------------------
 # Setup wizard
 # ------------------------------------------------------------------------------------------------------------
+
+def _slug(section: str) -> str:
+    return section.split()[0].lower()   # skills, projects, experience, technical, hr
+
+
+def resume_has_experience(text: str) -> bool:
+    """Whether the resume lists an internship or a job (the same check the interview uses). Remembered per resume in
+    this session only (a hash, never the text). No resume yet: True (nothing to judge)."""
+    import hashlib
+
+    text = str(text or "").strip()
+    if len(parser._clean(text)) < parser.MIN_CHARS:
+        return True
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    known = ss.get("ai_exp_for")
+    if not known or known[0] != digest:
+        known = (digest, parser.parse_resume(text).has("experience"))
+        ss.ai_exp_for = known
+    return bool(known[1])
+
+
+def counts_panel(has_experience: bool) -> Dict[str, int]:
+    """"Custom counts per section": a checkbox and a 1-15 stepper per section (an unticked section is 0), Experience
+    locked at 0 when the resume has none, and the live total. Returns the normalized counts."""
+    with st.container(key="ai_counts", gap="small"):
+        st.caption(f"Tick the sections to include and set {MIN_SECTION_COUNT}-{MAX_SECTION_COUNT} questions each. "
+                   "They are asked in this order, and the difficulty keeps adapting from one section to the next.")
+        for section in CUSTOM_SECTIONS:
+            slug = _slug(section)
+            inc, n = f"ai_inc_{slug}", f"ai_n_{slug}"
+            ss.setdefault(inc, True)
+            ss.setdefault(n, DEFAULT_SECTION_COUNTS[section])
+            absent = section == EXPERIENCE and not has_experience
+            if absent:
+                ss[inc] = False   # even if it was ticked for an earlier resume
+            with st.container(key=f"ai_row_{slug}", gap="xsmall"):
+                with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
+                                  gap="small"):
+                    st.checkbox(section, key=inc, disabled=absent, persist_state="session")
+                    if ss.get(inc):
+                        st.number_input(f"{section} questions", min_value=MIN_SECTION_COUNT,
+                                        max_value=MAX_SECTION_COUNT, step=1, key=n, label_visibility="collapsed",
+                                        width=132, persist_state="session")
+                    else:
+                        st.markdown(":gray-badge[0 questions]")
+                if absent:
+                    st.caption(":material/info: No internship or work experience on your resume, so 0 questions: "
+                               "nothing is invented.")
+        counts = engine.normalize_counts(
+            {s: ss.get(f"ai_n_{_slug(s)}") if ss.get(f"ai_inc_{_slug(s)}") else 0 for s in CUSTOM_SECTIONS},
+            has_experience)
+        with st.container(key="ai_counts_total"):
+            st.markdown(f"**{engine.plan_summary(counts, has_experience)}**")
+    return counts
+
 
 def setup_view() -> None:
     st.caption("A realistic mock interview built from your own resume: it starts easy, then adapts the difficulty to "
@@ -207,14 +264,20 @@ def setup_view() -> None:
     with st.container(border=True, key="ai_setup_plan"):
         st.markdown("**:material/tune: 4. Interview plan**")
         ss.setdefault("ai_focus_mode", FOCUS_MODES[0])
-        st.pills("Focus", FOCUS_MODES, key="ai_focus_mode", required=True, persist_state="session",
-                 help="Full: Warm-up → Skills → Projects → Experience (skipped if your resume has none) → Technical "
-                      "→ HR & Behavioral.")
-        if ss.ai_focus_mode == FOCUS_MODES[1]:
-            ss.setdefault("ai_targets", ["Projects", "Technical Round"])
-            st.pills("Sections", list(TARGETS), key="ai_targets", selection_mode="multi", persist_state="session")
         ss.setdefault("ai_length", "Standard (10 Qs)")
-        st.pills("Session length", list(LENGTHS), key="ai_length", required=True, persist_state="session")
+        custom = ss.ai_length == CUSTOM_LENGTH
+        if not custom:   # a custom plan names its own sections
+            st.pills("Focus", FOCUS_MODES, key="ai_focus_mode", required=True, persist_state="session",
+                     help="Full: Warm-up → Skills → Projects → Experience (skipped if your resume has none) → "
+                          "Technical → HR & Behavioral.")
+            if ss.ai_focus_mode == FOCUS_MODES[1]:
+                ss.setdefault("ai_targets", ["Projects", "Technical Round"])
+                st.pills("Sections", list(TARGETS), key="ai_targets", selection_mode="multi",
+                         persist_state="session")
+        st.pills("Session length", [*LENGTHS, CUSTOM_LENGTH], key="ai_length", required=True,
+                 persist_state="session")
+        custom = ss.ai_length == CUSTOM_LENGTH
+        counts = counts_panel(resume_has_experience(resume_text)) if custom else {}
         ss.setdefault("ai_camera_on", False)
         st.toggle("Camera & expression monitoring (optional)", key="ai_camera_on", persist_state="session",
                   help="Measures face presence, eye contact, composed expression and head stability as anonymous "
@@ -228,7 +291,9 @@ def setup_view() -> None:
         problems.append("add your resume")
     if not role:
         problems.append("enter the target role")
-    if ss.ai_focus_mode == FOCUS_MODES[1] and not targets:
+    if custom and not sum(counts.values()):
+        problems.append("tick at least one section with 1 or more questions")
+    elif not custom and ss.ai_focus_mode == FOCUS_MODES[1] and not targets:
         problems.append("pick at least one section")
     clicked = st.button("Start interview", icon=":material/play_arrow:", type="primary", width="stretch",
                         key="ai_start", disabled=bool(problems) or not ready)
@@ -240,13 +305,21 @@ def setup_view() -> None:
         text, has_exp, name = engine.prepare_resume(resume_text)   # redacted before any call
         lang = ve.LANGUAGES[ss.ai_lang]
         persona = next(v for v in voices if v["id"] == ss.ai_voice)
-        focus = [FULL_INTERVIEW] if ss.ai_focus_mode == FOCUS_MODES[0] else [TARGETS[t] for t in targets]
+        if custom:
+            focus, total = [FULL_INTERVIEW], sum(counts.values())
+        else:
+            focus = [FULL_INTERVIEW] if ss.ai_focus_mode == FOCUS_MODES[0] else [TARGETS[t] for t in targets]
+            total = LENGTHS[ss.ai_length]
         config = InterviewConfig(
             resume_text=text, role=role, candidate_level=ss.ai_level, jd=(ss.get("ai_jd") or "").strip(),
             language=ss.ai_lang, language_name=lang["english"], script=lang["script"], language_rule=lang["rule"],
-            voice=persona["voice"], focus=focus, total=LENGTHS[ss.ai_length], camera=bool(ss.ai_camera_on),
-            has_experience=has_exp)
-        begin(config, name, persona["pitch"])
+            voice=persona["voice"], focus=focus, total=total, camera=bool(ss.ai_camera_on),
+            has_experience=has_exp, section_counts=counts)
+        try:
+            begin(config, name, persona["pitch"])
+        except engine.PlanError as exc:   # e.g. only Experience ticked and the resume has none
+            st.warning(str(exc), icon=":material/info:")
+            return
         st.rerun()
 
 
@@ -266,11 +339,19 @@ def hud(session: Session) -> Dict[str, Any]:
                           gap="small"):
             with st.container(horizontal=True, vertical_alignment="center", gap="small", width="content",
                               key="ai_hud_badges"):
-                st.badge(turn.section if turn else "Starting", icon=":material/segment:", color="violet")
-                st.badge(f"Difficulty: Level {session.level}/{MAX_LEVEL}", icon=":material/signal_cellular_alt:",
-                         color="blue")
-                st.badge(f"Question {number} / {total}" if total else f"Question {number}",
-                         icon=":material/quiz:", color="gray")
+                if c.custom:   # "Projects (2/4)", "Overall 4/11", "Level 3/5"
+                    p = engine.progress(session)
+                    st.badge(f"{p['section']} ({p['section_pos']}/{p['section_total']})" if p["section"]
+                             else "Starting", icon=":material/segment:", color="violet")
+                    st.badge(f"Overall {p['number']}/{p['total']}", icon=":material/quiz:", color="gray")
+                    st.badge(f"Level {session.level}/{MAX_LEVEL}", icon=":material/signal_cellular_alt:",
+                             color="blue")
+                else:
+                    st.badge(turn.section if turn else "Starting", icon=":material/segment:", color="violet")
+                    st.badge(f"Difficulty: Level {session.level}/{MAX_LEVEL}",
+                             icon=":material/signal_cellular_alt:", color="blue")
+                    st.badge(f"Question {number} / {total}" if total else f"Question {number}",
+                             icon=":material/quiz:", color="gray")
                 st.badge("Camera: on (browser only)" if c.camera else "Camera: off",
                          icon=":material/videocam:" if c.camera else ":material/videocam_off:",
                          color="green" if c.camera else "gray")

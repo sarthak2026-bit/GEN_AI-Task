@@ -34,6 +34,15 @@ LENGTHS: Dict[str, Optional[int]] = {
     "Open-Ended (until End Interview)": None,
 }
 
+CUSTOM_LENGTH = "Custom counts per section"
+# "Custom counts per section": the sections the user sets a count for, in interview order (no Warm-up: the user
+# chooses every question), with their short labels for the summary line.
+CUSTOM_SECTIONS = (SKILLS, PROJECTS, EXPERIENCE, TECHNICAL, HR)
+SHORT_LABELS: Dict[str, str] = {SKILLS: "Skills", PROJECTS: "Projects", EXPERIENCE: "Experience",
+                                TECHNICAL: "Technical", HR: "HR"}
+MIN_SECTION_COUNT, MAX_SECTION_COUNT = 1, 15   # per enabled section (an unticked section is 0)
+DEFAULT_SECTION_COUNTS: Dict[str, int] = {SKILLS: 2, PROJECTS: 3, EXPERIENCE: 2, TECHNICAL: 3, HR: 2}
+
 MIN_LEVEL, MAX_LEVEL = 1, 5
 LEVEL_UP_AT = 7.5     # score >= this: harder follow-up (+1)
 HOLD_AT = 4.5         # 4.5 - 7.4: hold the level and probe the missed point; below: gentler question (-1)
@@ -69,10 +78,17 @@ class InterviewConfig:
     total: Optional[int] = 10          # None = open-ended (until End Interview)
     camera: bool = False
     has_experience: bool = True        # False: the Experience section is skipped (never invented)
+    # "Custom counts per section": exact questions per section (CUSTOM_SECTIONS), {} = one of the fixed lengths.
+    # engine.new_session normalizes it (Experience 0 without experience) and sets `total` to its sum.
+    section_counts: Dict[str, int] = field(default_factory=dict)
 
     @property
     def full(self) -> bool:
         return FULL_INTERVIEW in self.focus or not self.focus
+
+    @property
+    def custom(self) -> bool:
+        return bool(self.section_counts)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

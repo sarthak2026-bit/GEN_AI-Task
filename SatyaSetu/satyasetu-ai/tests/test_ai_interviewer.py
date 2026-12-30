@@ -191,6 +191,92 @@ class TestPlan(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Custom counts per section
+# ---------------------------------------------------------------------------------------------------------------
+
+CUSTOM = {SKILLS: 2, PROJECTS: 3, EXPERIENCE: 0, TECHNICAL: 1, HR: 2}
+
+
+def run_custom(session, scores):
+    """Answer every planned question with the given scores; returns (section, level, HUD progress) per turn."""
+    seen = []
+    for score in scores:
+        turn = E.begin_turn(session)
+        turn.question = f"Q{turn.index}?"
+        seen.append((turn.section, turn.level, E.progress(session)))
+        E.submit_answer(session, "An answer.", evaluation=ev(score))
+    return seen
+
+
+class TestCustomCounts(unittest.TestCase):
+    def test_exact_sections_counts_order_total_and_clean_finish(self):
+        s = E.new_session(config(section_counts=dict(CUSTOM), total=None))
+        self.assertEqual(s.config.total, 8)
+        self.assertEqual(s.plan, [SKILLS, SKILLS, PROJECTS, PROJECTS, PROJECTS, TECHNICAL, HR, HR])
+        self.assertNotIn(WARM_UP, s.plan, "the user chooses every question")
+        seen = run_custom(s, [6] * 7)
+        self.assertFalse(E.is_complete(s), "one question still to go")
+        seen += run_custom(s, [6])
+        self.assertTrue(E.is_complete(s), "finishes right after the last planned answer")
+        self.assertEqual([sec for sec, _, _ in seen], s.plan)
+        self.assertEqual({sec: [x for x, _, _ in seen].count(sec) for sec in CUSTOM if CUSTOM[sec]},
+                         {SKILLS: 2, PROJECTS: 3, TECHNICAL: 1, HR: 2})
+        # HUD: section progress and overall progress, e.g. "Projects (2/3) · Overall 4/8".
+        hud = [(p["section"], p["section_pos"], p["section_total"], p["number"], p["total"]) for _, _, p in seen]
+        self.assertEqual(hud[0], (SKILLS, 1, 2, 1, 8))
+        self.assertEqual(hud[3], (PROJECTS, 2, 3, 4, 8))
+        self.assertEqual(hud[5], (TECHNICAL, 1, 1, 6, 8))
+        self.assertEqual(hud[7], (HR, 2, 2, 8, 8))
+        self.assertEqual(E.plan_summary(CUSTOM), "Total: 8 questions — Skills 2 · Projects 3 · Technical 1 · HR 2")
+
+    def test_missing_experience_stays_zero(self):
+        ticked = {**CUSTOM, EXPERIENCE: 4}   # Experience was ticked for an earlier resume
+        self.assertEqual(E.normalize_counts(ticked, has_experience=False)[EXPERIENCE], 0)
+        s = E.new_session(config(section_counts=ticked, has_experience=False))
+        self.assertNotIn(EXPERIENCE, s.plan)
+        self.assertEqual((s.config.total, s.config.section_counts[EXPERIENCE]), (8, 0))
+        self.assertNotIn("Experience", E.plan_summary(ticked, has_experience=False))
+        # The same choice with a resume that has a job keeps it, in order after Projects.
+        with_job = E.new_session(config(section_counts=ticked, has_experience=True))
+        self.assertEqual(with_job.plan[5:9], [EXPERIENCE] * 4)
+        self.assertEqual(with_job.config.total, 12)
+
+    def test_counts_are_clamped_and_unknown_sections_dropped(self):
+        counts = E.normalize_counts({SKILLS: 99, PROJECTS: -3, TECHNICAL: "2", "Warm-up": 5, HR: None})
+        self.assertEqual(counts, {SKILLS: 15, PROJECTS: 0, EXPERIENCE: 0, TECHNICAL: 2, HR: 0})
+
+    def test_ladder_keeps_adapting_across_section_boundaries(self):
+        s = E.new_session(config(section_counts=dict(CUSTOM)))
+        seen = run_custom(s, [9, 9, 9, 9, 2, 2, 9, 9])
+        levels = [lvl for _, lvl, _ in seen]
+        self.assertEqual(levels, [1, 2, 3, 4, 5, 4, 3, 4])
+        # Skills -> Projects (Q2 -> Q3) and Projects -> Technical (Q5 -> Q6): the level carries over, no reset.
+        self.assertEqual((seen[1][0], seen[2][0], levels[2]), (SKILLS, PROJECTS, 3))
+        self.assertEqual((seen[4][0], seen[5][0], levels[5]), (PROJECTS, TECHNICAL, 4))
+        self.assertTrue(all(1 <= lvl <= 5 for lvl in levels))
+
+    def test_total_zero_is_rejected(self):
+        for counts in ({s: 0 for s in CUSTOM}, {EXPERIENCE: 3}):
+            with self.subTest(counts=counts), self.assertRaises(E.PlanError):
+                E.new_session(config(section_counts=counts, has_experience=False))
+        self.assertEqual(E.plan_summary({}), "Total: 0 questions")
+
+    def test_fixed_lengths_are_unchanged(self):
+        self.assertFalse(config().custom)
+        self.assertEqual(len(E.new_session(config(total=10)).plan), 10)
+        self.assertEqual(E.new_session(config(total=5)).plan[0], WARM_UP)
+
+    def test_practice_weak_section_after_a_custom_plan(self):
+        s = E.new_session(config(section_counts=dict(CUSTOM)))
+        run_custom(s, [8, 8, 2, 2, 2, 8, 8, 8])
+        practice = E.practice_config(s)
+        self.assertEqual((practice.focus, practice.total, practice.section_counts), ([PROJECTS], 5, {}))
+        again = E.new_session(practice)
+        self.assertEqual(again.plan, [PROJECTS] * 5)
+        self.assertEqual(E.progress(again)["total"], 5)
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Delivery: fillers and words per minute
 # ---------------------------------------------------------------------------------------------------------------
 

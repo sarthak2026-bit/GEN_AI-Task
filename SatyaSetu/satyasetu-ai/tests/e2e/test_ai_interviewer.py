@@ -5,6 +5,10 @@ The fake scores an answer from its length (35+ words: 8.6, so the ladder climbs;
 
     test_full_interview_flow            upload a TXT resume, configure, start, 3 answers (L1 -> L2 -> L3 -> L2),
                                         End Interview & Evaluate, the /100 scorecard, PDF + Markdown downloads
+    test_custom_counts_per_section x2   1366 dark / 390 light: "Custom counts per section", 0 ticked -> Start
+                                        disabled with a hint, Skills 1 · Projects 2 · HR 1 -> exactly 4 turns in
+                                        order, HUD "Projects (2/2) · Overall 3/4 · Level 2/5", auto-finish into the
+                                        100% scorecard, Practice weak section again
     test_ai_interviewer_fits  x8        setup, live and report at 390 / 768 / 1366 / 1920 in light and dark:
                                         assert_fits (no sideways scroll, nothing off screen, 40px targets below
                                         1024px), screenshots into the temp folder only
@@ -188,6 +192,97 @@ def test_full_interview_flow(page: Page, app_server: str, shots: Path, e2e_tmp: 
     assert "| **Total** | **100.0%** |" in md and "### Q3" in md and "Riya" not in md
 
     # Practice the weakest section again: a fresh 5-question interview on one section.
+    btn(page, "ai_weak").click()
+    wait_question(page, 1)
+    assert "Question 1 / 5" in hud_text(page), hud_text(page)
+    no_errors(console_errors)
+
+
+def tick(page: Page, slug: str, on: bool) -> None:
+    """Set a section's checkbox in the custom-counts panel."""
+    box = page.locator(f".st-key-ai_inc_{slug} input[type='checkbox']")
+    if box.is_checked() != on:
+        page.locator(f".st-key-ai_inc_{slug} label").filter(visible=True).first.click()
+        settle(page)
+    expect(box).to_be_checked(checked=on)
+
+
+def set_count(page: Page, slug: str, n: int) -> None:
+    field = page.locator(f".st-key-ai_n_{slug} input").filter(visible=True).first
+    field.fill(str(n))
+    field.press("Enter")
+    settle(page)
+
+
+CUSTOM_MATRIX = [(1366, 768, "dark"), (390, 844, "light")]
+
+
+@pytest.mark.parametrize("w,h,theme", CUSTOM_MATRIX, ids=[f"{w}-{t}" for w, h, t in CUSTOM_MATRIX])
+def test_custom_counts_per_section(page: Page, app_server: str, shots: Path, console_errors: List[str],
+                                   w: int, h: int, theme: str) -> None:
+    page.set_viewport_size({"width": w, "height": h})
+    page.emulate_media(color_scheme=theme)
+    open_page(page, app_server)
+    configure(page, quick=False)
+    pick(page, "ai_length", "Custom counts per section")
+    panel = page.locator(".st-key-ai_counts")
+    expect(panel).to_be_visible(timeout=TIMEOUT)
+    expect(page.locator(".st-key-ai_focus_mode")).to_have_count(0)   # a custom plan names its own sections
+    total = page.locator(".st-key-ai_counts_total")
+    expect(total).to_have_text("Total: 12 questions — Skills 2 · Projects 3 · Experience 2 · Technical 3 · HR 2")
+
+    # Nothing ticked: 0 questions, Start disabled with a friendly hint.
+    for slug in ("skills", "projects", "experience", "technical", "hr"):
+        tick(page, slug, False)
+    expect(total).to_have_text("Total: 0 questions")
+    expect(panel.get_by_text("0 questions", exact=True)).to_have_count(5)
+    expect(btn(page, "ai_start")).to_be_disabled()
+    expect(page.get_by_text("tick at least one section with 1 or more questions")).to_be_visible()
+
+    # Skills 1 · Projects 2 · HR 1.
+    for slug, n in (("skills", 1), ("projects", 2), ("hr", 1)):
+        tick(page, slug, True)
+        set_count(page, slug, n)
+    expect(total).to_have_text("Total: 4 questions — Skills 1 · Projects 2 · HR 1")
+    expect(btn(page, "ai_start")).to_be_enabled()
+    fits(page, f"ai_interviewer custom setup {w} {theme}", w)
+    page.screenshot(path=str(shots / f"ai_interviewer_custom_{w}_{theme}_setup.png"), full_page=True)
+    start(page)
+
+    # Exactly 4 turns in order; the HUD shows the section's and the overall progress; the ladder keeps adapting.
+    expected = [("Skills (1/1)", "Overall 1/4", "Level 1/5", "Skills", LONG),
+                ("Projects (1/2)", "Overall 2/4", "Level 2/5", "Projects", MEDIUM),
+                ("Projects (2/2)", "Overall 3/4", "Level 2/5", "Projects", LONG),
+                ("HR & Behavioral (1/1)", "Overall 4/4", "Level 3/5", "HR & Behavioral", MEDIUM)]
+    for number, (section, overall, level, asked, reply) in enumerate(expected, start=1):
+        if number > 1:
+            wait_question(page, number)
+        hud = hud_text(page)
+        assert section in hud and overall in hud and level in hud, (number, hud)
+        expect(page.locator(f".st-key-ssq_ivw_{number}")).to_contain_text(f"{asked} question {number}")
+        if number == 2:
+            fits(page, f"ai_interviewer custom live {w} {theme}", w)
+            page.screenshot(path=str(shots / f"ai_interviewer_custom_{w}_{theme}_live.png"), full_page=True)
+        answer(page, reply)
+
+    # The last planned answer finishes the interview by itself: the 100% scorecard, no 5th question.
+    expect(page.locator(".ai-score")).to_have_text(re.compile(r"^\d{1,3} / 100%$"), timeout=TIMEOUT)
+    settle(page)
+    expect(page.locator(".st-key-ai_hero")).to_contain_text("4 questions")
+    expect(page.locator(".st-key-ai_hero")).to_contain_text("L1 → L2 → L2 → L3")
+    expect(page.locator(".st-key-ai_breakdown")).to_contain_text("weights total 100%")
+    sections = page.locator(".st-key-ai_sections")
+    for name in ("Skills", "Projects", "HR & Behavioral"):
+        expect(sections).to_contain_text(name)
+    for name in ("Warm-up", "Experience", "Technical"):
+        expect(sections).not_to_contain_text(name)
+    for i in (1, 2, 3, 4):
+        expect(page.locator(f".st-key-ai_turn_{i}")).to_be_visible()
+    expect(page.locator(".st-key-ai_turn_5")).to_have_count(0)
+    fits(page, f"ai_interviewer custom report {w} {theme}", w)
+    page.screenshot(path=str(shots / f"ai_interviewer_custom_{w}_{theme}_report.png"), full_page=True)
+
+    # Practice weak section again still works after a custom plan: a fixed 5-question round.
     btn(page, "ai_weak").click()
     wait_question(page, 1)
     assert "Question 1 / 5" in hud_text(page), hud_text(page)
