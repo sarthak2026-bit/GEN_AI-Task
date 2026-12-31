@@ -150,7 +150,8 @@ def open_mode(mode: str) -> None:
 
 with st.container(key="vaani_hero", horizontal_alignment="center", gap="xsmall"):
     st.title(":material/graphic_eq: VaaniSetu", anchor=False, text_alignment="center")
-    st.caption("Bridging languages, confidence & placements through AI voice.", text_alignment="center")
+    st.caption("Boost your communication for placements: talk, practise interviews and translate in 7 languages.",
+               text_alignment="center")
 if not ready:
     st.warning("Add a free `GROQ_API_KEY` on the System page to use VaaniSetu.", icon=":material/key:")
     st.stop()

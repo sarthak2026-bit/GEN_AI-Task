@@ -168,8 +168,8 @@ flowchart LR
     M --> R
     R -- greeting --> D[Direct answer] --> E([Answer])
     R -- external --> W[Web search]
-    R -- "enterprise, Pro / Deep" --> P[Research planner]
-    R -- "enterprise, Quick" --> RT
+    R -- "your documents, Pro / Deep" --> P[Research planner]
+    R -- "your documents, Quick" --> RT
     P --> RT[Hybrid retrieval<br/>dense + BM25 -> RRF -> cross-encoder]
     RT --> G{Evidence grader}
     G -- "relevant, Quick / Pro" --> GEN[Answer writer<br/>numbered citations]

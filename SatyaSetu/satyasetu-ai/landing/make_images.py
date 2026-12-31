@@ -33,16 +33,16 @@ body {{ width: 1200px; height: 630px; overflow: hidden; color: #fff;
 .name span {{ background: linear-gradient(100deg,#C084FC,#38BDF8 45%,#5EEAD4); -webkit-background-clip: text;
   color: transparent; }}
 .tag {{ margin-top: 4px; font-size: 24px; color: #5EEAD4; letter-spacing: .5px; }}
-h1 {{ margin-top: 40px; font-size: 50px; line-height: 1.12; font-weight: 760; letter-spacing: -1px; max-width: 1000px; }}
+h1 {{ margin-top: 34px; font-size: 44px; line-height: 1.14; font-weight: 760; letter-spacing: -1px; max-width: 1040px; }}
 .chips {{ margin-top: auto; display: flex; flex-wrap: wrap; gap: 12px; }}
 .chips span {{ padding: 10px 18px; border-radius: 999px; font-size: 22px; color: #E2E8F0;
   background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.16); }}
 </style></head><body><div class="wrap">
 <div class="top">{ICON}<div><div class="name">SatyaSetu <span>AI</span></div>
-<div class="tag">BRIDGE OF TRUTH · 100% FREE</div></div></div>
-<h1>Free Multi-Agent RAG, ResumeGrill &amp; AI&nbsp;Interviewer</h1>
-<div class="chips"><span>Cited, fact-checked answers</span><span>Private Knowledge Base</span>
-<span>Hindi &amp; 6 more voice languages</span><span>50 resume templates</span><span>Adaptive L1–L5 interviews</span></div>
+<div class="tag">STUDENT-FIRST · 100% FREE</div></div></div>
+<h1>Your Free AI Placement Coach — Build Resumes, Conquer Interviews &amp; Boost Your&nbsp;Communication</h1>
+<div class="chips"><span>50 ATS resume templates</span><span>Adaptive L1–L5 AI Interviewer</span>
+<span>7-language voice practice</span><span>Personal Study KB</span><span>13 AI agents · self-correcting RAG</span></div>
 </div></body></html>"""
 
 TOUCH_HTML = f"""<!DOCTYPE html><html><head><style>

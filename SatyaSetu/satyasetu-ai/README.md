@@ -11,13 +11,36 @@ pinned: false
 
 # 🌉 SatyaSetu AI
 
-**Bridge of Truth: Self-Correcting Multi-Agent Enterprise RAG System**
+## Your Free AI Placement Coach — Build Resumes, Conquer Interviews & Boost Your Communication
 
-> *"Bridging Enterprise Knowledge with Zero-Hallucination Truth."*
+> Powered by 13 AI Agents & Self-Correcting RAG — 50 ATS Resume Templates, Adaptive L1–L5 AI Interviewer, 7-Language Voice Practice (VaaniSetu), Personal Study KB & Image Studio. 100% Free.
 
-SatyaSetu AI answers questions over enterprise PDFs (HR policies, security SOPs, compliance manuals) with **verified inline citations**. A LangGraph team of agents routes each question, runs hybrid retrieval, grades the evidence, rewrites failed queries, falls back to web search, and checks every answer for hallucinations before you see it. If it can't verify an answer, it says so instead of guessing.
+**[Launch the app](https://satyasetu-ai.streamlit.app)** · **[Website](https://sarthak2026-bit.github.io/GEN_AI-Task/)** · no sign-up needed (Guest Mode)
 
-The whole stack is **free and open source**. The only thing you need is a free Groq API key.
+SatyaSetu AI is a student-first placement and career preparation platform:
+
+| For students | What you get |
+|---|---|
+| **ResumeGrill** | 50 ATS-friendly templates, a live editor (fonts, colours, margins, page size), matching PDF and Word downloads, section-wise interview questions with model answers and a Grill Assistant chatbot |
+| **AI Interviewer** | A mock interview built from your resume that adapts from Level 1 to Level 5 with every answer, typed or spoken in 7 languages, an optional browser-only camera (MediaPipe: the video never leaves the browser) and a scorecard whose weights always total 100% |
+| **VaaniSetu** | Voice practice in Hindi, Hinglish, English, Bhojpuri, Maithili, Bengali and Marathi: voice chat, interview / debate / teacher-student panels and a Live Translator with a **Custom** any-language option |
+| **Personal Study KB** | Upload your notes, syllabus and project reports; only your account can see them, and answers cite the page |
+| **Smart Study & Coding Assistant** | DSA, code, concepts and HR rounds; every answer is labelled Verified grounded, Web Search or General AI |
+| **Image Studio** | Free FLUX.1 text-to-image with a Pollinations backup, for project, slide and poster visuals |
+
+### 13 AI Agents. One Goal: Your Offer Letter.
+
+Under the hood is a self-correcting multi-agent RAG engine: one LangGraph graph of **13 agent nodes** (9 call an
+LLM; 4 are tools: hybrid retrieval, web search, web augment and the honest Knowledge Base miss). It routes each
+question, runs hybrid retrieval (Qdrant dense + BM25, RRF, cross-encoder), grades the evidence, rewrites failed
+queries, falls back to web search, and checks answers from your documents or the web against their sources before
+you see them. When it can't verify an answer it says so and labels it, instead of passing it off as verified. Models
+are routed per task with automatic fallback: Groq `openai/gpt-oss-120b` / `gpt-oss-20b`, Gemini
+`gemini-3.5-flash-lite` / `gemini-helium` / `gemini-4-hydrogen` and `qwen/qwen3.8-27b`; speech uses Groq Whisper
+`large-v3` and `edge-tts`.
+
+The whole stack is **free and open source**, with a fair daily quota for everyone. The only thing you need to run it
+yourself is a free Groq API key.
 
 ---
 
@@ -41,11 +64,14 @@ The whole stack is **free and open source**. The only thing you need is a free G
 | Projects and sessions | Sessions saved per user in `library/`; projects add custom instructions and a document scope |
 | Automations | Scheduled prompts (hourly / daily / weekdays / weekly) that save their answer as a session |
 | Artifacts | Saved answers, auto-saved Deep Research reports and notes; edit, Markdown and printable HTML export |
-| Voice mode | Talk out loud with an AI assistant in **Hindi, English, Bhojpuri, Maithili, Bengali or Marathi**. Pick a language, then one of four assistants (two female, two male), each on its own model (Gemini Flash-Lite, GPT-OSS 120B, Qwen, GPT-OSS 20B) with its own voice and personality. Speech in via Groq Whisper, speech out via free Microsoft Edge neural voices (Bhojpuri and Maithili use the Hindi voices). A **Voice panel** runs spoken practice sessions between you and the AI: Interview (you ask, or the AI interviews you), Debate (pick your side) and Teacher and student (the AI teaches, you learn) |
+| ResumeGrill | 50 structurally distinct ATS-friendly templates (5 categories), a live split-screen editor, one page plan shared by the preview, PDF (fpdf2) and Word (python-docx) downloads, a per-section interview grill (5-30 questions per section, "+10 more") and the Grill Assistant chat; the resume is redacted (no name or contacts) before any AI call |
+| AI Interviewer | Adaptive mock interview from your resume: L1-L5 ladder (≥ 7.5 up, < 4.5 down), Quick (5) / Standard (10) / Full (15) / Open-Ended or custom counts per section, streamed questions with edge-tts audio, Whisper answers, silent scoring, a browser-only MediaPipe camera monitor and a 100% scorecard with PDF and Markdown reports |
+| Personal Study KB | Each signed-in account's own PDFs, isolated in Qdrant (owner filter), BM25, disk, the bucket and the answer cache; Knowledge Base only mode never falls back to the web or General AI |
+| Voice mode | Talk out loud with an AI assistant in **Hindi, Hinglish, English, Bhojpuri, Maithili, Bengali or Marathi** (the Live Translator also takes any spoken language with **Custom**). Pick a language, then one of four assistants (two female, two male), each on its own model (Gemini Flash-Lite, GPT-OSS 120B, Qwen, GPT-OSS 20B) with its own voice and personality. Speech in via Groq Whisper, speech out via free Microsoft Edge neural voices (Bhojpuri and Maithili use the Hindi voices). A **Voice panel** runs spoken practice sessions between you and the AI: Interview (you ask, or the AI interviews you), Debate (pick your side) and Teacher and student (the AI teaches, you learn) |
 | Image Studio | Free text-to-image with **FLUX.1 schnell** (fast) or **FLUX.1 dev** (detailed) through Hugging Face Inference Providers, with optional AI prompt enhancement (Groq/Gemini), Square / Landscape / Portrait sizes, automatic model fallback, a free Pollinations.ai backup engine when Hugging Face is out of credits (`IMAGE_BACKUP=off` disables it) and PNG download. Best with a free `HF_TOKEN` |
 | Usage | Per-user questions, tokens (from the provider), LLM calls and latency over time |
 | Transparency | Expandable **Agent Reasoning Trace** in the UI and in every API response |
-| LLMs | Groq `openai/gpt-oss-120b` writes and verifies answers, `openai/gpt-oss-20b` runs the helper agents (saves free-tier quota), automatic Gemini `gemini-3.5-flash-lite` fallback, and a per-question model picker |
+| LLMs | Groq `openai/gpt-oss-120b` writes and verifies answers, `openai/gpt-oss-20b` runs the helper agents (saves free-tier quota), Gemini `gemini-3.5-flash-lite` (translation, fallback), `gemini-helium` (1M-token long context and coding), `gemini-4-hydrogen` (spare) and Groq `qwen/qwen3.8-27b` (multilingual), routed per task with automatic fallback and a circuit breaker, plus a per-question model picker |
 | Evaluation | RAGAS benchmark: Naive RAG vs Hybrid RAG vs SatyaSetu AI |
 | Delivery | Streamlit UI, FastAPI, Docker, docker-compose, one-click `run.sh` / `run.bat` |
 
@@ -81,6 +107,9 @@ The Streamlit UI is a signed-in workspace with a native light/dark theme (`.stre
 ---
 
 ## 🧠 Architecture
+
+**13 AI Agents. One Goal: Your Offer Letter.** The graph below is the engine behind the Assistant, the Personal Study
+KB and VaaniSetu's grounded answers.
 
 ```mermaid
 flowchart TD
@@ -175,7 +204,7 @@ The script:
 1. finds a compatible Python and creates `.venv`
 2. installs dependencies (once; CPU-only PyTorch on Linux)
 3. creates `.env` from `.env.example` and asks you to **paste your `GROQ_API_KEY`**
-4. generates the two sample enterprise PDFs and `eval_dataset.json`, then builds the Qdrant + BM25 index
+4. generates the two sample PDFs (a fictional company's HR and security documents, used by the tests and the RAGAS benchmark) and `eval_dataset.json`, then builds the Qdrant + BM25 index
 5. opens the UI at **http://localhost:8501**
 
 On the first query, the embedding and reranker models (~150 MB) download from Hugging Face.

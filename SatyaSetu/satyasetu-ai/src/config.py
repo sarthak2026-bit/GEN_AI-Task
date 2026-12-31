@@ -27,7 +27,7 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 APP_NAME = "SatyaSetu AI"
 APP_SLUG = "satyasetu-ai"
-APP_TAGLINE = "Bridging Enterprise Knowledge with Zero-Hallucination Truth."
+APP_TAGLINE = "Your Free AI Placement Coach — Build Resumes, Conquer Interviews & Boost Your Communication"
 APP_VERSION = "1.0.0"
 
 logging.basicConfig(

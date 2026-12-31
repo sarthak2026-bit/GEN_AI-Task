@@ -19,35 +19,37 @@ ICONS = {
 }
 
 TEMPLATES: Dict[str, Dict[str, Any]] = {
-    "Policy explainer": {
-        "icon": ":material/groups:", "description": "Explains HR policies in plain language for new joiners.",
-        "instructions": "You help new employees understand company HR policies. Use simple language, short "
-                        "bullets and a friendly tone. Always say which policy a rule comes from. If the "
-                        "knowledge base does not cover something, tell them to contact HR.",
+    "Viva & project coach": {
+        "icon": ":material/school:", "description": "Prepares you for project vivas and technical rounds.",
+        "instructions": "You help a student prepare for project vivas and technical interviews. Ask one question "
+                        "at a time about their project, wait for the answer, then give short feedback and a "
+                        "stronger model answer. Use their uploaded project report or notes when available and say "
+                        "clearly when something is not in them.",
         "plugins": {"knowledge": True, "web": False},
-        "starters": ["How does leave carry-forward work?", "What should I do in my first week?"],
+        "starters": ["Ask me 5 viva questions on my final-year project", "Explain my project's architecture simply"],
     },
-    "Compliance reviewer": {
-        "icon": ":material/gavel:", "description": "Checks a draft process or document against policy.",
-        "instructions": "You review text the user pastes against company compliance, KYC/AML and security "
-                        "policies. Output a table: Issue | Policy reference | Severity | Fix. Be precise and "
-                        "never approve something the sources do not support.",
-        "plugins": {"knowledge": True, "web": False},
-        "starters": ["Review this onboarding checklist for KYC gaps:"],
+    "DSA & coding mentor": {
+        "icon": ":material/code:", "description": "Explains data structures, algorithms and code step by step.",
+        "instructions": "You are a patient coding mentor for placement preparation. Explain the idea first, then "
+                        "give clean code (Python unless asked otherwise) with its time and space complexity. For "
+                        "practice problems, give hints before the full solution.",
+        "plugins": {"knowledge": False, "web": False},
+        "starters": ["Give me a medium array problem with hints", "Explain binary search with a Python example"],
     },
-    "Security news analyst": {
-        "icon": ":material/shield:", "description": "Summarises current cyber threats and what they mean for us.",
-        "instructions": "You track cybersecurity news. For each topic give: what happened, who is affected, "
-                        "and concrete actions for a fintech security team. Cite every fact.",
+    "Tech & hiring news": {
+        "icon": ":material/newspaper:", "description": "Summarises current tech news and fresher hiring trends.",
+        "instructions": "You track technology news and campus / fresher hiring trends. For each topic give: what "
+                        "happened, why it matters to a student or fresher, and one thing to do about it. Cite "
+                        "every fact.",
         "plugins": {"knowledge": False, "web": True},
-        "starters": ["What are this week's biggest security incidents?"],
+        "starters": ["What are this week's biggest tech stories for freshers?"],
     },
     "Email writer": {
-        "icon": ":material/edit_note:", "description": "Drafts clear, professional workplace emails.",
+        "icon": ":material/edit_note:", "description": "Drafts clear, professional emails to recruiters and professors.",
         "instructions": "You draft concise, polite, professional emails. Ask for missing details only if "
                         "essential. Provide a subject line and the email body.",
         "plugins": {"knowledge": False, "web": False},
-        "starters": ["Write an email asking my manager for 3 days of leave"],
+        "starters": ["Write a follow-up email to a recruiter after my interview"],
     },
 }
 
@@ -63,7 +65,7 @@ def edit_mate(mate: Optional[Dict[str, Any]] = None) -> None:
     models = {m["id"]: m for m in MODEL_CATALOG}
     with st.form("mate_form", border=False):
         name_col, icon_col = st.columns([3, 2])
-        name = name_col.text_input("Name", value=mate.get("name", ""), max_chars=40, placeholder="e.g. Policy explainer")
+        name = name_col.text_input("Name", value=mate.get("name", ""), max_chars=40, placeholder="e.g. Viva & project coach")
         icons = list(ICONS)
         icon = icon_col.selectbox("Icon", icons, index=icons.index(mate.get("icon")) if mate.get("icon") in icons else 0,
                                   format_func=lambda i: f"{i} {ICONS[i]}")

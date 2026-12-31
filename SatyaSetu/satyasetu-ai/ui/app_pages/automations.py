@@ -15,8 +15,8 @@ projects = {p["id"]: p for p in user_lib.projects.all()}
 mates = {m["id"]: m for m in user_lib.teammates.all()}
 
 EXAMPLES = [
-    ("Daily security brief", "Summarise today's most important cybersecurity incidents and what a fintech security team should do about them.", "assistant", "daily"),
-    ("Weekly policy refresher", "Give a 5-bullet refresher of the key leave and conduct rules employees most often get wrong.", "search", "weekly"),
+    ("Daily tech brief", "Summarise today's most important technology news and what a computer-science student should know about it.", "assistant", "daily"),
+    ("Weekly revision quiz", "From my uploaded notes, make 5 revision questions with answers.", "search", "weekly"),
 ]
 
 

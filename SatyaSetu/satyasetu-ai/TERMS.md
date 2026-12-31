@@ -7,7 +7,7 @@ By using SatyaSetu AI ("the app", "we"), including in Guest Mode, you agree to t
 
 ## 1. What the app is
 
-SatyaSetu AI is a free **educational and portfolio research tool**. It demonstrates question answering over documents with citations, plus chat, voice and image features. It is not a commercial service. The bundled sample documents describe a fictional company and exist only for demonstration.
+SatyaSetu AI is a free **educational and portfolio project**: a student-first AI placement and career preparation tool with ResumeGrill, an AI Interviewer, VaaniSetu voice practice, a Personal Study KB (question answering over your own documents with citations), a study and coding assistant and Image Studio. It is practice material, not a recruiter, a placement agency or a guarantee of any job or interview result, and it is not a commercial service. The bundled sample documents describe a fictional company and exist only for demonstration.
 
 ## 2. AI answers can be wrong
 

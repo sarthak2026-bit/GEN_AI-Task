@@ -126,12 +126,18 @@ RUNNING_LABELS = {
     "kb_not_found": "Checking your Knowledge Base",
 }
 
+# Home starter chips (verified Search). Student placement and study prep; the last one reads the user's own
+# uploaded notes, so the router sends it to their Personal Knowledge Base.
 SUGGESTIONS = {
-    ":material/beach_access: Leave entitlement": "How many days of paid earned leave do I get, and can I carry them forward?",
-    ":material/emergency: Incident reporting": "Within how many hours must a cyber incident be reported to CERT-In?",
-    ":material/lock: Encryption standard": "What encryption is required for data at rest and in transit?",
-    ":material/badge: Notice period": "What is the notice period for a Manager-grade employee?",
-    ":material/account_balance: AML threshold": "What transaction amount automatically triggers an AML review?",
+    ":material/code: DSA in Python": "Explain how to detect a cycle in a linked list, with a short Python solution and "
+                                     "its time complexity.",
+    ":material/school: Project viva prep": "What questions might an examiner ask in a viva on a final-year machine "
+                                           "learning project, and how should I answer them?",
+    ":material/description: Resume review": "Make this resume bullet stronger with an action verb and a number: "
+                                            "'Worked on a website for my college club.'",
+    ":material/record_voice_over: HR intro": "Help me write a confident 60-second 'Tell me about yourself' answer for a "
+                                             "fresher software developer role.",
+    ":material/menu_book: Quiz my notes": "From my uploaded notes, make 5 quick revision questions with answers.",
 }
 
 TRUST_COLORS = {"Internal document": "blue", "Government": "green", "Academic": "violet", "Web": "gray"}

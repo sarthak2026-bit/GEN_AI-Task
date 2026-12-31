@@ -76,7 +76,7 @@ def edit_space(space: Optional[Dict[str, Any]] = None) -> None:
     space = space or {}
     available = ui.indexed_sources()
     with st.form("space_form", border=False):
-        name = st.text_input("Name", value=space.get("name", ""), max_chars=60, placeholder="e.g. HR policy desk")
+        name = st.text_input("Name", value=space.get("name", ""), max_chars=60, placeholder="e.g. Semester 5 notes")
         description = st.text_input("Description", value=space.get("description", ""), max_chars=200,
                                     placeholder="What this project is for (optional)")
         instructions = st.text_area(
@@ -165,7 +165,7 @@ with spaces_tab:
         if st.button("New project", icon=":material/add:", type="primary"):
             edit_space()
     if not spaces:
-        st.info("No projects yet. Create one, for example *HR policy desk* scoped to the HR handbook.",
+        st.info("No projects yet. Create one, for example *Semester 5 notes* scoped to your DBMS and OS notes.",
                 icon=":material/folder:")
     counts = pd.Series([t.get("space_id") for t in saved_threads]).value_counts() if saved_threads else pd.Series(dtype=int)
     for sid, sp in spaces.items():

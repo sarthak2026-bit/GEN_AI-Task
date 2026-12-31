@@ -113,7 +113,7 @@ with account_tab, st.form("account", border=False):
     email = "" if guest else st.text_input("Email", value=user.get("email", ""), max_chars=120,
                                            disabled=user.get("auth") == "oidc")
     department = st.text_input("Department / role", value=prof.get("department", ""), max_chars=80,
-                               placeholder="e.g. Risk & Compliance, Engineering")
+                               placeholder="e.g. B.Tech CSE, 3rd year")
     color = st.segmented_control("Avatar color", COLORS, default=prof.get("avatar_color", "blue"), required=True,
                                  format_func=lambda c: f":{c}-badge[{accounts.initials(user)}]")
     if st.form_submit_button("Save account", type="primary", icon=":material/save:"):
@@ -126,7 +126,8 @@ with account_tab, st.form("account", border=False):
 with personal_tab, st.form("personal", border=False):
     about = st.text_area(
         "Introduce yourself", value=prof.get("about", ""), max_chars=1000, height=120,
-        placeholder="e.g. I'm a compliance analyst at a payments company. I prefer examples from Indian regulation.",
+        placeholder="e.g. I'm a final-year B.Tech student preparing for software placements. I prefer Python "
+                    "examples and short, step-by-step explanations.",
         help="Shared with the answer writer and the Assistant to tailor depth and examples. Never used as evidence.",
     )
     lang_col, style_col = st.columns(2)

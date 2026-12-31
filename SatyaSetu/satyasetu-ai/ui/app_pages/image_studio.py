@@ -34,7 +34,8 @@ backup_ready = get_settings().image_backup
 can_generate = token_ready or backup_ready
 
 st.title(":material/image: Image Studio", anchor=False)
-st.caption("Turn a description into an image with FLUX.1, free through Hugging Face"
+st.caption("Make visuals for your projects, slides and posters: turn a description into an image with FLUX.1, free "
+           "through Hugging Face"
            + (", with a free backup engine when Hugging Face is busy or out of credits" if backup_ready else "")
            + ". Short ideas work too: turn on **Enhance prompt with AI** and the assistant writes a detailed "
              "prompt for you.")

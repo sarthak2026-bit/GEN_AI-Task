@@ -134,8 +134,10 @@ with st.container(horizontal=True, vertical_alignment="center"):
             type="tertiary",
             help="Index maintenance (admin)",
         )
-st.caption("Hybrid index: Qdrant dense vectors (bge-small-en-v1.5) + BM25 sparse index, chunked at "
-           f"{settings.chunk_size} characters with {settings.chunk_overlap} overlap.")
+st.caption("Your Personal Study KB: add your notes, syllabus and project reports as PDFs, then ask about them and get "
+           "answers that cite the page. Private to your account. Hybrid index: Qdrant dense vectors "
+           f"(bge-small-en-v1.5) + BM25 sparse index, chunked at {settings.chunk_size} characters with "
+           f"{settings.chunk_overlap} overlap.")
 
 if notice := st.session_state.pop("kb_notice", None):
     st.toast(notice[0], icon=notice[1])

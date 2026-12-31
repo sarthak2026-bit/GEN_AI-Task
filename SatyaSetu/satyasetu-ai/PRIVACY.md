@@ -3,7 +3,7 @@
 **Effective date:** 30 December 2026
 **Contact:** [sarthakkashyap2025@gmail.com](mailto:sarthakkashyap2025@gmail.com)
 
-SatyaSetu AI ("the app", "we") is an educational and portfolio research tool. It answers questions over PDF documents with citations, and offers chat, voice and image features. This page explains, plainly, what data the app handles, where it goes and how you can remove it.
+SatyaSetu AI ("the app", "we") is a free, student-first AI placement and career preparation tool, built as an educational and portfolio project. It offers ResumeGrill (resume builder and interview grill), an AI Interviewer, VaaniSetu voice practice, a Personal Study KB that answers questions over your own PDFs with citations, a study and coding assistant, and Image Studio. This page explains, plainly, what data the app handles, where it goes and how you can remove it.
 
 We do not sell your data. We do not show ads. The app contains no analytics or tracking code, and Streamlit's own usage statistics are turned off.
 

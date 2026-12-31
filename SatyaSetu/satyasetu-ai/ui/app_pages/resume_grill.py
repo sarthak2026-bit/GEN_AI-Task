@@ -1367,18 +1367,21 @@ def questions_tab(text: str) -> None:
 # --------------------------------------------------------------------------------------------------------
 
 def queue_chat(message: str) -> None:
-    ss.rg_chat_pending = message
+    # A message stays in this queue until its turn is saved. A message sent while a reply is still being written
+    # stops that run (Streamlit reruns at once); popping the message first lost the whole earlier exchange.
+    ss.rg_chat_queue = list(ss.get("rg_chat_queue") or []) + [{"message": message, "admitted": False}]
 
 
 def chat_submitted() -> None:
     value = ss.get("rg_chat_in")
     text = getattr(value, "text", value)
     if clean(text):
-        ss.rg_chat_pending = str(text)
+        queue_chat(str(text))
 
 
 def clear_chat() -> None:
     ss.rg_chat = []
+    ss.rg_chat_queue = []
 
 
 def save_note(i: int) -> None:
@@ -1418,9 +1421,8 @@ def chat_view(text: str) -> None:
         st.button("Clear Chat", key="rg_b_chat_clear", icon=":material/delete_sweep:", type="tertiary",
                   on_click=clear_chat, disabled=not ss.rg_chat)
 
-    pending = ss.pop("rg_chat_pending", None)
     with st.container(key="rg_chat_log"):
-        if not ss.rg_chat and not pending:
+        if not ss.rg_chat and not ss.get("rg_chat_queue"):
             st.caption("Try a quick start below, or ask e.g. \"Make Q3's answer shorter\" or \"Rewrite my HR answer "
                        "in confident Hinglish\".")
         for i, turn in enumerate(ss.rg_chat):
@@ -1429,8 +1431,11 @@ def chat_view(text: str) -> None:
             with st.chat_message("assistant"):
                 st.markdown(turn["assistant"])
                 assistant_extras(i, turn)
-        if pending:
-            send(pending, text, name, result)
+        # Oldest first. send() returns once the turn is saved (or refused / failed, which is shown and dropped);
+        # a rerun that interrupts it raises out of here, so the message stays queued and is answered next run.
+        while ss.get("rg_chat_queue"):
+            send(ss.rg_chat_queue[0], text, name, result)
+            ss.rg_chat_queue = ss.rg_chat_queue[1:]
 
     with st.container(horizontal=True, gap="small", key="rg_chips"):
         for i, (label, message) in enumerate(assistant.CHIPS):
@@ -1441,16 +1446,19 @@ def chat_view(text: str) -> None:
     prep_kit_buttons(result or GrillResult(candidate_name="", sections_found=[], questions=[]), "rg_chat_kit")
 
 
-def send(message: str, text: str, name: str, result: Optional[GrillResult]) -> None:
+def send(item: Dict[str, Any], text: str, name: str, result: Optional[GrillResult]) -> None:
+    message = item["message"]
     with st.chat_message("user"):
         st.markdown(ui.escape_md(message))
     with st.chat_message("assistant"):
-        try:
-            ui.enforce_rate_limit()
-        except ui.RateLimited as exc:
-            if not quota_view.handle_refusal(exc, key="rg_chat"):
-                st.warning(str(exc), icon=":material/hourglass_top:")
-            return
+        if not item.get("admitted"):   # counted once, even when an interrupted reply is written again
+            try:
+                ui.enforce_rate_limit()
+            except ui.RateLimited as exc:
+                if not quota_view.handle_refusal(exc, key="rg_chat"):
+                    st.warning(str(exc), icon=":material/hourglass_top:")
+                return
+            item["admitted"] = True
         history = list(ss.rg_chat)
         messages, language = assistant.build_messages(text, name, result, history, message)
         usage: Dict[str, Any] = {}
@@ -1492,8 +1500,8 @@ def grill_tab() -> None:
 init_state()
 st.html(PAGE_CSS)
 st.title(":material/local_fire_department: ResumeGrill", anchor=False)
-st.caption(f"Build a company-ready resume from {len(tpl.TEMPLATES)} ATS-friendly templates, customise every detail with "
-           "a live preview, then get grilled on it like a real interview. Free, and nothing leaves your session.")
+st.caption(f"Build a placement-ready resume from {len(tpl.TEMPLATES)} ATS-friendly templates, customise every detail "
+           "with a live preview, then get grilled on it like a real interview. Free, and nothing leaves your session.")
 templates_view, editor_view, grill_view = st.tabs([TEMPLATES_TAB, EDITOR, GRILL], key="rg_tab", on_change=view_switched)
 if templates_view.open:
     with templates_view:

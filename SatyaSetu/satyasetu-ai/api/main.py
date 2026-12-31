@@ -289,7 +289,7 @@ def create_app() -> FastAPI:
     """Build the API. CORS is read from CORS_ORIGINS here (once per app)."""
     api = FastAPI(
         title=f"{APP_NAME} API",
-        description=f"{APP_TAGLINE} Self-correcting multi-agent enterprise RAG (LangGraph + Hybrid Search).",
+        description=f"{APP_TAGLINE}. Self-correcting multi-agent RAG (LangGraph + Hybrid Search).",
         version=APP_VERSION,
     )
 

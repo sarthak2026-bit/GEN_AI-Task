@@ -8,9 +8,24 @@ and how to decide on your own** when you add or change an agent.
 
 ## 1. What this project is
 
-SatyaSetu AI is a self-correcting multi-agent RAG app over enterprise PDFs (Streamlit UI + FastAPI).
-A LangGraph pipeline routes each question, runs hybrid retrieval, grades the evidence, rewrites failed queries,
-falls back to web search and checks every answer for hallucinations before showing it.
+SatyaSetu AI is a student-first, free AI placement and career preparation platform (ResumeGrill, AI Interviewer,
+VaaniSetu voice practice, Personal Study KB, a study and coding assistant, Image Studio) built on a self-correcting
+multi-agent RAG engine (Streamlit UI + FastAPI). A LangGraph pipeline routes each question, runs hybrid retrieval,
+grades the evidence, rewrites failed queries, falls back to web search and checks every answer for hallucinations
+before showing it.
+
+**Positioning copy (use exactly; one source each).** Headline = `src/config.py: APP_TAGLINE` "Your Free AI Placement
+Coach — Build Resumes, Conquer Interviews & Boost Your Communication" (System page, API, sign-in caption, landing
+`<h1>`, OG image). SEO `<title>` "SatyaSetu AI: Free AI Interviewer & Resume Builder" (50 chars). Tagline "Powered by
+13 AI Agents & Self-Correcting RAG — 50 ATS Resume Templates, Adaptive L1–L5 AI Interviewer, 7-Language Voice Practice
+(VaaniSetu), Personal Study KB & Image Studio. 100% Free." README technical hook "13 AI Agents. One Goal: Your Offer
+Letter." (13 = the graph's nodes in `src/graph.py`; 9 call an LLM). Never claim "unlimited" (a daily fair-use quota
+applies), "zero hallucination", or models the code does not use (no GPT-4 / Claude). Student copy lives in
+`ui/auth_view.py` (`AUTH_PILLS`), `ui/satya_ui.py: SUGGESTIONS` (Home chips, verified Search; "Quiz my notes" reaches
+the Personal KB through the router's "uploaded" rule), `ui/app_pages/assistant.py: ASSISTANT_SUGGESTIONS`, the
+Teammates / Automations templates, `landing/` and README. The agents' LLM prompts (`src/agents/prompts.py`) and the
+keyword router keep their document-QA wording: they decide routing, not marketing. The two sample PDFs (a fictional
+company's HR and security documents) stay: tests and the RAGAS benchmark use them.
 
 **Hard rule: everything must stay free.** Only free-tier APIs and open-source models. The only required
 secret is `GROQ_API_KEY`. Every other key is optional and must have a free fallback.
@@ -361,7 +376,7 @@ page (Model fallbacks KPI, Fallbacks and Model routing columns in the activity l
 | **Image prompt enhancer** | `src/tools/image_gen.py: enhance_prompt` | Project LLM (Groq/Gemini) |
 | **ResumeGrill bullet polish / summary** | `src/resume_grill/griller.py: polish_bullets, write_summary` | `TASK_FAST` chain; any new number not in the user's text is rejected |
 | **ResumeGrill interview grill** | `src/resume_grill/griller.py: analyse, new_job, run_round, add_more, start_worker` | `TASK_RAG` chain. Per section (Skills, Projects, Experience, Technical, HR): recommended 15 (light) to 25 (heavy) from a weightage score, user-adjustable 5-30, "+10 more" up to 60. Batches of at most `BATCH_SIZE` = 8 questions, one section per call, `CONCURRENCY` = 2 calls per round, an `ALREADY_ASKED` list and a rotating `FOCUS` per batch, near-duplicate filter across the whole grill, backoff retry (3 s, 8 s) after the chain itself fell back, bounded calls per section. Runs on a background thread (in-memory job only); the page polls it every second. Resume redacted first (no name / contacts); Experience gets 0 questions when the resume has no jobs, and Experience questions are dropped from other batches |
-| **ResumeGrill Grill Assistant** (chat) | `src/resume_grill/assistant.py`, prompt `RESUMEGRILL_CHAT_SYSTEM` | `TASK_RAG` chain for English, `TASK_TRANSLATE` for Hindi / Hinglish (detected from the message, reply in the same language). Streams through the router (fallback before the first chunk). Sends the redacted resume (max 9,000 chars), the numbered question list (max 5,000 chars), the full answers of up to 3 questions the message names ("Q3"), the last 6 turns and the message, all redacted. Mock interview turns end with "Score: N/10"; numbers found in no source are flagged under the reply. History lives in `session_state` only |
+| **ResumeGrill Grill Assistant** (chat) | `src/resume_grill/assistant.py`, prompt `RESUMEGRILL_CHAT_SYSTEM` | `TASK_RAG` chain for English, `TASK_TRANSLATE` for Hindi / Hinglish (detected from the message, reply in the same language). Streams through the router (fallback before the first chunk). Sends the redacted resume (max 9,000 chars), the numbered question list (max 5,000 chars), the full answers of up to 3 questions the message names ("Q3"), the last 6 turns and the message, all redacted. Mock interview turns end with "Score: N/10"; numbers found in no source are flagged under the reply. History lives in `session_state` only. Messages wait in `rg_chat_queue` (oldest first) until their turn is saved, so a message sent while a reply is still being written never loses the earlier exchange: the interrupted reply is written again first, its quota counted once |
 | **AI Interviewer** (adaptive mock interview) | `src/ai_interviewer/engine.py`, prompts `INTERVIEWER_*` | Questions: `TASK_RAG` for English, `TASK_TRANSLATE` for the 6 Indian languages, streamed token by token (fallback before the first chunk, then one non-streaming retry) and rewritten once into the right script if needed. Each answer is scored silently on the `TASK_FAST` JSON chain (0-10 plus subscores); if every model fails, a transparent heuristic marks the score "estimated". Ladder L1-5: >= 7.5 up, 4.5-7.4 hold, < 4.5 down; starts at L1 (L2 for experienced). Plan: Warm-up, then Skills / Projects / Experience (skipped when the resume has none) / Technical / HR by weight, or only the targeted sections; 5 / 10 / 15 / open-ended, or **Custom counts per section** (`InterviewConfig.section_counts`: exactly 1-15 questions per ticked section, in the order Skills → Projects → Experience → Technical → HR & Behavioral, no Warm-up, Experience always 0 without any, total = their sum, 0 refused with `PlanError`; HUD "Projects (2/4) · Overall 4/11 · Level 3/5" from `engine.progress`; the ladder carries across sections; Practice weak section again = 5 fixed questions, `practice_config`). Closing feedback: `TASK_FAST` JSON, padded to exactly 3 strengths and 3 improvements. Resume and answers redacted (no name / contacts); everything in `session_state` only. Voice: edge-tts question audio (cached, in memory), Whisper answers via `voice_engine.listen` (quiet-mic boost). Camera monitor: browser-only (getUserMedia video + MediaPipe tasks-vision from jsDelivr, or the browser's FaceDetector, or a preview only); four percentages are sent once, at End. Scorecard weights 30/20/15/15/10/10 with the camera, the camera's 10 % shared proportionally without it (33.3/22.2/16.7/16.7/11.1), always 100.0 % |
 | **Image generator** | `src/tools/image_gen.py: generate_image` | FLUX.1-schnell → FLUX.1-dev → Pollinations |
 | **RAGAS judge** | `src/evaluation/benchmark.py` | `EVAL_LLM_MODEL` (Gemini if `LLM_PROVIDER=gemini`) |

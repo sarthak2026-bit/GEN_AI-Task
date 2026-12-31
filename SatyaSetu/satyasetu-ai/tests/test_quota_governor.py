@@ -411,7 +411,9 @@ class TestTokensAndCacheHits(GovernorTestCase):
                                                                            "total_tokens": 100})
         with mock.patch.object(C, "_build_groq", return_value=fake):
             C.get_llm(fast=True).invoke("hello")
-        self.assertEqual(qg.pool_status(NOON).tokens, 100)
+        # The router counts on the real clock's UTC day (it passes no `now`), so read that day: reading the fixed
+        # NOON made this test pass only on 2026-12-30.
+        self.assertEqual(qg.pool_status(datetime.now(timezone.utc)).tokens, 100)
 
 
 # ---------------------------------------------------------------------------------------------------------------

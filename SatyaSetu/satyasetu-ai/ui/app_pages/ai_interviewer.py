@@ -201,7 +201,8 @@ def counts_panel(has_experience: bool) -> Dict[str, int]:
 
 
 def setup_view() -> None:
-    st.caption("A realistic mock interview built from your own resume: it starts easy, then adapts the difficulty to "
+    st.caption("Practise for placements with a realistic mock interview built from your own resume: it starts easy, "
+               "then adapts the difficulty to "
                "every answer (Level 1 to 5), speaks each question in your language and ends with a detailed report "
                "out of 100%. Your name and contact details are removed before anything is sent to the AI.")
     resume_text, ready = "", ui.llm_ready()

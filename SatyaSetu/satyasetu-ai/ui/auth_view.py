@@ -183,7 +183,14 @@ def _brand() -> None:
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="center", gap="small"):
             st.image(str(BRAND_MARK), width=46)
             st.markdown("## SatyaSetu AI", width="content", anchors=False)
-        st.caption("Bridge of Truth · verified answers from your enterprise knowledge", text_alignment="center")
+        st.caption("Your Free AI Placement Coach — Build Resumes, Conquer Interviews & Boost Your Communication",
+                   text_alignment="center")
+        st.markdown(" ".join(f":violet-badge[{pill}]" for pill in AUTH_PILLS), text_alignment="center",
+                    width="stretch")
+
+
+# Short feature pills under the sign-in heading: what a new visitor can do here, at a glance.
+AUTH_PILLS = ("ResumeGrill", "AI Interviewer", "VaaniSetu voice", "Study KB", "Image Studio", "100% free")
 
 
 def _divider(text: str) -> None:
