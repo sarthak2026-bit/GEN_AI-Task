@@ -79,13 +79,6 @@ st.session_state.setdefault("ask_kind", "search")
 if teammate:
     st.session_state.ask_kind = "assistant"
 
-ASSISTANT_SUGGESTIONS = {
-    ":material/code: Explain code": "Explain what a Python list comprehension is, with two short examples.",
-    ":material/summarize: Revise a topic": "Summarise normalization in DBMS for exam revision in five bullet points.",
-    ":material/lightbulb: Project ideas": "Suggest ten final-year AI project ideas a student can build for free.",
-    ":material/edit_note: Recruiter email": "Write a short, polite email to a recruiter asking about the status of my "
-                                            "application.",
-}
 home_mode = not history and "queued" not in st.session_state
 
 
@@ -233,14 +226,6 @@ def _bold_label(label: str) -> str:
     return f"{icon} **{text}**".strip()
 
 
-def starter_chips(items: Dict[str, str], kind_for: str) -> None:
-    """Home starter chips: one wrapping row of small pills; a click asks that question in the current mode."""
-    with st.container(horizontal=True, gap="small", horizontal_alignment="center", key="home_suggest"):
-        for label, question in items.items():
-            st.button(label, key=f"suggest_{kind_for}_{label}", on_click=ui.queue_prompt, args=(question,),
-                      kwargs={"kind": kind_for}, help=question)
-
-
 def suggestion_list(items: Dict[str, str], kind_for: str) -> None:
     with st.container(gap=None):
         for label, question in items.items():
@@ -328,8 +313,6 @@ if home_mode:
                 st.page_link("app_pages/system.py", label="Open System settings", icon=":material/settings:")
         elif teammate and teammate.get("starters"):
             suggestion_list({f":material/chat: {s}": s for s in teammate["starters"]}, "assistant")
-        elif not teammate:
-            starter_chips(ASSISTANT_SUGGESTIONS if kind == "assistant" else ui.SUGGESTIONS, kind)
         if ready and not quota_view.reserve_banner("ask_home") and (note := quota_view.conserve_caption()):
             st.caption(note)
 else:

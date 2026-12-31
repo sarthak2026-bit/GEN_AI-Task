@@ -21,9 +21,9 @@ Coach — Build Resumes, Conquer Interviews & Boost Your Communication" (System 
 (VaaniSetu), Personal Study KB & Image Studio. 100% Free." README technical hook "13 AI Agents. One Goal: Your Offer
 Letter." (13 = the graph's nodes in `src/graph.py`; 9 call an LLM). Never claim "unlimited" (a daily fair-use quota
 applies), "zero hallucination", or models the code does not use (no GPT-4 / Claude). Student copy lives in
-`ui/auth_view.py` (`AUTH_PILLS`), `ui/satya_ui.py: SUGGESTIONS` (Home chips, verified Search; "Quiz my notes" reaches
-the Personal KB through the router's "uploaded" rule), `ui/app_pages/assistant.py: ASSISTANT_SUGGESTIONS`, the
-Teammates / Automations templates, `landing/` and README. The agents' LLM prompts (`src/agents/prompts.py`) and the
+`ui/auth_view.py` (`AUTH_PILLS`), the Home heading in `ui/app_pages/assistant.py`, the Teammates / Automations
+templates, `landing/` and README. The Home screen shows no starter-question chips below the quick row (removed at the
+owner's request; don't add any back). The agents' LLM prompts (`src/agents/prompts.py`) and the
 keyword router keep their document-QA wording: they decide routing, not marketing. The two sample PDFs (a fictional
 company's HR and security documents) stay: tests and the RAGAS benchmark use them.
 
